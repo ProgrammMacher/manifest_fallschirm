@@ -618,6 +618,85 @@ def ensure_invoice_email_audit_columns() -> None:
         db.session.commit()
 
 
+def ensure_payment_reminder_schema() -> None:
+    """Legt Konfigurationsfelder und Zahlungserinnerungs-Historie idempotent an."""
+    if _table_exists("billing_config"):
+        changed = False
+        if not _column_exists("billing_config", "payment_reminder_subject_template"):
+            db.session.execute(
+                text(
+                    "ALTER TABLE billing_config ADD COLUMN payment_reminder_subject_template "
+                    "VARCHAR(255) NOT NULL DEFAULT 'Zahlungserinnerung fürs Fallschirmspringen vom Dessauer Fallschirmsportverein'"
+                )
+            )
+            changed = True
+        if not _column_exists("billing_config", "payment_reminder_body_template"):
+            db.session.execute(
+                text(
+                    "ALTER TABLE billing_config ADD COLUMN payment_reminder_body_template "
+                    "TEXT NOT NULL DEFAULT ''"
+                )
+            )
+            changed = True
+        if changed:
+            db.session.commit()
+
+        db.session.execute(
+            text(
+                "UPDATE billing_config SET payment_reminder_body_template = :body "
+                "WHERE payment_reminder_body_template IS NULL OR TRIM(payment_reminder_body_template) = ''"
+            ),
+            {
+                "body": (
+                    "Liebe/r {first_name} {last_name},\n\n"
+                    "am {invoice_sent_date} hast Du die Rechnung für die Sprünge {invoice_date} "
+                    "auf dem Flugplatz {airfield_name} erhalten.\n\n"
+                    "Vermutlich hast Du die Zahlung lediglich vergessen. Daher senden wir Dir die Rechnung nochmals als PDF-Anlage.\n\n"
+                    "Bitte begleiche die Rechnung möglichst zeitnah. Fallschirmspringer bezahlen ihre Sprünge doch immer pünktlich.\n\n"
+                    "(Bitte antworte nicht auf diese E-Mail, da sie automatisiert generiert wurde. Ggf. Kontakt siehe unten.)\n\n"
+                    "Viele Grüße aus Dessau"
+                )
+            },
+        )
+        db.session.commit()
+
+    if not _table_exists("invoice"):
+        return
+
+    if not _column_exists("invoice", "email_first_sent_at"):
+        db.session.execute(text(
+            "ALTER TABLE invoice ADD COLUMN email_first_sent_at DATETIME"
+        ))
+    db.session.execute(text(
+        "UPDATE invoice SET email_first_sent_at = email_sent_at "
+        "WHERE email_first_sent_at IS NULL AND email_sent_at IS NOT NULL"
+    ))
+    db.session.commit()
+
+    db.session.execute(text("""
+        CREATE TABLE IF NOT EXISTS invoice_payment_reminder (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            invoice_id INTEGER NOT NULL,
+            sent_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            recipient VARCHAR(255) NOT NULL,
+            cc_recipients TEXT,
+            subject VARCHAR(255) NOT NULL,
+            message_id VARCHAR(255),
+            sent_by VARCHAR(100),
+            FOREIGN KEY(invoice_id) REFERENCES invoice(id) ON DELETE CASCADE
+        )
+    """))
+    db.session.execute(text(
+        "CREATE INDEX IF NOT EXISTS ix_invoice_payment_reminder_invoice_id "
+        "ON invoice_payment_reminder (invoice_id)"
+    ))
+    db.session.execute(text(
+        "CREATE INDEX IF NOT EXISTS ix_invoice_payment_reminder_sent_at "
+        "ON invoice_payment_reminder (sent_at)"
+    ))
+    db.session.commit()
+
+
 def ensure_invoice_tandem_kleinunternehmer_column() -> None:
     """
     Fuegt invoice.is_tandem_kleinunternehmer hinzu (idempotent), falls nicht vorhanden.
@@ -953,6 +1032,7 @@ def run_startup_migrations() -> None:
     ensure_billing_config_manual_invoice_mail_text_column()
     ensure_billing_config_sepa_fields_columns()
     ensure_invoice_email_audit_columns()
+    ensure_payment_reminder_schema()
     ensure_invoice_tandem_kleinunternehmer_column()
     ensure_invoice_video_kleinunternehmer_column()
     ensure_invoice_aff_teacher_kleinunternehmer_column()

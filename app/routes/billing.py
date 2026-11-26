@@ -25,7 +25,13 @@ from app.helpers.email_progress import set_progress, get_progress, clear_progres
 from app.models.person import Person
 from app.models.invoice import Invoice
 from app.models.invoice_item import InvoiceItem
-from app.models.billing_config import BillingConfig, MANUAL_MAIL_BODY_TEMPLATE_DEFAULT
+from app.models.invoice_payment_reminder import InvoicePaymentReminder
+from app.models.billing_config import (
+    BillingConfig,
+    MANUAL_MAIL_BODY_TEMPLATE_DEFAULT,
+    PAYMENT_REMINDER_BODY_DEFAULT,
+    PAYMENT_REMINDER_SUBJECT_DEFAULT,
+)
 from app.models.load_entry import LoadEntry
 from app.models.load import Load  # ✅ benötigt für Load.status Filter in invoice_list()
 from app.models.sepa_config import SepaConfig
@@ -677,6 +683,8 @@ def _parse_invoice_list_filters(args) -> dict:
         "pay_asc", "pay_desc",
         "inv_desc", "inv_asc",
         "person_asc", "person_desc",
+        "firstname_asc", "firstname_desc",
+        "lastname_asc", "lastname_desc",
         "email_desc", "email_asc",
         "content_status_asc", "content_status_desc",
         "sepa_pending_first", "sepa_exported_first", "sepa_last",
@@ -1213,6 +1221,99 @@ def _is_manual_invoice(invoice: Invoice | None) -> bool:
     return has_manual_items and not has_load_items
 
 
+def _invoice_email_template_values(invoice: Invoice) -> dict[str, str]:
+    person = getattr(invoice, "person", None)
+    recipient_name = (getattr(invoice, "billing_address_name", "") or "").strip()
+    if not recipient_name and person:
+        recipient_name = (getattr(person, "full_name", "") or "").strip()
+
+    name_parts = recipient_name.split(None, 1)
+    first_name = name_parts[0] if name_parts else (
+        (getattr(person, "first_name", "") or "") if person else ""
+    )
+    last_name = name_parts[1] if len(name_parts) > 1 else (
+        (getattr(person, "last_name", "") or "") if person else ""
+    )
+
+    airfields = set()
+    load_dates = set()
+    for item in list(getattr(invoice, "items", []) or []):
+        entry = getattr(item, "load_entry", None)
+        load = getattr(entry, "load", None) if entry else None
+        if load and getattr(load, "airfield", None):
+            airfields.add(load.airfield.name)
+        if load:
+            load_time = load.actual_time or load.scheduled_time or load.created_at
+            if load_time:
+                load_dates.add(load_time.date())
+
+    if len(airfields) == 1:
+        airfield_name = next(iter(airfields))
+    elif len(airfields) > 1:
+        airfield_name = "mehreren Flugplätzen"
+    else:
+        airfield_name = ""
+
+    sorted_dates = sorted(load_dates)
+    if sorted_dates:
+        if len(sorted_dates) == 1:
+            invoice_date = f"vom {sorted_dates[0].strftime('%d.%m.%Y')}"
+        else:
+            invoice_date = (
+                f"vom {sorted_dates[0].strftime('%d.%m.%Y')} "
+                f"bis {sorted_dates[-1].strftime('%d.%m.%Y')}"
+            )
+    elif getattr(invoice, "service_date", None):
+        invoice_date = f"vom {invoice.service_date.strftime('%d.%m.%Y')}"
+    elif getattr(invoice, "created_at", None):
+        invoice_date = f"vom {invoice.created_at.strftime('%d.%m.%Y')}"
+    else:
+        invoice_date = ""
+
+    original_sent_at = (
+        getattr(invoice, "email_first_sent_at", None)
+        or getattr(invoice, "email_sent_at", None)
+    )
+    fallback_date = getattr(invoice, "created_at", None)
+    sent_date_source = original_sent_at or fallback_date
+    invoice_sent_date = sent_date_source.strftime("%d.%m.%Y") if sent_date_source else ""
+
+    return {
+        "first_name": first_name,
+        "last_name": last_name,
+        "invoice_date": invoice_date,
+        "invoice_sent_date": invoice_sent_date,
+        "airfield_name": airfield_name,
+        "manual_title": (getattr(invoice, "manual_title", "") or "").strip()
+        or "Manuelle Positionen",
+    }
+
+
+def _format_invoice_email_template(template: str | None, invoice: Invoice) -> str:
+    values = _invoice_email_template_values(invoice)
+    return (template or "").format_map(defaultdict(str, values))
+
+
+def _invoice_reminder_age_days(invoice: Invoice, today: date | None = None) -> int:
+    reference = (
+        getattr(invoice, "email_first_sent_at", None)
+        or getattr(invoice, "email_sent_at", None)
+        or getattr(invoice, "created_at", None)
+    )
+    if not reference:
+        return 0
+    reference_date = reference.date() if isinstance(reference, datetime) else reference
+    return max(0, ((today or now_berlin().date()) - reference_date).days)
+
+
+def _invoice_reminder_eligible(invoice: Invoice) -> bool:
+    return (
+        not getattr(invoice, "is_deleted", False)
+        and getattr(invoice, "stage", None) == "final"
+        and _invoice_payment_state(invoice) != INVOICE_PAYMENT_STATE_PAID
+    )
+
+
 def _invoice_email_status(invoice: Invoice) -> str:
     err_newer = (
         getattr(invoice, "email_last_error", None)
@@ -1449,6 +1550,12 @@ def _billable_row_matches_filters(row: dict, filters: dict | None) -> bool:
     return True
 
 
+def _invoice_list_person_name_parts(inv: Invoice) -> tuple[str, str]:
+    display_name = _invoice_list_person_display(inv).strip()
+    first_name, separator, last_name = display_name.partition(" ")
+    return first_name.casefold(), (last_name if separator else "").casefold()
+
+
 def _sort_invoices_for_list(invoices: list[Invoice], sort_mode: str) -> list[Invoice]:
     sort_mode = (sort_mode or "inv_desc").strip()
 
@@ -1521,6 +1628,18 @@ def _sort_invoices_for_list(invoices: list[Invoice], sort_mode: str) -> list[Inv
             invoices,
             key=lambda inv: _invoice_list_person_display(inv).casefold(),
             reverse=True,
+        )
+    if sort_mode in {"firstname_asc", "firstname_desc"}:
+        return sorted(
+            invoices,
+            key=lambda inv: _invoice_list_person_name_parts(inv)[0],
+            reverse=sort_mode.endswith("_desc"),
+        )
+    if sort_mode in {"lastname_asc", "lastname_desc"}:
+        return sorted(
+            invoices,
+            key=lambda inv: _invoice_list_person_name_parts(inv)[1],
+            reverse=sort_mode.endswith("_desc"),
         )
     if sort_mode == "email_asc":
         return sorted(
@@ -3485,87 +3604,20 @@ def _send_invoice_email_async(invoice_id: int, is_admin: bool = False):
             set_progress(invoice_id, "E-Mail wird vorbereitet...", 70)
 
             # -------------------------------------------------
-            # E-Mail Text
+            # E-Mail Text (gemeinsame Platzhalter-Pipeline)
             # -------------------------------------------------
             cfg = billing_config
-            subject = (
+            subject_template = (
                 (cfg.mail_subject_template if cfg else None)
                 or "Deine Rechnung vom Dessauer Fallschirmsportverein"
             )
+            subject = _format_invoice_email_template(subject_template, invoice)
             is_manual_invoice = _is_manual_invoice(invoice)
             body_template = (
                 (getattr(cfg, "mail_body_template_manual", None) if is_manual_invoice else getattr(cfg, "mail_body_template", None))
                 or (MANUAL_MAIL_BODY_TEMPLATE_DEFAULT if is_manual_invoice else "")
             )
-            if not is_manual_invoice:
-                body_template = body_template or ""
-
-            # Flugplatz
-            try:
-                airfields = {
-                    item.load_entry.load.airfield.name
-                    for item in invoice.items
-                    if getattr(item, "load_entry", None)
-                    and getattr(item.load_entry, "load", None)
-                    and getattr(item.load_entry.load, "airfield", None)
-                }
-                if len(airfields) == 1:
-                    airfield_name = next(iter(airfields))
-                elif len(airfields) > 1:
-                    airfield_name = "mehreren Flugplätzen"
-                else:
-                    airfield_name = ""
-            except Exception:
-                airfield_name = ""
-
-            # Daten
-            try:
-                invoice_load_dates = sorted(
-                    {
-                        (
-                            item.load_entry.load.actual_time
-                            or item.load_entry.load.scheduled_time
-                            or item.load_entry.load.created_at
-                        ).date()
-                        for item in invoice.items
-                        if getattr(item, "load_entry", None)
-                        and getattr(item.load_entry, "load", None)
-                        and (
-                            item.load_entry.load.actual_time
-                            or item.load_entry.load.scheduled_time
-                            or item.load_entry.load.created_at
-                        )
-                    }
-                )
-            except Exception:
-                invoice_load_dates = []
-
-            if not invoice_load_dates:
-                if getattr(invoice, "service_date", None):
-                    invoice_date = f"vom {invoice.service_date.strftime('%d.%m.%Y')}"
-                else:
-                    invoice_date = f"vom {invoice.created_at.strftime('%d.%m.%Y')}" if invoice.created_at else ""
-            elif len(invoice_load_dates) == 1:
-                invoice_date = f"vom {invoice_load_dates[0].strftime('%d.%m.%Y')}"
-            else:
-                invoice_date = (
-                    f"vom {invoice_load_dates[0].strftime('%d.%m.%Y')} "
-                    f"bis {invoice_load_dates[-1].strftime('%d.%m.%Y')}"
-                )
-
-            recipient_name = (
-                invoice.billing_address_name.strip()
-                if getattr(invoice, "billing_address_name", None)
-                else ((person.full_name or "") if person else "")
-            )
-            manual_title = (getattr(invoice, "manual_title", "") or "").strip() or "Manuelle Positionen"
-            body = body_template.format(
-                first_name=recipient_name,
-                last_name="",
-                invoice_date=invoice_date,
-                airfield_name=airfield_name or "",
-                manual_title=manual_title,
-            )
+            body = _format_invoice_email_template(body_template, invoice)
 
             # Versandzeit EINMAL festlegen (fachliche Wahrheit)
             send_time = now_berlin().replace(tzinfo=None)
@@ -3670,6 +3722,8 @@ def _send_invoice_email_async(invoice_id: int, is_admin: bool = False):
             invoice.email_last_recipient = audit_meta.get("recipient") if audit_meta else (person.email if person else None)
             invoice.email_last_message_id = audit_meta.get("message_id") if audit_meta else None
             invoice.email_sent_at = send_time
+            if not getattr(invoice, "email_first_sent_at", None):
+                invoice.email_first_sent_at = send_time
             invoice.email_sent_ok = True
             invoice.email_delivery_confirmed_at = None
             invoice.email_delivery_confirmed_by = None
@@ -3767,6 +3821,195 @@ def invoice_send_email(invoice_id):
     else:
         flash("E-Mail-Versand gestartet...", "info")
         return redirect(url_for("billing.invoice_detail", invoice_id=_invoice_display_number(invoice)))
+
+def _parse_cc_recipients(raw: str | None, primary_email: str | None = None) -> list[str]:
+    recipients = [
+        address.strip()
+        for address in re.split(r"[,;\n]+", raw or "")
+        if address.strip()
+    ]
+    deduped: list[str] = []
+    seen: set[str] = {(primary_email or "").strip().casefold()}
+    for address in recipients:
+        key = address.casefold()
+        if key in seen:
+            continue
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", address):
+            raise ValueError(f"Ungültige CC-E-Mail-Adresse: {address}")
+        seen.add(key)
+        deduped.append(address)
+    return deduped
+
+
+def _invoice_pdf_filename(invoice: Invoice) -> str:
+    invoice_number = _invoice_display_number_for_detail(invoice)
+    year = invoice.created_at.strftime("%Y") if invoice.created_at else "2026"
+    person = invoice.person
+    if person:
+        return f"Rechnung_Spruenge_{year}_Nr_{invoice_number}_{person.first_name}_{person.last_name}.pdf"
+    return f"Rechnung_Spruenge_{year}_Nr_{invoice_number}.pdf"
+
+
+@bp.route("/payment-reminder/persons/search", methods=["GET"])
+def payment_reminder_person_search():
+    query = (request.args.get("q") or "").strip()
+    if not query:
+        return jsonify([])
+
+    people = (
+        Person.query
+        .filter(
+            Person.deleted_at.is_(None),
+            Person.email.isnot(None),
+            func.length(func.trim(Person.email)) > 0,
+            or_(
+                Person.first_name.ilike(f"%{query}%"),
+                Person.last_name.ilike(f"%{query}%"),
+                Person.email.ilike(f"%{query}%"),
+            ),
+        )
+        .order_by(Person.last_name.asc(), Person.first_name.asc())
+        .limit(20)
+        .all()
+    )
+    return jsonify([
+        {
+            "id": person.id,
+            "first_name": person.first_name,
+            "last_name": person.last_name,
+            "name": person.full_name,
+            "email": (person.email or "").strip(),
+        }
+        for person in people
+    ])
+
+
+@bp.route("/invoice/<int:invoice_id>/payment_reminder/preview", methods=["GET"])
+def invoice_payment_reminder_preview(invoice_id):
+    invoice = Invoice.query.get_or_404(invoice_id)
+    if not _invoice_reminder_eligible(invoice):
+        return jsonify({"success": False, "message": "Nur offene, gespeicherte Rechnungen können erinnert werden."}), 400
+
+    person = invoice.person
+    recipient = (getattr(invoice, "billing_address_email", None) or "").strip()
+    if not recipient and person:
+        recipient = (getattr(person, "email", "") or "").strip()
+
+    cfg = BillingConfig.query.first()
+    subject_template = (
+        getattr(cfg, "payment_reminder_subject_template", None) if cfg else None
+    ) or PAYMENT_REMINDER_SUBJECT_DEFAULT
+    body_template = (
+        getattr(cfg, "payment_reminder_body_template", None) if cfg else None
+    ) or PAYMENT_REMINDER_BODY_DEFAULT
+
+    return jsonify({
+        "success": True,
+        "invoice_id": invoice.id,
+        "invoice_number": _invoice_display_number_for_detail(invoice),
+        "recipient": recipient,
+        "cc_recipients": "",
+        "subject": _format_invoice_email_template(subject_template, invoice),
+        "body": _format_invoice_email_template(body_template, invoice),
+        "attachment_filename": _invoice_pdf_filename(invoice),
+        "send_url": url_for("billing.invoice_payment_reminder_send", invoice_id=invoice.id),
+    })
+
+
+@bp.route("/invoice/<int:invoice_id>/payment_reminder/send", methods=["POST"])
+def invoice_payment_reminder_send(invoice_id):
+    if request.headers.get("X-Manifest-Simulation") == "1":
+        return jsonify({
+            "success": False,
+            "message": "E-Mail-Versand ist im Simulationsmodus deaktiviert.",
+        }), 400
+
+    invoice = Invoice.query.get_or_404(invoice_id)
+    if not _invoice_reminder_eligible(invoice):
+        return jsonify({
+            "success": False,
+            "message": "Nur offene, gespeicherte Rechnungen können erinnert werden.",
+        }), 400
+
+    recipient = (request.form.get("recipient") or "").strip()
+    subject = (request.form.get("subject") or "").strip()
+    body = (request.form.get("body") or "").strip()
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", recipient):
+        return jsonify({"success": False, "message": "Gültige Empfängeradresse eingeben."}), 400
+    if not subject or "\n" in subject or "\r" in subject:
+        return jsonify({"success": False, "message": "Gültigen Betreff eingeben."}), 400
+    if not body:
+        return jsonify({"success": False, "message": "E-Mail-Text darf nicht leer sein."}), 400
+    try:
+        cc_recipients = _parse_cc_recipients(
+            request.form.get("cc_recipients"),
+            primary_email=recipient,
+        )
+    except ValueError as exc:
+        return jsonify({"success": False, "message": str(exc)}), 400
+
+    billing_config = BillingConfig.query.first()
+    invoice_number = _invoice_display_number_for_detail(invoice)
+    invoice_purpose = _build_invoice_payment_purpose(
+        invoice,
+        invoice_number=invoice_number,
+    )
+    epc_qr_data_uri = None
+    try:
+        amount = Decimal(str(invoice.total_amount or 0))
+        if amount > 0 and billing_config and getattr(billing_config, "iban", None):
+            payment_context = build_payment_context(
+                invoice=invoice,
+                billing_config=billing_config,
+                invoice_number=invoice_number,
+                amount_eur=amount,
+            )
+            epc_qr_data_uri = _make_qr_data_uri(payment_context["epc_payload"])
+    except Exception:
+        epc_qr_data_uri = None
+
+    pdf_bytes = BillingService.render_invoice_pdf(
+        invoice,
+        billing_config=billing_config,
+        epc_qr_data_uri=epc_qr_data_uri,
+        invoice_purpose=invoice_purpose,
+    )
+    filename = _invoice_pdf_filename(invoice)
+
+    try:
+        result = MailerService.send_invoice_email(
+            to_email=recipient,
+            cc_recipients=cc_recipients,
+            subject=subject,
+            body=body,
+            pdf_bytes=pdf_bytes,
+            filename=filename,
+            billing_config=billing_config,
+        )
+    except Exception as exc:
+        current_app.logger.exception(
+            "Payment reminder failed for invoice %s: %s", invoice_id, exc
+        )
+        return jsonify({"success": False, "message": str(exc)}), 502
+
+    reminder = InvoicePaymentReminder(
+        invoice_id=invoice.id,
+        sent_at=now_berlin().replace(tzinfo=None),
+        recipient=recipient,
+        cc_recipients=", ".join(cc_recipients) or None,
+        subject=subject,
+        message_id=result.get("message_id") if result else None,
+        sent_by="Admin" if session.get("is_admin") else "Benutzer",
+    )
+    db.session.add(reminder)
+    db.session.commit()
+
+    return jsonify({
+        "success": True,
+        "message": "Zahlungserinnerung wurde versendet und protokolliert.",
+        "sent_at": reminder.sent_at.strftime("%d.%m.%Y %H:%M"),
+    })
+
 
 # ---------------------------------------------------------
 # E-Mail Versand Status abfragen (Best Practice: DB ist Wahrheit)
@@ -4355,6 +4598,12 @@ def _apply_billing_config_form(cfg: BillingConfig, form) -> None:
     cfg.mail_subject_template = form.get("mail_subject_template") or None
     cfg.mail_body_template = form.get("mail_body_template") or None
     cfg.mail_body_template_manual = form.get("mail_body_template_manual") or None
+    cfg.payment_reminder_subject_template = (
+        form.get("payment_reminder_subject_template") or PAYMENT_REMINDER_SUBJECT_DEFAULT
+    )
+    cfg.payment_reminder_body_template = (
+        form.get("payment_reminder_body_template") or PAYMENT_REMINDER_BODY_DEFAULT
+    )
     cfg.waiver_text_skydiver = form.get("waiver_text_skydiver") or WAIVER_TEXT_SKYDIVER_DEFAULT
     cfg.waiver_text_tandem = form.get("waiver_text_tandem") or WAIVER_TEXT_TANDEM_DEFAULT
 
@@ -4839,6 +5088,46 @@ def _build_invoice_list_context(
         invoices = [inv for inv in invoices if _invoice_matches_filters(inv, filters)]
         invoices = _sort_invoices_for_list(invoices, filters.get("sort") or "inv_desc")
 
+    reminder_stats: dict[int, dict] = {}
+    invoice_ids = [inv.id for inv in invoices if inv.id]
+    if invoice_ids:
+        reminder_rows = (
+            InvoicePaymentReminder.query
+            .filter(InvoicePaymentReminder.invoice_id.in_(invoice_ids))
+            .order_by(
+                InvoicePaymentReminder.invoice_id.asc(),
+                InvoicePaymentReminder.sent_at.asc(),
+            )
+            .all()
+        )
+        reminders_by_invoice: dict[int, list[dict]] = defaultdict(list)
+        for reminder in reminder_rows:
+            reminders_by_invoice[reminder.invoice_id].append({
+                "sent_at": reminder.sent_at,
+                "recipient": reminder.recipient,
+                "cc_recipients": [
+                    address.strip()
+                    for address in (reminder.cc_recipients or "").split(",")
+                    if address.strip()
+                ],
+                "subject": reminder.subject,
+                "message_id": reminder.message_id,
+                "sent_by": reminder.sent_by,
+            })
+
+        reminder_stats = {
+            invoice_id: {
+                "count": len(reminders),
+                "reminder_count": len(reminders),
+                "last_sent_at": reminders[-1]["sent_at"] if reminders else None,
+                "last_reminder_sent_at": reminders[-1]["sent_at"] if reminders else None,
+                "sent_dates": [item["sent_at"] for item in reminders],
+                "last_reminder": reminders[-1] if reminders else None,
+                "history": reminders,
+            }
+            for invoice_id, reminders in reminders_by_invoice.items()
+        }
+
     invoices_for_delta = invoices if delta_scope == "visible" else invoices_all
 
     # -------- Neu: Summen basierend auf final invoices (nicht LoadEntries) --------
@@ -4979,6 +5268,9 @@ def _build_invoice_list_context(
         "sepa_exported_count": sepa_exported_count,
         "sepa_exportable_count": sepa_exportable_count,
         "sepa_exports": sepa_exports,
+        "reminder_stats": reminder_stats,
+        "invoice_reminder_eligible": _invoice_reminder_eligible,
+        "invoice_reminder_age_days": _invoice_reminder_age_days,
         "can_execute_sepa_export": _can_manage_sepa_exports(),
         "is_dev_mode": is_dev_mode(),
     }

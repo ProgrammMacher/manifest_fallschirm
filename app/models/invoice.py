@@ -150,6 +150,7 @@ class Invoice(db.Model):
     email_last_recipient = db.Column(db.String(255), nullable=True)
     email_last_message_id = db.Column(db.String(255), nullable=True)
     email_sent_at = db.Column(db.DateTime, nullable=True)
+    email_first_sent_at = db.Column(db.DateTime, nullable=True)
     email_sent_ok = db.Column(
         db.Boolean,
         nullable=False,

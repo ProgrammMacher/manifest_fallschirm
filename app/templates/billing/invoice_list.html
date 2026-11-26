@@ -403,6 +403,10 @@
               <option value="inv_asc" {% if f_sort == 'inv_asc' %}selected{% endif %}>Rechnungsnr. ↑</option>
               <option value="person_asc" {% if f_sort == 'person_asc' %}selected{% endif %}>Person ↑</option>
               <option value="person_desc" {% if f_sort == 'person_desc' %}selected{% endif %}>Person ↓</option>
+              <option value="firstname_asc" {% if f_sort == 'firstname_asc' %}selected{% endif %}>Vorname ↑</option>
+              <option value="firstname_desc" {% if f_sort == 'firstname_desc' %}selected{% endif %}>Vorname ↓</option>
+              <option value="lastname_asc" {% if f_sort == 'lastname_asc' %}selected{% endif %}>Nachname ↑</option>
+              <option value="lastname_desc" {% if f_sort == 'lastname_desc' %}selected{% endif %}>Nachname ↓</option>
               <option value="email_desc" {% if f_sort == 'email_desc' %}selected{% endif %}>E‑Mail versendet ↓</option>
               <option value="email_asc" {% if f_sort == 'email_asc' %}selected{% endif %}>E‑Mail versendet ↑</option>
               <option value="content_status_asc" {% if f_sort == 'content_status_asc' %}selected{% endif %}>Inhaltsstatus ↑</option>
@@ -430,32 +434,29 @@
         <thead class="table-light">
           <tr>
             <th class="text-center" style="width:48px;">SEPA</th>
-            <th role="button" class="sortable" data-sort-key="inv_id">
+            <th role="button" class="sortable invoice-number-heading" data-sort-key="inv_id">
               Rechnungsnr. <span class="sort-indicator"></span>
             </th>
-            <th role="button" class="sortable" data-sort-key="person">
-              Person <span class="sort-indicator"></span>
+            <th class="invoice-person-heading">
+              <div>Name</div>
+              <div class="invoice-person-sort-options">
+                <button type="button" class="invoice-sort-option" data-sort-key="firstname"
+                        aria-label="Nach Vorname sortieren">Vorname <span class="sort-indicator"></span></button>
+                <span aria-hidden="true">|</span>
+                <button type="button" class="invoice-sort-option" data-sort-key="lastname"
+                        aria-label="Nach Nachname sortieren">Nachname <span class="sort-indicator"></span></button>
+              </div>
             </th>
-            <th role="button" class="sortable" data-sort-key="date">
-              Datum <span class="sort-indicator"></span>
+            <th role="button" class="sortable invoice-date-heading" data-sort-key="date">
+              Rechnungsdatum <span class="sort-indicator"></span>
             </th>
-            <th role="button" class="sortable text-end" data-sort-key="amount">
-              Summe (Brutto) <span class="sort-indicator"></span>
-            </th>
-            <th class="text-end">Netto</th>
-            <th class="text-end">MwSt</th>
-            <th role="button" class="sortable" data-sort-key="status">
-              Status <span class="sort-indicator"></span>
-            </th>
-            <th role="button" class="sortable" data-sort-key="payment">
-              Bezahlart <span class="sort-indicator"></span>
+            <th role="button" class="sortable" data-sort-key="amount">
+              Zahlung <span class="sort-indicator"></span>
             </th>
             <th role="button" class="sortable" data-sort-key="email">
-              E‑Mail versendet <span class="sort-indicator"></span>
+              Kommunikation <span class="sort-indicator"></span>
             </th>
-            <th role="button" class="sortable" data-sort-key="purpose">
-              Verwendungszweck <span class="sort-indicator"></span>
-            </th>
+            <th class="text-end">Aktionen</th>
           </tr>
         </thead>
         <tbody>
@@ -463,6 +464,9 @@
         {% for inv in invoices %}
           {% set inv_no = invoice_display_number(inv) %}
           {% set inv_person_display = (inv.billing_address_name or '').strip() or inv.person.full_name %}
+          {% set inv_person_name_parts = inv_person_display.split() %}
+          {% set inv_first_name = inv_person_name_parts[0] if inv_person_name_parts else '' %}
+          {% set inv_last_name = inv_person_name_parts[1:]|join(' ') %}
           {% set _content_csv = invoice_content_status_codes_csv(inv) %}
           {% set _is_manual_invoice = 'manual' in _content_csv.split(',') %}
           {% set inv_label = inv.created_at.strftime('%Y') ~ ('-manuell #' if _is_manual_invoice else '-Sprünge #') ~ inv_no %}
@@ -503,6 +507,11 @@
           {% set pstate_label = invoice_payment_state_label(inv) %}
 
           {% set purpose = generate_invoice_purpose(inv, invoice_number=inv_no) %}
+          {% set open_days = invoice_reminder_age_days(inv) %}
+          {% set reminder = reminder_stats.get(inv.id, {}) %}
+          {% set reminder_count = reminder.get('reminder_count', reminder.get('count', 0)) %}
+          {% set reminder_dates = reminder.get('sent_dates', []) %}
+          {% set invoice_first_sent_at = inv.email_first_sent_at or inv.email_sent_at %}
           {# E-Mail-Status für Filter und Sortierung #}
           {% set _err_newer = inv.email_last_error and inv.email_last_attempt_at and (not inv.email_sent_at or inv.email_last_attempt_at >= inv.email_sent_at) %}
           {% set _pending   = inv.email_last_attempt_at and not inv.email_sent_ok and not inv.email_last_error %}
@@ -524,6 +533,8 @@
               data-person-id="{{ inv.person.id }}"
               data-person="{{ inv_person_display|lower }}"
               data-person-sort="{{ inv_person_display|lower }}"
+              data-firstname="{{ inv_first_name|lower }}"
+              data-lastname="{{ inv_last_name|lower }}"
               data-search="{{ (inv_label ~ ' ' ~ inv_person_display ~ ' ' ~ pm_label)|lower }}"
               data-status="{{ pstate }}"
               data-payment="{{ pm }}"
@@ -536,7 +547,7 @@
               data-content-status-sort="{{ invoice_content_status_sort_key(inv) }}"
               data-email-ts="{% if inv.email_sent_ok and inv.email_sent_at %}{{ inv.email_sent_at.timestamp() }}{% elif inv.email_last_attempt_at %}{{ inv.email_last_attempt_at.timestamp() }}{% else %}0{% endif %}">
 
-            <td class="text-center">
+            <td class="text-center invoice-sepa-cell" data-label="SEPA">
               {% if pstate == 'sepa_pending' %}
                 <input type="checkbox"
                        class="form-check-input sepa-select-checkbox"
@@ -549,118 +560,153 @@
               {% endif %}
             </td>
 
-            <td><strong>{{ inv_label }}</strong></td>
-            <td>
-              {{ inv_person_display }}
-              {% if _is_manual_invoice %}
-                <span class="badge bg-dark ms-1">Manuell</span>
-              {% endif %}
-            </td>
-            <td>{{ inv.created_at.strftime('%d.%m.%Y') }}</td>
-
-            <td class="text-end">
-              {{ "{:,.2f}".format(inv.total_amount)
-                 .replace(',', 'X').replace('.', ',').replace('X', '.') }} €
+            <td class="invoice-zone invoice-number-cell" data-label="Rechnungsnr.">
+              <div class="invoice-number-line">
+                <strong>{{ inv_label }}</strong>
+                {% if _is_manual_invoice %}<span class="badge bg-dark">Manuell</span>{% endif %}
+              </div>
             </td>
 
-            <td class="text-end">
-              {{ "{:,.2f}".format(ns.net)
-                 .replace(',', 'X').replace('.', ',').replace('X', '.') }} €
+            <td class="invoice-zone invoice-person-cell" data-label="Name">
+              <div class="invoice-person-name fw-semibold">
+                <span class="invoice-first-name">{{ inv_first_name }}</span>
+                <span class="invoice-last-name">{{ inv_last_name }}</span>
+              </div>
             </td>
 
-            <td class="text-end">
-              {{ "{:,.2f}".format(ns.vat)
-                 .replace(',', 'X').replace('.', ',').replace('X', '.') }} €
+            <td class="invoice-zone invoice-date-cell" data-label="Rechnungsdatum">
+              <div class="invoice-date-value">{{ inv.created_at.strftime('%d.%m.%Y') }}</div>
             </td>
 
-            <td>
+            <td class="invoice-zone invoice-zone-b" data-label="Zahlung">
               {% if pstate == 'paid' %}
-                <span class="badge bg-success">Bezahlt</span>
-              {% elif pstate == 'sepa_pending' %}
-                <span class="badge bg-primary">SEPA vorgemerkt</span>
-              {% elif pstate == 'sepa_exported' %}
-                <span class="badge bg-info text-dark">SEPA exportiert</span>
-              {% elif pstate == 'sepa_returned' %}
-                <div class="d-flex flex-column align-items-start gap-1">
-                  <span class="badge bg-danger">Rücklastschrift</span>
-                  {% if session.get('is_admin') or session.get('is_db_admin') %}
-                    <a class="btn btn-outline-danger btn-sm px-2 py-0" href="{{ url_for('billing.invoice_detail', invoice_id=inv.id) }}#sepa-returned-actions">
-                      Aktion
-                    </a>
-                  {% endif %}
+                <div class="invoice-amount-muted">Rechnungsbetrag</div>
+                <div class="invoice-paid-amount">
+                  {{ "{:,.2f}".format(inv.total_amount).replace(',', 'X').replace('.', ',').replace('X', '.') }} €
                 </div>
               {% else %}
-                <span class="badge bg-warning text-dark">Offen</span>
+                <div class="invoice-amount-muted">Offener Betrag</div>
+                <div class="invoice-open-amount">
+                  {{ "{:,.2f}".format(onsite_amount).replace(',', 'X').replace('.', ',').replace('X', '.') }} €
+                </div>
               {% endif %}
-            </td>
+              <div class="invoice-calculation-details">
+                Brutto {{ "{:,.2f}".format(inv.total_amount).replace(',', 'X').replace('.', ',').replace('X', '.') }} €
+                · Netto {{ "{:,.2f}".format(ns.net).replace(',', 'X').replace('.', ',').replace('X', '.') }} €
+                · MwSt {{ "{:,.2f}".format(ns.vat).replace(',', 'X').replace('.', ',').replace('X', '.') }} €
+              </div>
 
-            <td>
-              {% if inv.is_paid %}
-                {% if prepaid_amount > 0 %}
-                  {% if onsite_amount < 0 %}
-                    <span class="badge bg-success text-dark" title="Gutschrift">Gutschrift ({{ "{:,.2f}".format((onsite_amount * -1)).replace(',', 'X').replace('.', ',').replace('X', '.') }} €)</span>
-                  {% else %}
-                    <span class="badge {{ pm_badge }}" title="Vor Ort">{{ pm_label }} ({{ "{:,.2f}".format(onsite_amount).replace(',', 'X').replace('.', ',').replace('X', '.') }} €)</span>
+              <div class="invoice-payment-status">
+                {% if pstate == 'paid' %}
+                  <span class="badge bg-success">Bezahlt</span>
+                {% elif pstate == 'sepa_pending' %}
+                  <span class="badge bg-primary">SEPA vorgemerkt</span>
+                  <span class="badge {{ 'bg-warning text-dark invoice-age-warning' if open_days <= 10 else ('bg-danger invoice-age-danger' if open_days <= 30 else 'invoice-status-critical invoice-age-critical') }}"><i class="bi {{ 'bi-clock' if open_days <= 30 else 'bi-exclamation-octagon' }}"></i> Offen seit {{ open_days }} Tagen</span>
+                {% elif pstate == 'sepa_exported' %}
+                  <span class="badge bg-info text-dark">SEPA exportiert</span>
+                  <span class="badge {{ 'bg-warning text-dark invoice-age-warning' if open_days <= 10 else ('bg-danger invoice-age-danger' if open_days <= 30 else 'invoice-status-critical invoice-age-critical') }}"><i class="bi {{ 'bi-clock' if open_days <= 30 else 'bi-exclamation-octagon' }}"></i> Offen seit {{ open_days }} Tagen</span>
+                {% elif pstate == 'sepa_returned' %}
+                  <span class="badge bg-danger">Rücklastschrift</span>
+                  <span class="badge invoice-status-critical invoice-age-critical"><i class="bi bi-exclamation-octagon"></i> Offen seit {{ open_days }} Tagen</span>
+                  {% if session.get('is_admin') or session.get('is_db_admin') %}
+                    <a class="btn btn-outline-danger btn-sm px-2 py-0" href="{{ url_for('billing.invoice_detail', invoice_id=inv.id) }}#sepa-returned-actions">Aktion</a>
                   {% endif %}
-                  <span class="badge bg-warning text-dark" title="Vorkasse/Gutschein">Vorkasse / Gutschein ({{ "{:,.2f}".format(prepaid_amount).replace(',', 'X').replace('.', ',').replace('X', '.') }} €)</span>
                 {% else %}
+                  <span class="badge {{ 'bg-warning text-dark invoice-age-warning' if open_days <= 10 else ('bg-danger invoice-age-danger' if open_days <= 30 else 'invoice-status-critical invoice-age-critical') }}">
+                    <i class="bi {{ 'bi-clock' if open_days <= 30 else 'bi-exclamation-octagon' }}"></i>
+                    Offen seit {{ open_days }} Tagen
+                  </span>
+                {% endif %}
+              </div>
+
+              <div class="invoice-payment-method">
+                {% if inv.is_paid %}
+                  {% if prepaid_amount > 0 %}
+                    <span class="badge {{ pm_badge }}">{{ pm_label }}</span>
+                    <span class="badge bg-warning text-dark">Vorkasse/Gutschein {{ "{:,.2f}".format(prepaid_amount).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</span>
+                  {% else %}
+                    <span class="badge {{ pm_badge }}">{{ pm_label }}</span>
+                  {% endif %}
+                {% elif prepaid_amount > 0 %}
+                  <span class="badge bg-warning text-dark">Vorkasse/Gutschein {{ "{:,.2f}".format(prepaid_amount).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</span>
+                {% elif pm_label != '—' %}
                   <span class="badge {{ pm_badge }}">{{ pm_label }}</span>
                 {% endif %}
-              {% elif prepaid_amount > 0 %}
-                <span class="badge bg-warning text-dark" title="Vorkasse/Gutschein">Vorkasse / Gutschein ({{ "{:,.2f}".format(prepaid_amount).replace(',', 'X').replace('.', ',').replace('X', '.') }} €)</span>
-                {% if onsite_amount < 0 %}
-                  <span class="badge bg-success text-dark" title="Gutschrift">Gutschrift ({{ "{:,.2f}".format((onsite_amount * -1)).replace(',', 'X').replace('.', ',').replace('X', '.') }} €)</span>
-                {% elif onsite_amount > 0 %}
-                  <span class="badge bg-secondary" title="Vor Ort noch offen">Vor Ort offen ({{ "{:,.2f}".format(onsite_amount).replace(',', 'X').replace('.', ',').replace('X', '.') }} €)</span>
+              </div>
+            </td>
+
+            <td class="invoice-zone invoice-zone-c" data-label="Kommunikation">
+              <section class="invoice-communication-block" aria-label="Rechnungsversand">
+                <div class="invoice-section-label">Rechnung versendet:</div>
+                <div class="invoice-section-value">
+                  {% if invoice_first_sent_at %}{{ invoice_first_sent_at.strftime('%d.%m.%Y %H:%M') }}{% else %}Noch nicht versendet{% endif %}
+                </div>
+                <div class="invoice-section-label mt-2">SMTP Status:</div>
+                {% if _email_status == 'error' %}
+                  <div class="text-danger fw-semibold"><i class="bi bi-exclamation-triangle-fill"></i> Versandfehler</div>
+                  <div class="invoice-meta text-danger" title="{{ inv.email_last_error }}">{{ (inv.email_last_error or '')|truncate(55, True, '…') }}</div>
+                {% elif _email_status == 'pending' %}
+                  <div class="text-secondary fw-semibold"><i class="bi bi-hourglass-split"></i> Ergebnis ausstehend</div>
+                {% elif _email_status == 'sent_confirmed' %}
+                  <div class="text-success fw-semibold"><i class="bi bi-check-circle"></i> SMTP ok</div>
+                  <div class="invoice-meta text-success">Eingang bestätigt{% if inv.email_delivery_confirmed_at %} · {{ inv.email_delivery_confirmed_at.strftime('%d.%m.%Y %H:%M') }}{% endif %}</div>
+                {% elif _email_status == 'sent_unconfirmed' %}
+                  <div class="text-success fw-semibold"><i class="bi bi-check-circle"></i> SMTP ok</div>
+                  <div class="invoice-meta text-warning">Eingang unbestätigt</div>
+                {% else %}
+                  <div class="text-muted">—</div>
                 {% endif %}
-              {% elif pm_label != '—' %}
-                <span class="badge {{ pm_badge }}">{{ pm_label }}</span>
-              {% else %}
-                <span class="text-muted">—</span>
-              {% endif %}
+              </section>
+
+              <section class="invoice-reminder-block" aria-label="Zahlungserinnerungshistorie">
+                <div class="invoice-section-label">Erinnerungen</div>
+                {% if reminder_count == 0 %}
+                  <div class="invoice-meta">Keine Erinnerung versendet</div>
+                {% else %}
+                  {% set last_reminder = reminder.get('last_reminder') %}
+                  <div class="invoice-last-reminder"
+                       data-sent-at="{{ last_reminder.get('sent_at').strftime('%d.%m.%Y %H:%M') }}"
+                       title="{% for history_item in reminder.get('history', []) %}{{ history_item.get('sent_at').strftime('%d.%m.%Y %H:%M') }} | An: {{ history_item.get('recipient') }} | CC: {{ history_item.get('cc_recipients')|join(', ') if history_item.get('cc_recipients') else '—' }} | Betreff: {{ history_item.get('subject') }} | Message-ID: {{ history_item.get('message_id') or '—' }} | Ausgelöst durch: {{ history_item.get('sent_by') or '—' }}{% if not loop.last %}&#10;{% endif %}{% endfor %}">
+                    <div class="fw-semibold">
+                      {{ reminder_count }} Erinnerung{% if reminder_count != 1 %}en{% endif %} versendet
+                    </div>
+                    <div class="invoice-section-value">
+                      {% if reminder_count > 1 %}<span class="invoice-meta">Letzte: </span>{% endif %}
+                      {{ last_reminder.get('sent_at').strftime('%d.%m.%Y %H:%M') }}
+                    </div>
+                    <div class="invoice-reminder-recipient">
+                      <span class="invoice-meta">{% if reminder_count > 1 %}Empfänger{% else %}An{% endif %}:</span>
+                      <span class="invoice-address-value">{{ last_reminder.get('recipient') }}</span>
+                    </div>
+                    {% if last_reminder.get('cc_recipients') %}
+                      <div class="invoice-reminder-cc">
+                        <span class="invoice-meta">CC:</span>
+                        {% for cc_address in last_reminder.get('cc_recipients') %}
+                          <span class="invoice-address-value">{{ cc_address }}</span>
+                        {% endfor %}
+                      </div>
+                    {% else %}
+                      <div class="invoice-meta">CC: —</div>
+                    {% endif %}
+                  </div>
+                {% endif %}
+              </section>
             </td>
 
-            <td>
-              {% if _email_status == 'error' %}
-                <span class="text-danger">
-                  <i class="bi bi-exclamation-triangle-fill"></i>
-                  <strong>Fehler</strong> {{ inv.email_last_attempt_at.strftime('%d.%m.%Y %H:%M') }}
-                </span>
-                <div class="small text-danger mt-1" title="{{ inv.email_last_error }}">
-                  {{ (inv.email_last_error or '')|truncate(70, True, '…') }}
-                </div>
-              {% elif _email_status == 'pending' %}
-                <span class="text-secondary">
-                  <i class="bi bi-question-circle"></i>
-                  Versuch {{ inv.email_last_attempt_at.strftime('%d.%m.%Y %H:%M') }}
-                </span>
-                <div class="small text-secondary">Kein Ergebnis gespeichert</div>
-              {% elif _email_status == 'sent_unconfirmed' %}
-                <span class="text-warning"
-                      title="SMTP akzeptiert für {{ inv.email_last_recipient or 'unbekannt' }}{% if inv.email_last_message_id %} | Message-ID: {{ inv.email_last_message_id }}{% endif %}">
-                  <i class="bi bi-hourglass-split"></i>
-                  {{ inv.email_sent_at.strftime('%d.%m.%Y %H:%M') }}
-                </span>
-                <div class="small text-warning">SMTP ok, Eingang unbestätigt</div>
-              {% elif _email_status == 'sent_confirmed' %}
-                <span class="text-success"
-                      title="Empfänger: {{ inv.email_last_recipient or 'unbekannt' }}{% if inv.email_last_message_id %} | Message-ID: {{ inv.email_last_message_id }}{% endif %}">
-                  <i class="bi bi-check-lg"></i>
-                  {{ inv.email_sent_at.strftime('%d.%m.%Y %H:%M') }}
-                </span>
-                <div class="small text-success">
-                  Eingang bestätigt{% if inv.email_delivery_confirmed_at %} {{ inv.email_delivery_confirmed_at.strftime('%d.%m.%Y %H:%M') }}{% endif %}
-                </div>
-              {% else %}
-                <span class="text-muted small">—</span>
-              {% endif %}
-            </td>
-
-            <td>
-              <div>{{ purpose }}</div>
-              <div class="mt-2 text-end">
+            <td class="invoice-zone invoice-zone-d" data-label="Aktionen">
+              <div class="invoice-purpose">{{ purpose }}</div>
+              <div class="invoice-actions">
+                {% if invoice_reminder_eligible(inv) %}
+                  <button type="button"
+                          class="btn btn-sm d-inline-flex align-items-center gap-1 payment-reminder-open {{ 'btn-danger fw-bold' if open_days > 10 else 'btn-warning text-dark' }}"
+                          data-preview-url="{{ url_for('billing.invoice_payment_reminder_preview', invoice_id=inv.id) }}"
+                          title="Zahlungserinnerung senden · {{ open_days }} Tage seit Rechnungsversand bzw. Rechnungsdatum">
+                    <i class="bi bi-envelope"></i>
+                    <span class="payment-reminder-button-label">{{ 'Weitere Erinnerung senden' if reminder_count else 'Erinnerung senden' }}</span>
+                  </button>
+                {% endif %}
                 <a href="{{ url_for('billing.invoice_detail', invoice_id=inv_no) }}"
-                   class="btn btn-sm btn-outline-primary d-inline-flex align-items-center gap-1">
+                   class="btn btn-sm btn-outline-primary d-inline-flex align-items-center justify-content-center gap-1">
                   <i class="bi bi-search"></i> Details
                 </a>
               </div>
@@ -673,7 +719,7 @@
           <tr class="table-light fw-bold" id="invoiceSubtotalRow">
             <td colspan="4" class="text-end">Teilsumme (gefilterte Ansicht)</td>
             <td class="text-end" id="invoiceSubtotalAmount">0,00 €</td>
-            <td colspan="7"></td>
+            <td colspan="2"></td>
           </tr>
         </tfoot>
       </table>
@@ -681,6 +727,64 @@
       <small class="text-muted">
         Alle Beträge sind Bruttosummen. Netto- und MwSt‑Details siehe Rechnungsansicht.
       </small>
+    </div>
+
+    <div class="modal fade" id="paymentReminderModal" tabindex="-1" aria-hidden="true">
+      <div class="modal-dialog modal-lg modal-dialog-scrollable payment-reminder-dialog">
+        <div class="modal-content">
+          <form id="paymentReminderForm" method="post">
+            <div class="modal-header">
+              <h5 class="modal-title">Zahlungserinnerung</h5>
+              <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Schließen"></button>
+            </div>
+            <div class="modal-body">
+              <div id="paymentReminderError" class="alert alert-danger d-none"></div>
+              <div class="mb-3">
+                <label class="form-label" for="paymentReminderRecipient">Empfänger</label>
+                <input type="email" class="form-control" id="paymentReminderRecipient" name="recipient" required>
+              </div>
+              <div class="mb-3 position-relative">
+                <label class="form-label" for="paymentReminderCcPerson">CC aus Personenverzeichnis</label>
+                <input type="search" class="form-control" id="paymentReminderCcPerson"
+                       autocomplete="off" placeholder="Vor- oder Nachname suchen…">
+                <div id="paymentReminderCcResults"
+                     class="list-group payment-reminder-person-results"
+                     aria-label="Passende Personen"></div>
+              </div>
+              <div class="mb-3">
+                <label class="form-label" for="paymentReminderCc">Zusätzliche CC-Empfänger</label>
+                <input type="text" class="form-control" id="paymentReminderCc" name="cc_recipients"
+                       placeholder="schatzmeister@verein.de; name@example.de">
+                <div class="form-text">Manuelle Adressen und ausgewählte Personen werden kombiniert und Dubletten automatisch entfernt.</div>
+              </div>
+              <div class="mb-3">
+                <label class="form-label" for="paymentReminderSubject">Betreff</label>
+                <input type="text" class="form-control" id="paymentReminderSubject" name="subject" required>
+              </div>
+              <div class="mb-3">
+                <label class="form-label" for="paymentReminderBody">Nachricht</label>
+                <textarea class="form-control" id="paymentReminderBody" name="body" rows="15" required></textarea>
+              </div>
+              <section class="payment-reminder-attachments" aria-label="Anlagen">
+                <div class="invoice-section-label mb-2">Anlagen</div>
+                <div class="payment-reminder-attachment">
+                  <i class="bi bi-file-earmark-pdf"></i>
+                  <strong id="paymentReminderAttachmentName"
+                          class="payment-reminder-attachment-name"
+                          title="Vollständiger PDF-Dateiname">Rechnung wird vorbereitet</strong>
+                </div>
+              </section>
+              <div class="text-muted small mt-2">Die bestehende Rechnung bleibt unverändert und wird erst nach dem Klick auf „Senden“ als PDF-Anlage verschickt.</div>
+            </div>
+            <div class="modal-footer">
+              <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Abbrechen</button>
+              <button type="submit" class="btn btn-danger" id="paymentReminderSubmit">
+                <i class="bi bi-send"></i> Senden
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
     </div>
 
     <style>
@@ -702,8 +806,120 @@
       .paid-method-breakdown-row{ font-size:.92rem; }
       .sepa-export-actions{ max-width:100%; }
       .sepa-export-actions .btn{ max-width:100%; }
-      @media (max-width: 768px){
+      #invoiceTable thead th{ vertical-align:top; }
+      #invoiceTable thead th > span,
+      #invoiceTable thead th > div:first-child{ line-height:1.25; }
+      #invoiceTable td{ vertical-align:top; padding-top:.7rem; padding-bottom:.7rem; }
+      #invoiceTable .invoice-sepa-cell{ width:48px; padding-left:.4rem; padding-right:.4rem; }
+      .invoice-zone{ min-width:0; }
+      .invoice-number-heading,
+      .invoice-number-cell{ width:145px; min-width:125px; }
+      .invoice-person-heading,
+      .invoice-person-cell{ width:175px; min-width:145px; }
+      .invoice-date-heading,
+      .invoice-date-cell{ width:105px; min-width:95px; white-space:nowrap; }
+      .invoice-zone-b{ min-width:220px; }
+      .invoice-zone-c{ min-width:235px; }
+      .invoice-zone-d{ width:190px; min-width:180px; max-width:200px; }
+      .invoice-number-line{ display:flex; flex-wrap:wrap; gap:.35rem; align-items:center; margin-bottom:.2rem; }
+      .invoice-person-name{ line-height:1.2; }
+      .invoice-first-name,
+      .invoice-last-name{ display:block; }
+      .invoice-person-sort-options{ display:flex; align-items:center; gap:.3rem; margin-top:.15rem; white-space:nowrap; }
+      .invoice-sort-option{ border:0; background:transparent; padding:0; color:#475569; font-size:.68rem; line-height:1.2; }
+      .invoice-sort-option:hover,
+      .invoice-sort-option:focus-visible{ color:#0d6efd; text-decoration:underline; }
+      .payment-reminder-person-results{ position:absolute; z-index:1060; left:0; right:0; max-height:220px; overflow:auto; display:none; box-shadow:0 8px 20px rgba(15,23,42,.14); }
+      .payment-reminder-person-results .list-group-item{ text-align:left; }
+      .payment-reminder-dialog{ height:88vh; max-height:88vh; }
+      .payment-reminder-dialog .modal-content{ height:100%; }
+      #paymentReminderForm{ display:flex; flex-direction:column; height:100%; min-height:0; overflow:hidden; }
+      #paymentReminderForm .modal-header,
+      #paymentReminderForm .modal-footer{ flex-shrink:0; }
+      #paymentReminderForm .modal-body{ flex:1 1 auto; min-height:0; overflow-y:auto; }
+      .payment-reminder-attachments{ margin-top:.75rem; }
+      .payment-reminder-attachment{ display:flex; align-items:center; gap:.45rem; min-width:0; border:1px solid #e5e7eb; background:#f8fafc; border-radius:4px; padding:.55rem .7rem; }
+      .payment-reminder-attachment .bi{ color:#dc2626; font-size:1.15rem; flex-shrink:0; }
+      .payment-reminder-attachment-name{ min-width:0; overflow-wrap:anywhere; }
+      .invoice-meta{ color:#6b7280; font-size:.8rem; line-height:1.35; }
+      .invoice-amount-muted{ color:#6b7280; font-size:.78rem; font-weight:600; text-transform:uppercase; }
+      .invoice-open-amount{ color:#b91c1c; font-size:1.15rem; font-weight:800; line-height:1.2; font-variant-numeric:tabular-nums; }
+      .invoice-paid-amount{ color:#15803d; font-size:1.05rem; font-weight:700; line-height:1.2; font-variant-numeric:tabular-nums; }
+      .invoice-calculation-details{ color:#64748b; font-size:.72rem; line-height:1.35; margin-top:.25rem; }
+      .invoice-payment-status,
+      .invoice-payment-method{ display:flex; flex-wrap:wrap; gap:.3rem; margin-top:.45rem; }
+      .invoice-status-critical{ background:#7f1d1d; color:#fff; font-weight:700; }
+      .invoice-communication-block{ padding-right:.75rem; }
+      .invoice-section-label{ color:#64748b; font-size:.74rem; font-weight:700; text-transform:uppercase; }
+      .invoice-section-value{ font-size:.88rem; font-weight:700; font-variant-numeric:tabular-nums; }
+      .invoice-reminder-block{ border-top:1px solid #e5e7eb; margin-top:.65rem; padding-top:.55rem; }
+      .invoice-last-reminder{ min-width:0; }
+      .invoice-reminder-recipient,
+      .invoice-reminder-cc{ display:flex; flex-wrap:wrap; align-items:baseline; column-gap:.3rem; margin-top:.2rem; }
+      .invoice-reminder-cc{ flex-direction:column; align-items:flex-start; }
+      .invoice-reminder-cc > .invoice-address-value{ padding-left:.45rem; }
+      .invoice-address-value{ color:#334155; font-size:.78rem; line-height:1.3; overflow-wrap:anywhere; }
+      .invoice-purpose{ color:#475569; font-size:.72rem; line-height:1.25; text-align:left; overflow-wrap:anywhere; }
+      .invoice-actions{ display:flex; flex-direction:column; align-items:stretch; gap:.3rem; margin-top:.4rem; }
+      .invoice-actions .btn{ font-size:.78rem; padding:.3rem .45rem; line-height:1.15; }
+      .invoice-actions .payment-reminder-open{ justify-content:center; white-space:nowrap; }
+      .payment-reminder-button-label{ white-space:nowrap; }
+      .invoice-date-value{ white-space:nowrap; font-size:.9rem; }
+      @media (max-width: 1199.98px){
+        .invoice-number-heading,
+        .invoice-number-cell{ width:125px; min-width:115px; }
+        .invoice-person-heading,
+        .invoice-person-cell{ width:145px; min-width:125px; }
+        .invoice-date-heading,
+        .invoice-date-cell{ width:96px; min-width:90px; }
+        .invoice-zone-b{ min-width:190px; }
+        .invoice-zone-c{ min-width:205px; }
+        .invoice-zone-d{ width:180px; min-width:175px; max-width:190px; }
+      }
+      @media (max-width: 767.98px){
         .sepa-export-actions{ width:100%; }
+        #invoiceTable{ display:block; }
+        #invoiceTable thead{ display:none; }
+        #invoiceTable tbody{ display:grid; gap:.75rem; }
+        #invoiceTable tbody tr.invoice-row{
+          display:grid;
+          grid-template-columns:minmax(0, 1fr);
+          gap:0;
+          background:#fff;
+          border:1px solid #d1d5db;
+          border-left:4px solid #64748b;
+          border-radius:6px;
+          padding:.35rem .7rem;
+          box-shadow:0 1px 2px rgba(15,23,42,.06);
+        }
+        #invoiceTable tbody tr.invoice-row td{
+          display:block;
+          width:auto;
+          min-width:0;
+          border:0;
+          padding:.7rem 0;
+          text-align:left !important;
+        }
+        #invoiceTable tbody tr.invoice-row td::before{
+          content:attr(data-label);
+          display:block;
+          color:#64748b;
+          font-size:.7rem;
+          font-weight:700;
+          letter-spacing:0;
+          text-transform:uppercase;
+          margin-bottom:.25rem;
+        }
+        #invoiceTable tbody tr.invoice-row td + td{ border-top:1px solid #e5e7eb; }
+        #invoiceTable .invoice-sepa-cell{ display:flex; align-items:center; justify-content:space-between; gap:.5rem; }
+        #invoiceTable .invoice-sepa-cell::before{ margin:0; }
+        .invoice-purpose{ text-align:left; }
+        .invoice-actions{ flex-direction:row; flex-wrap:wrap; }
+        .invoice-actions .btn{ flex:1 1 145px; }
+        .invoice-actions .payment-reminder-open,
+        .payment-reminder-button-label{ white-space:normal; }
+        #invoiceSubtotalRow{ display:flex; flex-wrap:wrap; gap:.5rem; }
+        #invoiceSubtotalRow td{ border:0; }
       }
     </style>
 
@@ -915,6 +1131,154 @@
       document.body.removeChild(link);
     }
   }
+  const reminderModalElement = document.getElementById('paymentReminderModal');
+  const reminderForm = document.getElementById('paymentReminderForm');
+  const reminderError = document.getElementById('paymentReminderError');
+  const reminderSubmit = document.getElementById('paymentReminderSubmit');
+  const reminderCcInput = document.getElementById('paymentReminderCc');
+  const reminderCcPersonSearch = document.getElementById('paymentReminderCcPerson');
+  const reminderCcResults = document.getElementById('paymentReminderCcResults');
+  const reminderAttachmentName = document.getElementById('paymentReminderAttachmentName');
+  let reminderCcSearchTimer = null;
+
+  function closeReminderCcResults() {
+    if (!reminderCcResults) return;
+    reminderCcResults.style.display = 'none';
+    reminderCcResults.innerHTML = '';
+  }
+
+  function parseReminderCcAddresses(value) {
+    return (value || '').split(/[,;\n]+/).map(address => address.trim()).filter(Boolean);
+  }
+
+  function appendReminderCcAddress(email) {
+    const normalizedEmail = (email || '').trim();
+    if (!normalizedEmail || !reminderCcInput) return;
+    const addresses = parseReminderCcAddresses(reminderCcInput.value);
+    const normalizedKeys = new Set(addresses.map(address => address.toLocaleLowerCase('de')));
+    const primaryEmail = (document.getElementById('paymentReminderRecipient')?.value || '').trim().toLocaleLowerCase('de');
+    if (normalizedEmail.toLocaleLowerCase('de') !== primaryEmail && !normalizedKeys.has(normalizedEmail.toLocaleLowerCase('de'))) {
+      addresses.push(normalizedEmail);
+    }
+    reminderCcInput.value = addresses.join('; ');
+  }
+
+  async function searchReminderCcPersons(query) {
+    const normalizedQuery = (query || '').trim();
+    if (!normalizedQuery) {
+      closeReminderCcResults();
+      return;
+    }
+    try {
+      const response = await fetch(`{{ url_for('billing.payment_reminder_person_search') }}?q=${encodeURIComponent(normalizedQuery)}`, {
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+      });
+      const people = await response.json();
+      if (!response.ok || !Array.isArray(people)) throw new Error('Personensuche fehlgeschlagen.');
+      if (!reminderCcResults) return;
+      reminderCcResults.innerHTML = '';
+      people.slice(0, 10).forEach(person => {
+        if (!person || !person.email) return;
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'list-group-item list-group-item-action';
+        button.textContent = `${person.first_name || ''} ${person.last_name || ''} (${person.email})`.trim();
+        button.addEventListener('click', () => {
+          appendReminderCcAddress(person.email);
+          if (reminderCcPersonSearch) reminderCcPersonSearch.value = '';
+          closeReminderCcResults();
+          reminderCcInput.focus();
+        });
+        reminderCcResults.appendChild(button);
+      });
+      reminderCcResults.style.display = reminderCcResults.children.length ? 'block' : 'none';
+    } catch (error) {
+      closeReminderCcResults();
+    }
+  }
+
+  if (reminderCcPersonSearch) {
+    reminderCcPersonSearch.addEventListener('input', () => {
+      if (reminderCcSearchTimer) clearTimeout(reminderCcSearchTimer);
+      reminderCcSearchTimer = setTimeout(() => searchReminderCcPersons(reminderCcPersonSearch.value), 150);
+    });
+  }
+
+  document.addEventListener('click', event => {
+    if (!reminderCcResults || !reminderCcPersonSearch) return;
+    if (event.target === reminderCcPersonSearch || reminderCcResults.contains(event.target)) return;
+    closeReminderCcResults();
+  });
+
+  function showReminderError(message) {
+    if (!reminderError) return;
+    reminderError.textContent = message || 'Zahlungserinnerung konnte nicht versendet werden.';
+    reminderError.classList.remove('d-none');
+  }
+
+  document.querySelectorAll('.payment-reminder-open').forEach((button) => {
+    button.addEventListener('click', async () => {
+      if (!reminderModalElement || !reminderForm || typeof bootstrap === 'undefined') return;
+      if (reminderError) reminderError.classList.add('d-none');
+      if (reminderSubmit) {
+        reminderSubmit.disabled = true;
+        reminderSubmit.innerHTML = '<span class="spinner-border spinner-border-sm" aria-hidden="true"></span> Vorschau wird geladen';
+      }
+      try {
+        const response = await fetch(button.dataset.previewUrl, { headers: { 'X-Requested-With': 'XMLHttpRequest' } });
+        const data = await response.json();
+        if (!response.ok || !data.success) throw new Error(data.message || 'Vorschau konnte nicht geladen werden.');
+        reminderForm.action = data.send_url;
+        document.getElementById('paymentReminderRecipient').value = data.recipient || '';
+        document.getElementById('paymentReminderCc').value = data.cc_recipients || '';
+        document.getElementById('paymentReminderSubject').value = data.subject || '';
+        document.getElementById('paymentReminderBody').value = data.body || '';
+        if (reminderAttachmentName) {
+          const attachmentFilename = data.attachment_filename || 'Rechnung.pdf';
+          reminderAttachmentName.textContent = attachmentFilename;
+          reminderAttachmentName.title = attachmentFilename;
+        }
+        if (reminderCcPersonSearch) reminderCcPersonSearch.value = '';
+        closeReminderCcResults();
+        reminderSubmit.disabled = false;
+        reminderSubmit.innerHTML = '<i class="bi bi-send"></i> Senden';
+        bootstrap.Modal.getOrCreateInstance(reminderModalElement).show();
+      } catch (error) {
+        showReminderError(error.message);
+        reminderSubmit.disabled = false;
+        reminderSubmit.innerHTML = '<i class="bi bi-send"></i> Senden';
+        bootstrap.Modal.getOrCreateInstance(reminderModalElement).show();
+      }
+    });
+  });
+
+  if (reminderForm) {
+    reminderForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (reminderError) reminderError.classList.add('d-none');
+      if (reminderSubmit) {
+        reminderSubmit.disabled = true;
+        reminderSubmit.innerHTML = '<span class="spinner-border spinner-border-sm" aria-hidden="true"></span> Wird gesendet';
+      }
+      try {
+        const response = await fetch(reminderForm.action, {
+          method: 'POST',
+          body: new FormData(reminderForm),
+          headers: { 'X-Requested-With': 'XMLHttpRequest' },
+        });
+        const data = await response.json();
+        if (!response.ok || !data.success) throw new Error(data.message || 'Versand fehlgeschlagen.');
+        window.location.reload();
+      } catch (error) {
+        showReminderError(error.message);
+        if (reminderSubmit) {
+          reminderSubmit.disabled = false;
+          reminderSubmit.innerHTML = '<i class="bi bi-send"></i> Senden';
+        }
+      }
+    });
+  }
+
   // ---------- Helpers ----------
   const $ = (sel) => document.querySelector(sel);
   const $$ = (sel) => Array.from(document.querySelectorAll(sel));
@@ -966,7 +1330,7 @@
   const sepaCheckboxes = $$(".sepa-select-checkbox");
   const canExecuteSepaExport = {{ 'true' if can_execute_sepa_export else 'false' }};
 
-  const thSortable = $$("th.sortable");
+  const thSortable = $$("[data-sort-key]");
 
   // Wenn keine Tabelle vorhanden ist (z.B. keine invoices), sauber abbrechen
   if (!tbody || rows.length === 0) return;
@@ -1010,7 +1374,7 @@
     rows.forEach(r => {
       const id = (r.dataset.personId || "").trim();
       if (!id) return;
-      const cell = r.querySelector("td:nth-child(3)");
+      const cell = r.querySelector(".invoice-person-name");
       const label = cell ? cell.textContent.trim() : "";
       if (!label) return;
       map.set(id, label);
@@ -1048,6 +1412,10 @@
     if (sortKey === "inv_id" && sortDir === "asc") return "inv_asc";
     if (sortKey === "person" && sortDir === "desc") return "person_desc";
     if (sortKey === "person" && sortDir === "asc") return "person_asc";
+    if (sortKey === "firstname" && sortDir === "desc") return "firstname_desc";
+    if (sortKey === "firstname" && sortDir === "asc") return "firstname_asc";
+    if (sortKey === "lastname" && sortDir === "desc") return "lastname_desc";
+    if (sortKey === "lastname" && sortDir === "asc") return "lastname_asc";
     if (sortKey === "email" && sortDir === "desc") return "email_desc";
     if (sortKey === "email" && sortDir === "asc") return "email_asc";
     if (sortKey === "content_status" && sortDir === "asc") return "content_status_asc";
@@ -1179,8 +1547,10 @@
   function getSortValue(row) {
     switch (sortKey) {
       case "inv_id":  return Number(row.dataset.invNo || row.dataset.invId || 0);
-      case "person":  return (row.dataset.personSort || row.dataset.person || "");
-      case "date":    return Number(row.dataset.date || 0);
+      case "person":    return (row.dataset.personSort || row.dataset.person || "");
+      case "firstname": return (row.dataset.firstname || "");
+      case "lastname":  return (row.dataset.lastname || "");
+      case "date":      return Number(row.dataset.date || 0);
       case "amount":  return Number(row.dataset.amount || 0);
       case "status":  return (row.dataset.status || "");
       case "payment": return (row.dataset.payment || "");
@@ -1391,9 +1761,13 @@
 
     if (mode === "inv_desc")    { sortKey = "inv_id";  sortDir = "desc"; return; }
     if (mode === "inv_asc")     { sortKey = "inv_id";  sortDir = "asc";  return; }
-    if (mode === "person_asc")  { sortKey = "person";  sortDir = "asc";  return; }
-    if (mode === "person_desc") { sortKey = "person";  sortDir = "desc"; return; }
-    if (mode === "email_desc")  { sortKey = "email";   sortDir = "desc"; return; }
+    if (mode === "person_asc")    { sortKey = "person";    sortDir = "asc";  return; }
+    if (mode === "person_desc")   { sortKey = "person";    sortDir = "desc"; return; }
+    if (mode === "firstname_asc") { sortKey = "firstname"; sortDir = "asc";  return; }
+    if (mode === "firstname_desc"){ sortKey = "firstname"; sortDir = "desc"; return; }
+    if (mode === "lastname_asc")  { sortKey = "lastname";  sortDir = "asc";  return; }
+    if (mode === "lastname_desc") { sortKey = "lastname";  sortDir = "desc"; return; }
+    if (mode === "email_desc")    { sortKey = "email";     sortDir = "desc"; return; }
     if (mode === "email_asc")   { sortKey = "email";   sortDir = "asc";  return; }
     if (mode === "content_status_asc")  { sortKey = "content_status"; sortDir = "asc";  return; }
     if (mode === "content_status_desc") { sortKey = "content_status"; sortDir = "desc"; return; }
@@ -1411,7 +1785,7 @@
         sortDir = (sortDir === "asc") ? "desc" : "asc";
       } else {
         sortKey = key;
-        sortDir = (key === "person" || key === "payment" || key === "status") ? "asc" : "desc";
+        sortDir = (key === "person" || key === "firstname" || key === "lastname" || key === "payment" || key === "status") ? "asc" : "desc";
       }
       applySort();
       updateFilteredSubtotal();

@@ -763,13 +763,17 @@
 	</h5>
 	{% set j = namespace(net=0, vat=0, gross=0, found=false) %}
 	<div class="table-responsive mb-2">
-	  <table class="table table-striped align-middle">
+	  <table class="table table-striped align-middle invoice-jump-table">
+		<colgroup>
+		  <col><col><col><col><col><col><col><col><col><col><col>
+		</colgroup>
 		<thead class="table-light">
 		  <tr>
 			<th>Datum</th>
 			<th>Uhrzeit</th>
 			<th>Load</th>
 			<th>Flugplatz</th>
+			<th>Flugzeug</th>
 			<th>Sprungart</th>
 			<th class="text-end">Höhe</th>
 			<th class="text-center">Schirm</th>
@@ -812,6 +816,11 @@
 				  {{ (ld.airfield.name or '').split(' ')[0] if ld and ld.airfield else '–' }}
 				</td>
 				<td>
+				  {% if ld and ld.aircraft %}
+					{{ ld.aircraft.type }}<br>{{ ld.aircraft.registration }}
+				  {% else %}–{% endif %}
+				</td>
+				<td>
 				  {{ le.status_code }}
 				  <div class="small text-muted js-invoice-ku-note{% if is_ku_row %} d-block{% else %} d-none{% endif %}">Kleinunternehmerregelung gem. § 19 UStG</div>
 				</td>
@@ -845,12 +854,12 @@
 			{% endif %}
 		  {% endfor %}
 		  {% if not j.found %}
-			<tr><td colspan="10" class="text-muted">Keine Sprungpositionen vorhanden.</td></tr>
+			<tr><td colspan="11" class="text-muted">Keine Sprungpositionen vorhanden.</td></tr>
 		  {% endif %}
 		</tbody>
 		<tfoot>
 		  <tr class="table-light">
-			<th colspan="7">Summe Sprünge</th>
+			<th colspan="8">Summe Sprünge</th>
 			<th class="text-end col-net col-netvat-foot">
 			  <span id="invoiceJumpSumNet">{{ "{:,.2f}".format(j.net).replace(',', 'X').replace('.', ',').replace('X', '.') }}</span>
 			</th>
@@ -1863,6 +1872,30 @@
 		  white-space: nowrap;
 		  vertical-align: top !important;
 		}
+
+		.invoice-jump-table {
+		  table-layout: fixed;
+		  font-size: 8pt !important;
+		}
+
+		.invoice-jump-table th,
+		.invoice-jump-table td {
+		  padding: 1.2px 2px !important;
+		  white-space: normal !important;
+		  overflow-wrap: anywhere;
+		}
+
+		.invoice-jump-table col:nth-child(1) { width: 13%; }
+		.invoice-jump-table col:nth-child(2) { width: 7%; }
+		.invoice-jump-table col:nth-child(3) { width: 7%; }
+		.invoice-jump-table col:nth-child(4) { width: 9%; }
+		.invoice-jump-table col:nth-child(5) { width: 13%; }
+		.invoice-jump-table col:nth-child(6) { width: 12%; }
+		.invoice-jump-table col:nth-child(7) { width: 7%; }
+		.invoice-jump-table col:nth-child(8) { width: 8%; }
+		.invoice-jump-table col:nth-child(9),
+		.invoice-jump-table col:nth-child(10),
+		.invoice-jump-table col:nth-child(11) { width: 8%; }
 
 		.desc-wrap {
 		  white-space: pre-wrap !important;

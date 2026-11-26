@@ -441,6 +441,7 @@ class MailerService:
         pdf_bytes: bytes | None = None,
         filename: str | None = None,
         billing_config: BillingConfig | None = None,
+        cc_recipients: list[str] | tuple[str, ...] | None = None,
     ) -> dict[str, str | None]:
         # ------------------------------------------------------------------
         # SMTP / Absender-Konfiguration aus BillingConfig
@@ -449,6 +450,11 @@ class MailerService:
         smtp_server = (cfg.smtp_server or "").strip() if cfg else ""
         sender_address = (cfg.mail_sender_address or "").strip() if cfg else ""
         to_email = (to_email or "").strip()
+        cc_recipients = [
+            email.strip()
+            for email in (cc_recipients or [])
+            if (email or "").strip()
+        ]
 
         if not cfg or not smtp_server:
             raise RuntimeError("SMTP-Konfiguration unvollständig.")
@@ -463,6 +469,8 @@ class MailerService:
         msg = EmailMessage()
         msg["From"] = sender_address
         msg["To"] = to_email
+        if cc_recipients:
+            msg["Cc"] = ", ".join(cc_recipients)
         msg["Subject"] = subject
         sender_domain = sender_address.split("@", 1)[1].strip() if "@" in sender_address else None
         msg["Message-ID"] = make_msgid(domain=sender_domain or None)
@@ -541,6 +549,7 @@ class MailerService:
                         )
                         return {
                             "recipient": to_email,
+                            "cc_recipients": ", ".join(cc_recipients) if cc_recipients else None,
                             "message_id": msg.get("Message-ID"),
                             "smtp_host": smtp_host_for_tls,
                             "envelope_from": sender_value,

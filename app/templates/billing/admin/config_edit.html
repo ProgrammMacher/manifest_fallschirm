@@ -225,6 +225,30 @@
       </small>
     </div>
 
+    <div class="col-md-12 mt-3">
+      <label class="form-label">Betreff Zahlungserinnerung</label>
+      <input type="text"
+             class="form-control"
+             name="payment_reminder_subject_template"
+             value="{{ cfg.payment_reminder_subject_template or '' }}">
+    </div>
+
+    <div class="col-md-12 mt-2">
+      <label class="form-label fs-5 fw-semibold">E-Mail-Text Zahlungserinnerung</label>
+      <textarea class="form-control"
+                name="payment_reminder_body_template"
+                rows="11">{{ cfg.payment_reminder_body_template or '' }}</textarea>
+      <small class="text-muted">
+        Verfügbare Platzhalter:
+        <code>{first_name}</code>,
+        <code>{last_name}</code>,
+        <code>{invoice_date}</code>,
+        <code>{invoice_sent_date}</code>,
+        <code>{airfield_name}</code>,
+        <code>{manual_title}</code>
+      </small>
+    </div>
+
     </div>
 
     <div class="row g-2 mt-2">

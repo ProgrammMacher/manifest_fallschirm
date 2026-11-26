@@ -11,6 +11,20 @@ MANUAL_MAIL_BODY_TEMPLATE_DEFAULT = (
     "Viele Grüße aus Dessau"
 )
 
+PAYMENT_REMINDER_SUBJECT_DEFAULT = (
+    "Zahlungserinnerung fürs Fallschirmspringen vom Dessauer Fallschirmsportverein"
+)
+
+PAYMENT_REMINDER_BODY_DEFAULT = (
+    "Liebe/r {first_name} {last_name},\n\n"
+    "am {invoice_sent_date} hast Du die Rechnung für die Sprünge {invoice_date} "
+    "auf dem Flugplatz {airfield_name} erhalten.\n\n"
+    "Vermutlich hast Du die Zahlung lediglich vergessen. Daher senden wir Dir die Rechnung nochmals als PDF-Anlage.\n\n"
+    "Bitte begleiche die Rechnung möglichst zeitnah. Fallschirmspringer bezahlen ihre Sprünge doch immer pünktlich.\n\n"
+    "(Bitte antworte nicht auf diese E-Mail, da sie automatisiert generiert wurde. Ggf. Kontakt siehe unten.)\n\n"
+    "Viele Grüße aus Dessau"
+)
+
 # =========================================================
 # 1) BillingConfig
 # Rechnungssteller + Zahlungsinfos + Online-Präsenz
@@ -93,6 +107,20 @@ class BillingConfig(db.Model):
         nullable=False,
         default=MANUAL_MAIL_BODY_TEMPLATE_DEFAULT,
         doc="Body-Vorlage für manuelle Rechnungs-E-Mails mit Platzhaltern",
+    )
+
+    payment_reminder_subject_template = db.Column(
+        db.String(255),
+        nullable=False,
+        default=PAYMENT_REMINDER_SUBJECT_DEFAULT,
+        doc="Betreff-Vorlage für manuelle Zahlungserinnerungen",
+    )
+
+    payment_reminder_body_template = db.Column(
+        db.Text,
+        nullable=False,
+        default=PAYMENT_REMINDER_BODY_DEFAULT,
+        doc="Body-Vorlage für manuelle Zahlungserinnerungen mit Platzhaltern",
     )
 
     waiver_text_skydiver = db.Column(

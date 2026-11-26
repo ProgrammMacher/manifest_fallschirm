@@ -418,6 +418,7 @@ def create_app():
     from app.models.email_send_log import EmailSendLog
     from app.models.invoice import Invoice
     from app.models.invoice_item import InvoiceItem
+    from app.models.invoice_payment_reminder import InvoicePaymentReminder
     from app.models.mobile_person_intake_draft import MobilePersonIntakeDraft
     from app.models.price_audit_log import PriceAuditLog
     from app.models.sepa_config import SepaConfig
