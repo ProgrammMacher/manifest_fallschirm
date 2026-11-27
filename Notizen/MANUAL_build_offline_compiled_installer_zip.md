@@ -40,10 +40,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "tools/build_offline_compile
 Ordner:
 
 1. app
-2. runtime
-3. packages
-4. migrations
-5. data
+2. runtime/python
+3. runtime/gtk
+4. packages
+5. migrations
+
+Lokale Betriebsdaten unter `data` werden nicht mitgeliefert.
 
 Dateien:
 
@@ -85,7 +87,8 @@ Fallback bleibt jeweils `manifest_launcher.py`.
 Beispielpruefung nach Build:
 
 ```powershell
-$zipFile = Get-ChildItem "build/manifest_offline_compiled_installer_*.zip" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+# Den beim konkreten Build ausgegebenen ZIP-Pfad einsetzen:
+$zipFile = Get-Item -LiteralPath "C:\Pfad\zum\angezeigten-Build.zip"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip = [System.IO.Compression.ZipFile]::OpenRead($zipFile.FullName)
 $entries = $zip.Entries | Select-Object -ExpandProperty FullName

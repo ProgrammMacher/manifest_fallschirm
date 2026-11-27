@@ -128,10 +128,11 @@ app/version.py
 Beispiel:
 
 APP_VERSION = "1.3"
+Die enthaltenen Änderungen in `Notizen\VERSIONEN.md` ergänzen.
 Schritt 2
 Änderung committen.
 
-git add .
+git add app/version.py Notizen/VERSIONEN.md
 git commit -m "Version 1.3 vorbereiten"
 git push
 Schritt 3
@@ -149,12 +150,17 @@ Datenbankzugriff
 Rechnungswesen
 Manifestbetrieb
 Mobile Funktionen
+Bei wiederholten Builds derselben Version wird der gleichnamige Installer
+ersetzt. Testinstaller bei Bedarf vorab separat sichern.
 Schritt 5
-Version dokumentieren.
+Veröffentlichung dokumentieren.
 
 Datei:
 
 Notizen\VERSIONEN.md
+Git-Commit und SHA-256-Prüfsumme im Release-Protokoll festhalten. Wird diese
+Dokumentation anschließend geändert und erneut committet, bezeichnet der
+notierte Commit weiterhin den tatsächlich für den Installer gebauten Stand.
 Zuordnung von Version und Git
 Jede veröffentlichte Version sollte einem Git-Commit zugeordnet werden.
 
@@ -169,6 +175,8 @@ Dadurch kann jederzeit nachvollzogen werden:
 welcher Quellcode verwendet wurde
 welche Funktionen enthalten waren
 welcher Installer dazu gehört
+Zusätzlich die SHA-256-Prüfsumme der veröffentlichten Installerdatei festhalten,
+um gleichnamige Test- und Release-Builds unterscheiden zu können.
 Empfohlenes Versionsprotokoll
 Datei:
 

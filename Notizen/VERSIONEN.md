@@ -14,3 +14,5 @@ für einen neuen Installer-Release manuell erhöht, nicht für normale Commits.
 Den Installer anschließend mit `tools/Installer bauen.bat` bauen; Anzeige,
 Installer-Metadaten und Installer-Dateiname übernehmen die zentrale Version.
 Ein erneuter Build desselben Releases erhöht die Version nicht automatisch.
+Vor einem erneuten Build gleichnamige Testinstaller bei Bedarf separat sichern.
+Für veröffentlichte Installer Git-Commit und SHA-256-Prüfsumme dokumentieren.

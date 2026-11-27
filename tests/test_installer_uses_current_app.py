@@ -7,11 +7,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_installer_build_always_sources_live_app_folder_fresh():
-    """Architekturvorgabe: tools/Installer bauen.bat -> build_inno_offline_setup.ps1
-    muss bei JEDEM Lauf ein frisches compiled ZIP aus dem aktuellen app-Stand
-    erzeugen (kein Wiederverwenden/Ueberspringen eines vorhandenen ZIPs), und
-    build_offline_compiled_installer_zip.ps1 muss sein Staging-Verzeichnis vor
-    dem Kopieren leeren/neu anlegen statt eine alte Kopie wiederzuverwenden."""
+    """Der Installer-Build erstellt ein eigenes ZIP aus dem aktuellen app-Stand."""
     orchestrator = (
         PROJECT_ROOT / "tools/build_inno_offline_setup.ps1"
     ).read_text(encoding="utf-8")
@@ -30,9 +26,8 @@ def test_installer_build_always_sources_live_app_folder_fresh():
     zip_builder = (
         PROJECT_ROOT / "tools/build_offline_compiled_installer_zip.ps1"
     ).read_text(encoding="utf-8")
-    assert "$packageName = \"manifest_offline_compiled_installer_$timestamp\"" in zip_builder
-    assert "if (Test-Path -LiteralPath $stagingRoot) {" in zip_builder
-    assert "Remove-Item -LiteralPath $stagingRoot -Recurse -Force" in zip_builder
+    assert '$PackageName = "manifest_offline_compiled_installer_$timestamp"' in zip_builder
+    assert "Build-Ziel existiert bereits" in zip_builder
     assert "'app'," in zip_builder  # sourced directly, not a second vendored copy
 
     bauen_bat = (PROJECT_ROOT / "tools/Installer bauen.bat").read_text(encoding="utf-8")

@@ -86,6 +86,10 @@ jobs:
             throw "Invalid application version: $appVersion"
           }
           $installerPath = "build/installer/manifest_ou_$($appVersion.Replace('.', '_')).exe"
+          $oldZipPaths = @()
+          if (Test-Path -LiteralPath 'build' -PathType Container) {
+            $oldZipPaths = @(Get-ChildItem -LiteralPath 'build' -Filter 'manifest_offline_compiled_installer_*.zip' -File | ForEach-Object { $_.FullName })
+          }
           & "$env:GITHUB_WORKSPACE\tools\build_inno_offline_setup.ps1" -ProjectRoot $env:GITHUB_WORKSPACE
           if ($LASTEXITCODE -ne 0) {
             throw "Offline installer build failed with exit code $LASTEXITCODE."
@@ -93,18 +97,21 @@ jobs:
           if (-not (Test-Path -LiteralPath $installerPath -PathType Leaf)) {
             throw "Expected installer $installerPath was not produced."
           }
+          $newZips = @(Get-ChildItem -LiteralPath 'build' -Filter 'manifest_offline_compiled_installer_*.zip' -File | Where-Object { $oldZipPaths -notcontains $_.FullName })
+          if ($newZips.Count -ne 1) {
+            throw "Expected exactly one newly generated compiled ZIP, found $($newZips.Count)."
+          }
           "installer_path=$installerPath" >> $env:GITHUB_OUTPUT
+          "zip_path=$($newZips[0].FullName)" >> $env:GITHUB_OUTPUT
 
       - name: Verify packaged offline ZIP contents
         shell: pwsh
+        env:
+          COMPILED_ZIP_PATH: ${{ steps.installer.outputs.zip_path }}
         run: |
           Add-Type -AssemblyName System.IO.Compression.FileSystem
-          $zip = Get-ChildItem -LiteralPath 'build' -Filter 'manifest_offline_compiled_installer_*.zip' -File |
-            Sort-Object LastWriteTime -Descending |
-            Select-Object -First 1
-          if (-not $zip) { throw 'Compiled offline ZIP was not produced.' }
-
-          $archive = [System.IO.Compression.ZipFile]::OpenRead($zip.FullName)
+          if (-not (Test-Path -LiteralPath $env:COMPILED_ZIP_PATH -PathType Leaf)) { throw 'Compiled offline ZIP was not produced.' }
+          $archive = [System.IO.Compression.ZipFile]::OpenRead($env:COMPILED_ZIP_PATH)
           try {
             $entries = @($archive.Entries | ForEach-Object { $_.FullName.Replace('\\', '/') })
             $required = @(

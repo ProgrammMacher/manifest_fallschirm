@@ -35,10 +35,15 @@ Dieses Handbuch beschreibt den kompletten Ablauf fuer eine echte Offline-Install
 
 ## Voraussetzungen (ohne Internet beim Build)
 
-1. Projektordner vollstaendig: `C:\manifest_fallschirm`
-2. Inno Setup lokal installiert
-3. Inno-Compiler steht im Projekt unter [tools/inno](tools/inno) (Build-Skript synchronisiert fehlende Dateien automatisch aus `C:\Program Files (x86)\Inno Setup 6` oder `C:\Program Files\Inno Setup 6`)
-4. Runtime vorhanden: `C:\manifest_fallschirm\runtime\python\python.exe`
+1. Vollständiger Projektordner einschließlich `app`, `migrations`, `runtime/python`,
+   `runtime/gtk`, `packages` und `requirements.txt`.
+2. Vollständiger Inno-Compiler lokal installiert oder unter `tools/inno`
+   vorhanden (einschließlich DLLs und Sprachdateien). Es erfolgt keine
+   automatische Synchronisierung der Compilerdateien.
+3. Die gebündelte Python-Runtime samt pip und den Offline-Wheels in `packages`.
+   Eine virtuelle Umgebung ist für den Installer-Build nicht erforderlich.
+4. Schreibrechte und ausreichend freier Speicher im Projekt und unter `build`.
+   Das Build-Skript erzeugt auch das Installer-Icon im Projekt neu.
 
 ## A) Hardware-Fingerprint vom Zielrechner ermitteln
 
@@ -88,6 +93,10 @@ Die Anwendungsversion wird in `app/version.py` gepflegt und beim Build für
 Installer-Metadaten und Dateinamen übernommen. Für einen neuen Installer-Release
 die Version dort vor dem Build erhöhen; normale Commits und erneute Builds
 erhöhen sie nicht automatisch. Siehe [VERSIONEN.md](VERSIONEN.md).
+Testinstaller können beliebig oft mit derselben Version gebaut werden. Ein
+erfolgreicher erneuter Build ersetzt die gleichnamige Datei; bei einem Fehler
+vor dem Ersetzen bleibt der vorherige Installer erhalten. Für die spätere Zuordnung Teststände
+vorher separat sichern und Git-Commit sowie Prüfsumme notieren.
 
 Variante 1:
 
@@ -102,6 +111,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "tools\build_inno_offline_se
 Ergebnisdatei:
 
 1. [build/installer/manifest_ou_1_2.exe](build/installer/manifest_ou_1_2.exe)
+
+Dies ist der Dateiname für Version 1.2; bei anderen Versionen ändern sich
+die Zahlen entsprechend. Das Skript meldet Version und vollständigen Pfad.
+Bei Fehlern den Starter in einer geöffneten Eingabeaufforderung ausführen,
+damit die Meldung sichtbar bleibt. Der Build hinterlässt ZIP- und
+Staging-Dateien unter `build`; ältere Dateien nicht unbesehen löschen.
 
 ## D) Installation auf Zielrechner
 
@@ -164,11 +179,12 @@ Pruefen, ob maschinengebundene Lizenz erzeugt wurde:
 
 ## H) Fehlersuche
 
-1. Fehler `Could not load ISCmplr.dll`: Inno-Compilerordner unvollstaendig. Build-Skript erneut starten.
+1. Fehler `Could not load ISCmplr.dll`: Inno-Compilerinstallation oder -ordner auf Vollständigkeit prüfen.
 2. Fehler `Mismatched or misplaced quotes`: [installer/inno/manifest_offline_setup.iss](installer/inno/manifest_offline_setup.iss) in `[Run]` pruefen.
 3. Lizenzfehler bei Start: Fingerprint/exp pruefen, neuen Schluessel fuer die konkrete Maschine erzeugen.
 4. Passwortfehler: Setup erneut starten oder Secrets-Datei in ProgramData gezielt erneuern.
 
 ## I) Sicherheitshinweis
 
-Die Signatur basiert derzeit auf HMAC mit Secret. Fuer hoechste Schutzstufe sollte langfristig auf Public/Private-Key-Signaturen umgestellt werden (private key nur beim Entwickler, public key im Client).
+Die MFS2-Lizenz verwendet Ed25519: Der private Signierschlüssel bleibt beim
+Entwickler, der Installer enthält nur den öffentlichen Prüfschlüssel.

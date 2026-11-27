@@ -51,23 +51,6 @@ function Sync-InnoCompilerFiles {
     }
 }
 
-function Test-FileReadable {
-    param([Parameter(Mandatory = $true)][string]$Path)
-
-    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
-        return $false
-    }
-
-    try {
-        $stream = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
-        $stream.Close()
-        return $true
-    }
-    catch {
-        return $false
-    }
-}
-
 function Get-RelativePath {
     param(
         [Parameter(Mandatory = $true)][string]$BasePath,
@@ -85,22 +68,6 @@ function Get-RelativePath {
     $targetUri = New-Object System.Uri($target)
     $relativeUri = $baseUri.MakeRelativeUri($targetUri)
     return [System.Uri]::UnescapeDataString($relativeUri.ToString()).Replace('/', '\')
-}
-
-function Get-LatestReadableCompiledZip {
-    param([Parameter(Mandatory = $true)][string]$BuildDir)
-
-    $zips = Get-ChildItem (Join-Path $BuildDir 'manifest_offline_compiled_installer_*.zip') -ErrorAction SilentlyContinue |
-        Sort-Object LastWriteTime -Descending
-
-    foreach ($zip in $zips) {
-        if (Test-FileReadable -Path $zip.FullName) {
-            return $zip
-        }
-        Write-Warning "Ueberspringe gesperrte ZIP-Datei: $($zip.FullName)"
-    }
-
-    return $null
 }
 
 function Assert-InstallerStageSafe {
@@ -121,6 +88,7 @@ function Assert-InstallerStageSafe {
         'start_manifest_prod.bat',
         'start_manifest_prod.vbs',
         'tools\license\install_runtime_secrets.py',
+        'tools\pin_taskbar.ps1',
         'requirements.txt'
     )
 
@@ -158,7 +126,7 @@ function Assert-InstallerStageSafe {
         '(^|/)runtime/gtk/var/cache/'
     )
 
-    foreach ($file in Get-ChildItem -Path $StageRoot -Recurse -File -Force) {
+    foreach ($file in Get-ChildItem -LiteralPath $StageRoot -Recurse -File -Force) {
         $relativePath = (Get-RelativePath -BasePath $StageRoot -TargetPath $file.FullName).Replace('\', '/')
         foreach ($pattern in $forbiddenPatterns) {
             if ($relativePath -match $pattern) {
@@ -176,13 +144,16 @@ function Assert-InstallerStageSafe {
 }
 
 if ([string]::IsNullOrWhiteSpace($ProjectRoot)) {
-    $ProjectRoot = Resolve-Path (Join-Path $PSScriptRoot '..')
+    $ProjectRoot = Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')
 }
 $ProjectRoot = [System.IO.Path]::GetFullPath($ProjectRoot)
 
 $buildDir = Join-Path $ProjectRoot 'build'
 $buildStamp = Get-Date -Format 'yyyyMMdd_HHmmss_fff'
 $stageDir = Join-Path $buildDir ("inno_stage_{0}_{1}" -f $buildStamp, $PID)
+$compileOut = Join-Path $buildDir ("inno_output_{0}_{1}" -f $buildStamp, $PID)
+$packageName = "manifest_offline_compiled_installer_{0}_{1}" -f $buildStamp, $PID
+$compiledZip = Join-Path $buildDir ($packageName + '.zip')
 $installerOut = Join-Path $buildDir 'installer'
 $issFile = Join-Path $ProjectRoot 'installer\inno\manifest_offline_setup.iss'
 $isccCandidates = @(
@@ -207,8 +178,10 @@ if ($LASTEXITCODE -ne 0 -or $appVersion -notmatch '^\d+\.\d+(?:\.\d+)?$') {
     throw "Ungueltige Anwendungsversion: $appVersion"
 }
 $installerBaseFilename = 'manifest_ou_' + $appVersion.Replace('.', '_')
+Write-Host "Version erkannt: $appVersion"
+Write-Host "Pruefe Voraussetzungen und baue Offline-Installer..."
 
-New-Item -ItemType Directory -Path $buildDir -Force | Out-Null
+[System.IO.Directory]::CreateDirectory($buildDir) | Out-Null
 $lockPath = Join-Path $buildDir '.inno_build.lock'
 try {
     $buildLock = [System.IO.File]::Open(
@@ -219,12 +192,17 @@ try {
     )
 }
 catch {
-    throw "Ein anderer Installer-Build laeuft bereits. Bitte warten und dann erneut starten."
+    throw "Build-Sperre kann nicht geoeffnet werden (anderer Build oder fehlende Rechte): $($_.Exception.Message)"
 }
 
+$stageCreated = $false
+$outputCreated = $false
 try {
-    if ((Test-Path -Path $iconBuildScript -PathType Leaf) -and (Test-Path -Path $runtimePython -PathType Leaf)) {
+    if (Test-Path -LiteralPath $iconBuildScript -PathType Leaf) {
         & $runtimePython $iconBuildScript | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "Installer-Icon konnte nicht erstellt werden (Exit-Code $LASTEXITCODE)."
+        }
     }
 
     if (-not $isccExe) {
@@ -237,38 +215,23 @@ try {
     }
 
     Write-Host 'Erzeuge frisches compiled ZIP fuer den Installer-Build...'
-    & (Join-Path $ProjectRoot 'tools\build_offline_compiled_installer_zip.ps1')
+    & (Join-Path $ProjectRoot 'tools\build_offline_compiled_installer_zip.ps1') -ProjectRoot $ProjectRoot -PackageName $packageName
     if ($LASTEXITCODE -ne 0) {
         throw 'Compiled ZIP konnte nicht erzeugt werden.'
     }
 
-    $compiledZip = Get-LatestReadableCompiledZip -BuildDir $buildDir
-
-    if (-not $compiledZip) {
-        throw 'Kein lesbares compiled ZIP verfuegbar.'
+    if (-not (Test-Path -LiteralPath $compiledZip -PathType Leaf)) {
+        throw "Frisch erzeugtes compiled ZIP fehlt: $compiledZip"
     }
 
-    New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
-    New-Item -ItemType Directory -Path $installerOut -Force | Out-Null
-
-    try {
-        Expand-Archive -Path $compiledZip.FullName -DestinationPath $stageDir -Force
+    if ((Test-Path -LiteralPath $stageDir) -or (Test-Path -LiteralPath $compileOut)) {
+        throw "Build-Verzeichnis existiert bereits. Bitte erneut starten: $stageDir"
     }
-    catch {
-        Write-Warning "Konnte ZIP nicht entpacken: $($compiledZip.FullName)"
-        Write-Warning "Versuche neues compiled ZIP zu erzeugen..."
-        & (Join-Path $ProjectRoot 'tools\build_offline_compiled_installer_zip.ps1')
-        if ($LASTEXITCODE -ne 0) {
-            throw 'Compiled ZIP konnte nicht neu erzeugt werden.'
-        }
-
-        $compiledZip = Get-LatestReadableCompiledZip -BuildDir $buildDir
-        if (-not $compiledZip) {
-            throw 'Kein lesbares compiled ZIP verfuegbar.'
-        }
-
-        Expand-Archive -Path $compiledZip.FullName -DestinationPath $stageDir -Force
-    }
+    [System.IO.Directory]::CreateDirectory($stageDir) | Out-Null
+    $stageCreated = $true
+    [System.IO.Directory]::CreateDirectory($installerOut) | Out-Null
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($compiledZip, $stageDir)
 
     # Aktuelle Startskripte aus dem Projekt immer bevorzugen,
     # damit keine veralteten Skripte aus einem älteren ZIP im Installer landen.
@@ -287,7 +250,7 @@ try {
 
     # Nur der Runtime-Provisionierer wird ausgeliefert; Generator/Signer bleiben lokal.
     $licenseToolsTarget = Join-Path $stageDir 'tools\license'
-    New-Item -ItemType Directory -Path $licenseToolsTarget -Force | Out-Null
+    [System.IO.Directory]::CreateDirectory($licenseToolsTarget) | Out-Null
     $installSecretsSource = Join-Path $ProjectRoot 'tools\license\install_runtime_secrets.py'
     if (-not (Test-Path -LiteralPath $installSecretsSource -PathType Leaf)) {
         throw "Runtime-Secrets-Provisionierer fehlt: $installSecretsSource"
@@ -296,21 +259,30 @@ try {
 
     $taskbarPinScriptSrc = Join-Path $ProjectRoot 'tools\pin_taskbar.ps1'
     $taskbarPinScriptDst = Join-Path $stageDir 'tools\pin_taskbar.ps1'
-    if (Test-Path -LiteralPath $taskbarPinScriptSrc -PathType Leaf) {
-        $taskbarPinDir = Split-Path -Parent $taskbarPinScriptDst
-        New-Item -ItemType Directory -Path $taskbarPinDir -Force | Out-Null
-        Copy-Item -LiteralPath $taskbarPinScriptSrc -Destination $taskbarPinScriptDst -Force
+    if (-not (Test-Path -LiteralPath $taskbarPinScriptSrc -PathType Leaf)) {
+        throw "Taskleisten-Skript fehlt: $taskbarPinScriptSrc"
     }
+    $taskbarPinDir = Split-Path -Parent $taskbarPinScriptDst
+    [System.IO.Directory]::CreateDirectory($taskbarPinDir) | Out-Null
+    Copy-Item -LiteralPath $taskbarPinScriptSrc -Destination $taskbarPinScriptDst -Force
 
     Assert-InstallerStageSafe -StageRoot $stageDir
 
+    $packagedVersion = (& $runtimePython (Join-Path $stageDir 'app\version.pyc') | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or $packagedVersion -cne $appVersion) {
+        throw "Paketierte Version stimmt nicht mit der Build-Version ueberein: '$packagedVersion' statt '$appVersion'."
+    }
+
+    [System.IO.Directory]::CreateDirectory($compileOut) | Out-Null
+    $outputCreated = $true
     Write-Host "Kompiliere Inno Setup mit: $isccExe"
     Write-Host "Stage-Verzeichnis: $stageDir"
     $isccArgs = @(
-        "/DStageDir=$stageDir",
+        "/DStageDir=`"$stageDir`"",
         "/DMyAppVersion=$appVersion",
         "/DInstallerBaseFilename=$installerBaseFilename",
-        $issFile
+        "/O`"$compileOut`"",
+        "`"$issFile`""
     )
     $isccProcess = Start-Process -FilePath $isccExe -ArgumentList $isccArgs -NoNewWindow -Wait -PassThru
     if ($isccProcess.ExitCode -ne 0) {
@@ -318,12 +290,15 @@ try {
     }
 
     $primaryInstaller = Join-Path $installerOut ($installerBaseFilename + '.exe')
-    $legacyInstaller = Join-Path $installerOut 'manifest_ou.exe'
-    if (-not (Test-Path -LiteralPath $primaryInstaller -PathType Leaf)) {
-        throw "Primaerer Installer fehlt nach dem Build: $primaryInstaller"
+    $newInstaller = Join-Path $compileOut ($installerBaseFilename + '.exe')
+    if (-not (Test-Path -LiteralPath $newInstaller -PathType Leaf)) {
+        throw "Neu gebauter Installer fehlt: $newInstaller"
     }
-    if (Test-Path -LiteralPath $legacyInstaller -PathType Leaf) {
-        Remove-Item -LiteralPath $legacyInstaller -Force
+    if (Test-Path -LiteralPath $primaryInstaller -PathType Leaf) {
+        $backupInstaller = Join-Path $compileOut 'previous-installer.bak'
+        [System.IO.File]::Replace($newInstaller, $primaryInstaller, $backupInstaller)
+    } else {
+        [System.IO.File]::Move($newInstaller, $primaryInstaller)
     }
 
     Write-Host ''
@@ -337,12 +312,20 @@ finally {
         $buildLock.Dispose()
     }
 
-    if (Test-Path -LiteralPath $stageDir) {
+    if ($stageCreated -and (Test-Path -LiteralPath $stageDir)) {
         try {
             Remove-Item -LiteralPath $stageDir -Recurse -Force
         }
         catch {
             Write-Warning "Konnte Stage-Verzeichnis nicht komplett entfernen: $stageDir"
+        }
+    }
+    if ($outputCreated -and (Test-Path -LiteralPath $compileOut)) {
+        try {
+            Remove-Item -LiteralPath $compileOut -Recurse -Force
+        }
+        catch {
+            Write-Warning "Konnte Ausgabe-Verzeichnis nicht komplett entfernen: $compileOut"
         }
     }
 }

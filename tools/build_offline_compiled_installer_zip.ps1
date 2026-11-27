@@ -1,6 +1,7 @@
 param(
     [string]$ProjectRoot,
-    [string]$OutputDir
+    [string]$OutputDir,
+    [string]$PackageName
 )
 
 Set-StrictMode -Version Latest
@@ -13,7 +14,7 @@ function Resolve-InsideRoot {
     )
 
     $candidate = [System.IO.Path]::GetFullPath((Join-Path $Root $RelativePath))
-    $rootFull = [System.IO.Path]::GetFullPath($Root)
+    $rootFull = [System.IO.Path]::GetFullPath($Root).TrimEnd('\') + '\'
     if (-not $candidate.StartsWith($rootFull, [System.StringComparison]::OrdinalIgnoreCase)) {
         throw "Pfad ausserhalb des Projektordners ist nicht erlaubt: $RelativePath"
     }
@@ -40,7 +41,7 @@ function Get-RelativePath {
 }
 
 if ([string]::IsNullOrWhiteSpace($ProjectRoot)) {
-    $ProjectRoot = Resolve-Path (Join-Path $PSScriptRoot '..')
+    $ProjectRoot = Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')
 }
 $ProjectRoot = [System.IO.Path]::GetFullPath($ProjectRoot)
 
@@ -64,23 +65,22 @@ if ([string]::IsNullOrWhiteSpace($OutputDir)) {
 }
 $OutputDir = [System.IO.Path]::GetFullPath($OutputDir)
 
-if (-not (Test-Path -LiteralPath $OutputDir)) {
-    New-Item -ItemType Directory -Path $OutputDir | Out-Null
-}
+[System.IO.Directory]::CreateDirectory($OutputDir) | Out-Null
 
 $timestamp = Get-Date -Format 'yyyyMMdd_HHmmss_fff'
-$packageName = "manifest_offline_compiled_installer_$timestamp"
+if ([string]::IsNullOrWhiteSpace($PackageName)) {
+    $PackageName = "manifest_offline_compiled_installer_$timestamp"
+}
+if ($PackageName -notmatch '^manifest_offline_compiled_installer_[A-Za-z0-9_]+$') {
+    throw "Ungueltiger Paketname: $PackageName"
+}
 $stagingRoot = Join-Path $OutputDir $packageName
 $zipPath = Join-Path $OutputDir ($packageName + '.zip')
 
-if (Test-Path -LiteralPath $stagingRoot) {
-    Remove-Item -LiteralPath $stagingRoot -Recurse -Force
+if ((Test-Path -LiteralPath $stagingRoot) -or (Test-Path -LiteralPath $zipPath)) {
+    throw "Build-Ziel existiert bereits: $stagingRoot oder $zipPath. Bitte erneut starten."
 }
-New-Item -ItemType Directory -Path $stagingRoot | Out-Null
-
-if (Test-Path -LiteralPath $zipPath) {
-    Remove-Item -LiteralPath $zipPath -Force
-}
+[System.IO.Directory]::CreateDirectory($stagingRoot) | Out-Null
 
 $includeDirs = @(
     'app',
@@ -121,14 +121,13 @@ $excludeGlobs = @(
 foreach ($relativeDir in $includeDirs) {
     $sourceDir = Resolve-InsideRoot -Root $ProjectRoot -RelativePath $relativeDir
     if (-not (Test-Path -LiteralPath $sourceDir -PathType Container)) {
-        Write-Warning "Include-Ordner fehlt und wird uebersprungen: $relativeDir"
-        continue
+        throw "Erforderlicher Include-Ordner fehlt: $sourceDir"
     }
 
     $targetDir = Join-Path $stagingRoot $relativeDir
-    New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
+    [System.IO.Directory]::CreateDirectory($targetDir) | Out-Null
 
-    $allFiles = Get-ChildItem -Path $sourceDir -Recurse -File -Force
+    $allFiles = Get-ChildItem -LiteralPath $sourceDir -Recurse -File -Force
     foreach ($file in $allFiles) {
         $relativeFromRoot = (Get-RelativePath -BasePath $ProjectRoot -TargetPath $file.FullName).Replace('\', '/')
         $isExcluded = $false
@@ -145,7 +144,7 @@ foreach ($relativeDir in $includeDirs) {
         $targetFile = Join-Path $stagingRoot $relativeFromRoot
         $targetFileDir = Split-Path -Parent $targetFile
         if (-not (Test-Path -LiteralPath $targetFileDir)) {
-            New-Item -ItemType Directory -Path $targetFileDir -Force | Out-Null
+            [System.IO.Directory]::CreateDirectory($targetFileDir) | Out-Null
         }
         Copy-Item -LiteralPath $file.FullName -Destination $targetFile -Force
     }
@@ -161,7 +160,7 @@ foreach ($relativeFile in $includeFiles) {
     $targetFile = Join-Path $stagingRoot $relativeFile
     $targetDir = Split-Path -Parent $targetFile
     if (-not (Test-Path -LiteralPath $targetDir)) {
-        New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
+        [System.IO.Directory]::CreateDirectory($targetDir) | Out-Null
     }
     Copy-Item -LiteralPath $sourceFile -Destination $targetFile -Force
 }
@@ -218,7 +217,7 @@ foreach ($path in $pythonSourcePaths) {
 
     $item = Get-Item -LiteralPath $path
     if ($item.PSIsContainer) {
-        $pyFiles = Get-ChildItem -Path $path -Recurse -Filter '*.py' -File -Force
+        $pyFiles = Get-ChildItem -LiteralPath $path -Recurse -Filter '*.py' -File -Force
         foreach ($pyFile in $pyFiles) {
             Remove-Item -LiteralPath $pyFile.FullName -Force
             $removedPyCount++
@@ -249,9 +248,9 @@ $metaFile = Join-Path $stagingRoot 'OFFLINE_COMPILED_INSTALLER_CONTENTS.txt'
     ''
     'Hinweis:'
     '- App- und Migrations-Quellcode wurde zu .pyc kompiliert und als .py entfernt.'
-) | Set-Content -Path $metaFile -Encoding UTF8
+) | Set-Content -LiteralPath $metaFile -Encoding UTF8
 
-Compress-Archive -Path (Join-Path $stagingRoot '*') -DestinationPath $zipPath -CompressionLevel Optimal -Force
+Compress-Archive -LiteralPath (Get-ChildItem -LiteralPath $stagingRoot -Force | ForEach-Object { $_.FullName }) -DestinationPath $zipPath -CompressionLevel Optimal
 
 $zipItem = Get-Item -LiteralPath $zipPath
 $sizeMB = [math]::Round(($zipItem.Length / 1MB), 2)
