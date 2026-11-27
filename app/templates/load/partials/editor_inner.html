@@ -42,10 +42,17 @@
 
   {% set load_locked = (load.status == "completed" and not session.get('is_admin')) %}
 
+  {% if load_locked %}
+    <div class="alert alert-secondary" role="status">
+      <strong><i class="bi bi-lock-fill" aria-hidden="true"></i> Archivierter Load · Nur lesbar</strong><br>
+      Dieser Load ist archiviert und kann nicht mehr bearbeitet werden.
+    </div>
+  {% endif %}
+
   <!-- ================= FORM (SAVE) ================= -->
   <form id="load-save-form"
         method="POST"
-        action="{{ url_for('load.save_load', id=load.id) }}">
+        {% if not load_locked %}action="{{ url_for('load.save_load', id=load.id) }}"{% endif %}>
     {# ✅ NUR IM SPLIT-VIEW: Redirect-Steuerung #}
     {% if is_split_view %}
       <input type="hidden" name="return_to" value="split">
@@ -234,12 +241,13 @@
     {% endfor %}
 
     <input type="hidden" id="extra_seats_ui" name="extra_seats_ui" value="{{ occupied_extra_seats.count if occupied_extra_seats.count <= 4 else 4 }}">
-    <button type="button"
-            id="add_extra_seat"
-            class="btn btn-sm btn-outline-secondary mb-2"
-            {% if load_locked %}disabled{% endif %}>
-      + Extrasitz hinzufügen
-    </button>
+    {% if not load_locked %}
+      <button type="button"
+              id="add_extra_seat"
+              class="btn btn-sm btn-outline-secondary mb-2">
+        + Extrasitz hinzufügen
+      </button>
+    {% endif %}
 
     <div id="load_warnings" class="alert alert-warning d-none" role="alert" aria-live="polite"></div>
 
@@ -310,12 +318,13 @@
             </td>
 
             <td class="text-center">
+              {% if not load_locked %}
               <button type="button"
                       class="btn btn-sm btn-outline-danger clear-seat"
-                      data-seat="{{ seat }}"
-                      {% if load_locked %}disabled{% endif %}>
+                      data-seat="{{ seat }}">
                 ✕
               </button>
+              {% endif %}
             </td>
           </tr>
         {% endfor %}
@@ -323,6 +332,7 @@
     </table>
 
     <!-- ================= CLIPBOARD ================= -->
+    {% if not load_locked %}
     <div class="d-flex justify-content-end gap-2 mb-3">
       <button type="button" id="paste_from_clipboard" class="btn btn-sm btn-outline-secondary">
         <i class="bi bi-clipboard-plus"></i> Aus Clipboard einfügen
@@ -331,6 +341,7 @@
         <i class="bi bi-clipboard-x"></i> Clipboard leeren
       </button>
     </div>
+    {% endif %}
 
   </form>
 
@@ -398,16 +409,22 @@
     {% endif %}
 
     <div class="d-flex justify-content-end gap-2">
+      {% if load_locked %}
+      <a href="{{ url_for('load.split_view', show='archive', period=archive_period|default('all'), **{'from': archive_from|default(''), 'to': archive_to|default('')}) }}"
+         class="btn btn-outline-secondary">
+        Zurück zur Load-Liste
+      </a>
+      {% else %}
       <button type="submit"
               form="load-save-form"
-              class="btn btn-primary"
-              {% if load_locked %}disabled{% endif %}>
+              class="btn btn-primary">
         <i class="bi bi-save"></i> Speichern
       </button>
 
       <a href="{{ url_for('load.edit_load', id=load.id) }}" class="btn btn-outline-secondary">
         Zurück
       </a>
+      {% endif %}
     </div>
   </div>
 

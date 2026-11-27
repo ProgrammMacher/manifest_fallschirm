@@ -4,6 +4,7 @@ Extrahiert QR-Code und PDF-Rendering aus routes/load.py.
 """
 
 from io import BytesIO
+import ipaddress
 from typing import Optional
 import qrcode
 import socket
@@ -64,35 +65,34 @@ def build_display_qr_url() -> tuple[bool, str]:
     host = (request.host or "").strip()
     scheme = request.scheme or "http"
 
-    host_ip = ""
-    host_port = ""
-    if host:
-        if ":" in host:
-            host_ip, host_port = host.rsplit(":", 1)
-        else:
-            host_ip = host
+    try:
+        parsed = urlparse(f"{scheme}://{host}")
+        hostname, port = parsed.hostname, parsed.port
+    except ValueError:
+        return False, ""
 
-    ip = (host_ip or "").strip()
-    if not ip or ip in {"127.0.0.1", "localhost"}:
+    def is_local_address(value: str) -> bool:
+        if value.lower() == "localhost":
+            return True
+        try:
+            address = ipaddress.ip_address(value)
+            return address.is_loopback or address.is_unspecified
+        except ValueError:
+            return False
+
+    ip = hostname or ""
+    if not ip or is_local_address(ip):
         try:
             ip = socket.gethostbyname(socket.gethostname())
-        except Exception:
+        except OSError:
             ip = ""
 
-    if not ip or ip in {"127.0.0.1", "localhost"}:
+    if not ip or is_local_address(ip):
         return False, ""
 
-    port = (host_port or "5000").strip() or "5000"
-    display_url = f"{scheme}://{ip}:{port}/loads/display"
-
-    # Defensive normalize if caller accidentally stores absolute display path in published URL later.
-    try:
-        parsed = urlparse(display_url)
-        if not parsed.scheme or not parsed.netloc:
-            return False, ""
-    except Exception:
-        return False, ""
-
+    host_part = f"[{ip}]" if ":" in ip else ip
+    port_part = f":{port}" if port is not None else ""
+    display_url = f"{scheme}://{host_part}{port_part}/loads/display"
     return True, display_url
 
 

@@ -78,15 +78,22 @@ jobs:
         run: choco install innosetup -y --no-progress
 
       - name: Build through the local offline installer wrapper
+        id: installer
         shell: pwsh
         run: |
+          $appVersion = (& "$env:GITHUB_WORKSPACE\runtime\python\python.exe" "$env:GITHUB_WORKSPACE\app\version.py" | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $appVersion -notmatch '^\d+\.\d+(\.\d+)?$') {
+            throw "Invalid application version: $appVersion"
+          }
+          $installerPath = "build/installer/manifest_ou_$($appVersion.Replace('.', '_')).exe"
           & "$env:GITHUB_WORKSPACE\tools\build_inno_offline_setup.ps1" -ProjectRoot $env:GITHUB_WORKSPACE
           if ($LASTEXITCODE -ne 0) {
             throw "Offline installer build failed with exit code $LASTEXITCODE."
           }
-          if (-not (Test-Path -LiteralPath 'build\installer\manifest_ou_1_2.exe' -PathType Leaf)) {
-            throw 'Expected installer build\installer\manifest_ou_1_2.exe was not produced.'
+          if (-not (Test-Path -LiteralPath $installerPath -PathType Leaf)) {
+            throw "Expected installer $installerPath was not produced."
           }
+          "installer_path=$installerPath" >> $env:GITHUB_OUTPUT
 
       - name: Verify packaged offline ZIP contents
         shell: pwsh
@@ -102,6 +109,7 @@ jobs:
             $entries = @($archive.Entries | ForEach-Object { $_.FullName.Replace('\\', '/') })
             $required = @(
               'app/__init__.pyc',
+              'app/version.pyc',
               'app/services/neutral_install_seed.pyc',
               'migrations/env.pyc',
               'manifest_launcher.pyc',
@@ -154,6 +162,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: manifest-installer-${{ github.run_number }}-${{ github.run_attempt }}
-          path: build/installer/manifest_ou_1_2.exe
+          path: ${{ steps.installer.outputs.installer_path }}
           if-no-files-found: error
           retention-days: 30

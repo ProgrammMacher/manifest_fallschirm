@@ -1294,10 +1294,25 @@ def _format_invoice_email_template(template: str | None, invoice: Invoice) -> st
     return (template or "").format_map(defaultdict(str, values))
 
 
+def _invoice_mail_content(invoice: Invoice, cfg: BillingConfig | None) -> tuple[str, str]:
+    subject_template = (
+        (cfg.mail_subject_template if cfg else None)
+        or "Deine Rechnung vom Dessauer Fallschirmsportverein"
+    )
+    is_manual_invoice = _is_manual_invoice(invoice)
+    body_template = (
+        (getattr(cfg, "mail_body_template_manual", None) if is_manual_invoice else getattr(cfg, "mail_body_template", None))
+        or (MANUAL_MAIL_BODY_TEMPLATE_DEFAULT if is_manual_invoice else "")
+    )
+    return (
+        _format_invoice_email_template(subject_template, invoice),
+        _format_invoice_email_template(body_template, invoice),
+    )
+
+
 def _invoice_reminder_age_days(invoice: Invoice, today: date | None = None) -> int:
     reference = (
         getattr(invoice, "email_first_sent_at", None)
-        or getattr(invoice, "email_sent_at", None)
         or getattr(invoice, "created_at", None)
     )
     if not reference:
@@ -3606,18 +3621,7 @@ def _send_invoice_email_async(invoice_id: int, is_admin: bool = False):
             # -------------------------------------------------
             # E-Mail Text (gemeinsame Platzhalter-Pipeline)
             # -------------------------------------------------
-            cfg = billing_config
-            subject_template = (
-                (cfg.mail_subject_template if cfg else None)
-                or "Deine Rechnung vom Dessauer Fallschirmsportverein"
-            )
-            subject = _format_invoice_email_template(subject_template, invoice)
-            is_manual_invoice = _is_manual_invoice(invoice)
-            body_template = (
-                (getattr(cfg, "mail_body_template_manual", None) if is_manual_invoice else getattr(cfg, "mail_body_template", None))
-                or (MANUAL_MAIL_BODY_TEMPLATE_DEFAULT if is_manual_invoice else "")
-            )
-            body = _format_invoice_email_template(body_template, invoice)
+            subject, body = _invoice_mail_content(invoice, billing_config)
 
             # Versandzeit EINMAL festlegen (fachliche Wahrheit)
             send_time = now_berlin().replace(tzinfo=None)
@@ -3629,12 +3633,7 @@ def _send_invoice_email_async(invoice_id: int, is_admin: bool = False):
                 )
 
 
-            year = invoice.created_at.strftime("%Y") if invoice.created_at else "2026"
-            filename = (
-                f"Rechnung_Spruenge_{year}_Nr_{invoice_number}_{person.first_name}_{person.last_name}.pdf"
-                if person else
-                f"Rechnung_Spruenge_{year}_Nr_{invoice_number}.pdf"
-            )
+            filename = _invoice_pdf_filename(invoice)
 
 
             # Zieladresse: abweichende Rechnungsanschrift/E-Mail bevorzugen
@@ -3850,6 +3849,141 @@ def _invoice_pdf_filename(invoice: Invoice) -> str:
     return f"Rechnung_Spruenge_{year}_Nr_{invoice_number}.pdf"
 
 
+def _editable_invoice_email_values() -> tuple[str, list[str], str, str]:
+    recipient = (request.form.get("recipient") or "").strip()
+    subject = (request.form.get("subject") or "").strip()
+    body = (request.form.get("body") or "").strip()
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", recipient):
+        raise ValueError("Gültige Empfängeradresse eingeben.")
+    if not subject or "\n" in subject or "\r" in subject:
+        raise ValueError("Gültigen Betreff eingeben.")
+    if not body:
+        raise ValueError("E-Mail-Text darf nicht leer sein.")
+    cc_recipients = _parse_cc_recipients(request.form.get("cc_recipients"), recipient)
+    return recipient, cc_recipients, subject, body
+
+
+def _send_editable_invoice_email(
+    invoice: Invoice,
+    billing_config: BillingConfig | None,
+    recipient: str,
+    cc_recipients: list[str],
+    subject: str,
+    body: str,
+) -> dict[str, str | None]:
+    invoice_number = _invoice_display_number_for_detail(invoice)
+    invoice_purpose = _build_invoice_payment_purpose(invoice, invoice_number=invoice_number)
+    epc_qr_data_uri = None
+    try:
+        amount = Decimal(str(invoice.total_amount or 0))
+        if amount > 0 and billing_config and getattr(billing_config, "iban", None):
+            payment_context = build_payment_context(
+                invoice=invoice,
+                billing_config=billing_config,
+                invoice_number=invoice_number,
+                amount_eur=amount,
+            )
+            epc_qr_data_uri = _make_qr_data_uri(payment_context["epc_payload"])
+    except Exception as exc:
+        current_app.logger.warning("Invoice QR generation failed for invoice %s: %s", invoice.id, exc)
+        epc_qr_data_uri = None
+
+    pdf_bytes = BillingService.render_invoice_pdf(
+        invoice,
+        billing_config=billing_config,
+        epc_qr_data_uri=epc_qr_data_uri,
+        invoice_purpose=invoice_purpose,
+    )
+    return MailerService.send_invoice_email(
+        to_email=recipient,
+        cc_recipients=cc_recipients,
+        subject=subject,
+        body=body,
+        pdf_bytes=pdf_bytes,
+        filename=_invoice_pdf_filename(invoice),
+        billing_config=billing_config,
+    )
+
+
+def _editable_invoice_send_error(invoice: Invoice) -> str | None:
+    if invoice.stage != "final":
+        return "Rechnung muss zuerst gespeichert werden."
+    if invoice.is_deleted and not session.get("is_admin"):
+        return "Stornierte Rechnungen dürfen nur von Admin per E-Mail versendet werden."
+    if invoice.email_sent_ok and not session.get("is_admin"):
+        return "Diese Rechnung wurde bereits per E-Mail versendet. Nur Admin kann erneut versenden."
+    return None
+
+
+@bp.route("/invoice/<int:invoice_id>/email/preview", methods=["GET"])
+def invoice_email_preview(invoice_id):
+    invoice = Invoice.query.get_or_404(invoice_id)
+    error = _editable_invoice_send_error(invoice)
+    if error:
+        return jsonify({"success": False, "message": error}), 400
+
+    cfg = BillingConfig.query.first()
+    subject, body = _invoice_mail_content(invoice, cfg)
+    if invoice.email_sent_ok and session.get("is_admin"):
+        sent_at = now_berlin().strftime("%d.%m.%Y um %H:%M")
+        body = f"[⚠️ ERNEUTER VERSAND durch Admin am {sent_at}]\n\n{body}"
+    recipient = (invoice.billing_address_email or (invoice.person.email if invoice.person else "") or "").strip()
+    return jsonify({
+        "success": True,
+        "invoice_id": invoice.id,
+        "invoice_number": _invoice_display_number_for_detail(invoice),
+        "recipient": recipient,
+        "cc_recipients": "",
+        "subject": subject,
+        "body": body,
+        "attachment_filename": _invoice_pdf_filename(invoice),
+        "send_url": url_for("billing.invoice_email_send", invoice_id=invoice.id),
+    })
+
+
+@bp.route("/invoice/<int:invoice_id>/email/send", methods=["POST"])
+def invoice_email_send(invoice_id):
+    if request.headers.get("X-Manifest-Simulation") == "1":
+        return jsonify({"success": False, "message": "E-Mail-Versand ist im Simulationsmodus deaktiviert."}), 400
+    invoice = Invoice.query.get_or_404(invoice_id)
+    error = _editable_invoice_send_error(invoice)
+    if error:
+        return jsonify({"success": False, "message": error}), 400
+    try:
+        recipient, cc_recipients, subject, body = _editable_invoice_email_values()
+    except ValueError as exc:
+        return jsonify({"success": False, "message": str(exc)}), 400
+
+    invoice.email_last_attempt_at = now_berlin().replace(tzinfo=None)
+    invoice.email_last_error = None
+    db.session.commit()
+    try:
+        result = _send_editable_invoice_email(
+            invoice, BillingConfig.query.first(), recipient, cc_recipients, subject, body,
+        )
+    except Exception as exc:
+        current_app.logger.exception("Invoice email failed for invoice %s: %s", invoice_id, exc)
+        invoice.email_last_attempt_at = now_berlin().replace(tzinfo=None)
+        invoice.email_last_recipient = recipient
+        invoice.email_last_error = str(exc)[:500]
+        db.session.commit()
+        return jsonify({"success": False, "message": str(exc)}), 502
+
+    sent_at = now_berlin().replace(tzinfo=None)
+    invoice.email_last_attempt_at = sent_at
+    invoice.email_last_error = None
+    invoice.email_last_recipient = result.get("recipient") or recipient
+    invoice.email_last_message_id = result.get("message_id")
+    invoice.email_sent_at = sent_at
+    if not invoice.email_first_sent_at:
+        invoice.email_first_sent_at = sent_at
+    invoice.email_sent_ok = True
+    invoice.email_delivery_confirmed_at = None
+    invoice.email_delivery_confirmed_by = None
+    db.session.commit()
+    return jsonify({"success": True, "message": "Rechnung wurde per E-Mail versendet."})
+
+
 @bp.route("/payment-reminder/persons/search", methods=["GET"])
 def payment_reminder_person_search():
     query = (request.args.get("q") or "").strip()
@@ -3931,60 +4065,14 @@ def invoice_payment_reminder_send(invoice_id):
             "message": "Nur offene, gespeicherte Rechnungen können erinnert werden.",
         }), 400
 
-    recipient = (request.form.get("recipient") or "").strip()
-    subject = (request.form.get("subject") or "").strip()
-    body = (request.form.get("body") or "").strip()
-    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", recipient):
-        return jsonify({"success": False, "message": "Gültige Empfängeradresse eingeben."}), 400
-    if not subject or "\n" in subject or "\r" in subject:
-        return jsonify({"success": False, "message": "Gültigen Betreff eingeben."}), 400
-    if not body:
-        return jsonify({"success": False, "message": "E-Mail-Text darf nicht leer sein."}), 400
     try:
-        cc_recipients = _parse_cc_recipients(
-            request.form.get("cc_recipients"),
-            primary_email=recipient,
-        )
+        recipient, cc_recipients, subject, body = _editable_invoice_email_values()
     except ValueError as exc:
         return jsonify({"success": False, "message": str(exc)}), 400
 
-    billing_config = BillingConfig.query.first()
-    invoice_number = _invoice_display_number_for_detail(invoice)
-    invoice_purpose = _build_invoice_payment_purpose(
-        invoice,
-        invoice_number=invoice_number,
-    )
-    epc_qr_data_uri = None
     try:
-        amount = Decimal(str(invoice.total_amount or 0))
-        if amount > 0 and billing_config and getattr(billing_config, "iban", None):
-            payment_context = build_payment_context(
-                invoice=invoice,
-                billing_config=billing_config,
-                invoice_number=invoice_number,
-                amount_eur=amount,
-            )
-            epc_qr_data_uri = _make_qr_data_uri(payment_context["epc_payload"])
-    except Exception:
-        epc_qr_data_uri = None
-
-    pdf_bytes = BillingService.render_invoice_pdf(
-        invoice,
-        billing_config=billing_config,
-        epc_qr_data_uri=epc_qr_data_uri,
-        invoice_purpose=invoice_purpose,
-    )
-    filename = _invoice_pdf_filename(invoice)
-
-    try:
-        result = MailerService.send_invoice_email(
-            to_email=recipient,
-            cc_recipients=cc_recipients,
-            subject=subject,
-            body=body,
-            pdf_bytes=pdf_bytes,
-            filename=filename,
-            billing_config=billing_config,
+        result = _send_editable_invoice_email(
+            invoice, BillingConfig.query.first(), recipient, cc_recipients, subject, body,
         )
     except Exception as exc:
         current_app.logger.exception(

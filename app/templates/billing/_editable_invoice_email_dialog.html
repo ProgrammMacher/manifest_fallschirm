@@ -1,0 +1,231 @@
+    <div class="modal fade" id="paymentReminderModal" tabindex="-1" aria-hidden="true">
+      <div class="modal-dialog modal-lg modal-dialog-scrollable payment-reminder-dialog">
+        <div class="modal-content">
+          <form id="paymentReminderForm" method="post">
+            <div class="modal-header">
+              <h5 class="modal-title">{{ mail_dialog_title|default("Zahlungserinnerung") }}</h5>
+              <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Schließen"></button>
+            </div>
+            <div class="modal-body">
+              <div id="paymentReminderError" class="alert alert-danger d-none"></div>
+              <div class="mb-3">
+                <label class="form-label" for="paymentReminderRecipient">Empfänger</label>
+                <input type="email" class="form-control" id="paymentReminderRecipient" name="recipient" required>
+              </div>
+              <div class="mb-3 position-relative">
+                <label class="form-label" for="paymentReminderCcPerson">CC aus Personenverzeichnis</label>
+                <input type="search" class="form-control" id="paymentReminderCcPerson"
+                       autocomplete="off" placeholder="Vor- oder Nachname suchen…">
+                <div id="paymentReminderCcResults"
+                     class="list-group payment-reminder-person-results"
+                     aria-label="Passende Personen"></div>
+              </div>
+              <div class="mb-3">
+                <label class="form-label" for="paymentReminderCc">Zusätzliche CC-Empfänger</label>
+                <input type="text" class="form-control" id="paymentReminderCc" name="cc_recipients"
+                       placeholder="schatzmeister@verein.de; name@example.de">
+                <div class="form-text">Manuelle Adressen und ausgewählte Personen werden kombiniert und Dubletten automatisch entfernt.</div>
+              </div>
+              <div class="mb-3">
+                <label class="form-label" for="paymentReminderSubject">Betreff</label>
+                <input type="text" class="form-control" id="paymentReminderSubject" name="subject" required>
+              </div>
+              <div class="mb-3">
+                <label class="form-label" for="paymentReminderBody">Nachricht</label>
+                <textarea class="form-control" id="paymentReminderBody" name="body" rows="15" required></textarea>
+              </div>
+              <section class="payment-reminder-attachments" aria-label="Anlagen">
+                <div class="invoice-section-label mb-2">Anlagen</div>
+                <div class="payment-reminder-attachment">
+                  <i class="bi bi-file-earmark-pdf"></i>
+                  <strong id="paymentReminderAttachmentName"
+                          class="payment-reminder-attachment-name"
+                          title="Vollständiger PDF-Dateiname">Rechnung wird vorbereitet</strong>
+                </div>
+              </section>
+              <div class="text-muted small mt-2">Die bestehende Rechnung bleibt unverändert und wird erst nach dem Klick auf „Senden“ als PDF-Anlage verschickt.</div>
+            </div>
+            <div class="modal-footer">
+              <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Abbrechen</button>
+              <button type="submit" class="btn btn-danger" id="paymentReminderSubmit">
+                <i class="bi bi-send"></i> Senden
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+
+<style>
+      .payment-reminder-person-results{ position:absolute; z-index:1060; left:0; right:0; max-height:220px; overflow:auto; display:none; box-shadow:0 8px 20px rgba(15,23,42,.14); }
+      .payment-reminder-person-results .list-group-item{ text-align:left; }
+      .payment-reminder-dialog{ height:88vh; max-height:88vh; }
+      .payment-reminder-dialog .modal-content{ height:100%; }
+      #paymentReminderForm{ display:flex; flex-direction:column; height:100%; min-height:0; overflow:hidden; }
+      #paymentReminderForm .modal-header,
+      #paymentReminderForm .modal-footer{ flex-shrink:0; }
+      #paymentReminderForm .modal-body{ flex:1 1 auto; min-height:0; overflow-y:auto; }
+      .payment-reminder-attachments{ margin-top:.75rem; }
+      .payment-reminder-attachments .invoice-section-label{ font-weight:600; }
+      .payment-reminder-attachment{ display:flex; align-items:center; gap:.45rem; min-width:0; border:1px solid #e5e7eb; background:#f8fafc; border-radius:4px; padding:.55rem .7rem; }
+      .payment-reminder-attachment .bi{ color:#dc2626; font-size:1.15rem; flex-shrink:0; }
+      .payment-reminder-attachment-name{ min-width:0; overflow-wrap:anywhere; }
+</style>
+<script>
+(function () {
+  const reminderModalElement = document.getElementById('paymentReminderModal');
+  const reminderForm = document.getElementById('paymentReminderForm');
+  const reminderError = document.getElementById('paymentReminderError');
+  const reminderSubmit = document.getElementById('paymentReminderSubmit');
+  const reminderCcInput = document.getElementById('paymentReminderCc');
+  const reminderCcPersonSearch = document.getElementById('paymentReminderCcPerson');
+  const reminderCcResults = document.getElementById('paymentReminderCcResults');
+  const reminderAttachmentName = document.getElementById('paymentReminderAttachmentName');
+  let reminderCcSearchTimer = null;
+
+  function closeReminderCcResults() {
+    if (!reminderCcResults) return;
+    reminderCcResults.style.display = 'none';
+    reminderCcResults.innerHTML = '';
+  }
+
+  function parseReminderCcAddresses(value) {
+    return (value || '').split(/[,;\n]+/).map(address => address.trim()).filter(Boolean);
+  }
+
+  function appendReminderCcAddress(email) {
+    const normalizedEmail = (email || '').trim();
+    if (!normalizedEmail || !reminderCcInput) return;
+    const addresses = parseReminderCcAddresses(reminderCcInput.value);
+    const normalizedKeys = new Set(addresses.map(address => address.toLocaleLowerCase('de')));
+    const primaryEmail = (document.getElementById('paymentReminderRecipient')?.value || '').trim().toLocaleLowerCase('de');
+    if (normalizedEmail.toLocaleLowerCase('de') !== primaryEmail && !normalizedKeys.has(normalizedEmail.toLocaleLowerCase('de'))) {
+      addresses.push(normalizedEmail);
+    }
+    reminderCcInput.value = addresses.join('; ');
+  }
+
+  async function searchReminderCcPersons(query) {
+    const normalizedQuery = (query || '').trim();
+    if (!normalizedQuery) {
+      closeReminderCcResults();
+      return;
+    }
+    try {
+      const response = await fetch(`{{ url_for('billing.payment_reminder_person_search') }}?q=${encodeURIComponent(normalizedQuery)}`, {
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+      });
+      const people = await response.json();
+      if (!response.ok || !Array.isArray(people)) throw new Error('Personensuche fehlgeschlagen.');
+      if (!reminderCcResults) return;
+      reminderCcResults.innerHTML = '';
+      people.slice(0, 10).forEach(person => {
+        if (!person || !person.email) return;
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'list-group-item list-group-item-action';
+        button.textContent = `${person.first_name || ''} ${person.last_name || ''} (${person.email})`.trim();
+        button.addEventListener('click', () => {
+          appendReminderCcAddress(person.email);
+          if (reminderCcPersonSearch) reminderCcPersonSearch.value = '';
+          closeReminderCcResults();
+          reminderCcInput.focus();
+        });
+        reminderCcResults.appendChild(button);
+      });
+      reminderCcResults.style.display = reminderCcResults.children.length ? 'block' : 'none';
+    } catch (error) {
+      closeReminderCcResults();
+      showReminderError('Personensuche fehlgeschlagen.');
+    }
+  }
+
+  if (reminderCcPersonSearch) {
+    reminderCcPersonSearch.addEventListener('input', () => {
+      if (reminderCcSearchTimer) clearTimeout(reminderCcSearchTimer);
+      reminderCcSearchTimer = setTimeout(() => searchReminderCcPersons(reminderCcPersonSearch.value), 150);
+    });
+  }
+
+  document.addEventListener('click', event => {
+    if (!reminderCcResults || !reminderCcPersonSearch) return;
+    if (event.target === reminderCcPersonSearch || reminderCcResults.contains(event.target)) return;
+    closeReminderCcResults();
+  });
+
+  function showReminderError(message) {
+    if (!reminderError) return;
+    reminderError.textContent = message || 'E-Mail konnte nicht versendet werden.';
+    reminderError.classList.remove('d-none');
+  }
+
+  document.querySelectorAll('.payment-reminder-open').forEach((button) => {
+    button.addEventListener('click', async () => {
+      if (!reminderModalElement || !reminderForm || typeof bootstrap === 'undefined') return;
+      if (reminderError) reminderError.classList.add('d-none');
+      reminderForm.reset();
+      reminderForm.removeAttribute('action');
+      button.disabled = true;
+      if (reminderSubmit) {
+        reminderSubmit.disabled = true;
+        reminderSubmit.innerHTML = '<span class="spinner-border spinner-border-sm" aria-hidden="true"></span> Vorschau wird geladen';
+      }
+      try {
+        const response = await fetch(button.dataset.previewUrl, { headers: { 'X-Requested-With': 'XMLHttpRequest' } });
+        const data = await response.json();
+        if (!response.ok || !data.success) throw new Error(data.message || 'Vorschau konnte nicht geladen werden.');
+        reminderForm.action = data.send_url;
+        document.getElementById('paymentReminderRecipient').value = data.recipient || '';
+        document.getElementById('paymentReminderCc').value = data.cc_recipients || '';
+        document.getElementById('paymentReminderSubject').value = data.subject || '';
+        document.getElementById('paymentReminderBody').value = data.body || '';
+        if (reminderAttachmentName) {
+          const attachmentFilename = data.attachment_filename || 'Rechnung.pdf';
+          reminderAttachmentName.textContent = attachmentFilename;
+          reminderAttachmentName.title = attachmentFilename;
+        }
+        if (reminderCcPersonSearch) reminderCcPersonSearch.value = '';
+        closeReminderCcResults();
+        reminderSubmit.disabled = false;
+        reminderSubmit.innerHTML = '<i class="bi bi-send"></i> Senden';
+        bootstrap.Modal.getOrCreateInstance(reminderModalElement).show();
+      } catch (error) {
+        showReminderError(error.message);
+        reminderSubmit.disabled = true;
+        reminderSubmit.innerHTML = '<i class="bi bi-send"></i> Senden';
+        bootstrap.Modal.getOrCreateInstance(reminderModalElement).show();
+      } finally {
+        button.disabled = false;
+      }
+    });
+  });
+
+  if (reminderForm) {
+    reminderForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (reminderError) reminderError.classList.add('d-none');
+      if (reminderSubmit) {
+        reminderSubmit.disabled = true;
+        reminderSubmit.innerHTML = '<span class="spinner-border spinner-border-sm" aria-hidden="true"></span> Wird gesendet';
+      }
+      try {
+        const response = await fetch(reminderForm.action, {
+          method: 'POST',
+          body: new FormData(reminderForm),
+          headers: { 'X-Requested-With': 'XMLHttpRequest' },
+        });
+        const data = await response.json();
+        if (!response.ok || !data.success) throw new Error(data.message || 'Versand fehlgeschlagen.');
+        window.location.reload();
+      } catch (error) {
+        showReminderError(error.message);
+        if (reminderSubmit) {
+          reminderSubmit.disabled = false;
+          reminderSubmit.innerHTML = '<i class="bi bi-send"></i> Senden';
+        }
+      }
+    });
+  }
+
+})();
+</script>

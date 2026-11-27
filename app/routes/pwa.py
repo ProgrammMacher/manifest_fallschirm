@@ -97,7 +97,7 @@ def connect_info():
 # PWA Connectivity UI
 # -------------------------------------------------
 
-from app.services.display_service import build_display_qr_url
+from app.services.display_service import build_display_qr_url, build_local_qr_url
 from app.helpers.network_utils import get_wifi_qr_string, get_wlan_info, get_effective_wlan_info, get_network_profile
 from app.helpers.runtime_control import request_shutdown, report_browser_disconnect, touch_activity
 
@@ -121,6 +121,7 @@ def connectivity_ui():
     can_manage_connectivity = _is_admin()
 
     qr_available, qr_url = build_display_qr_url()
+    _, landscape_qr_url = build_local_qr_url("loads/display-quer")
 
     # qr_url ist:
     # - leerer String "", wenn keine geeignete Netzwerkadresse ermittelt werden kann
@@ -143,6 +144,7 @@ def connectivity_ui():
         "pwa/connectivity.html",
         can_manage_connectivity=can_manage_connectivity,
         qr_url=qr_url,
+        landscape_qr_url=landscape_qr_url,
         wifi_qr_data=wifi_qr_data,
         wifi_available=wifi_available,
         wlan_debug=wlan_debug,

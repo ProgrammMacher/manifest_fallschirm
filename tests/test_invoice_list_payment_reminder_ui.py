@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 import re
 
 import pytest
@@ -196,7 +196,6 @@ def test_invoice_list_groups_open_payment_mail_and_reminder_information(reminder
     assert '/billing/payment-reminder/persons/search?q=' in html
     assert '<i class="bi bi-send"></i> Senden' in html
     assert '<span class="payment-reminder-button-label">Erinnerung senden</span>' in html
-    assert '<span class="payment-reminder-button-label">Weitere Erinnerung senden</span>' in html
     assert "Offener Betrag" in html
     assert "66,00 €" in html
     assert "Offen seit 1 Tagen" in html
@@ -222,7 +221,6 @@ def test_invoice_list_groups_open_payment_mail_and_reminder_information(reminder
     assert "20.11.2026 18:45 | An: alt@example.de | CC: alt-cc@example.de" in html
     assert "Message-ID: last-message@example.de" in html
     assert "Ausgelöst durch: Schatzmeister" in html
-    assert "Weitere Erinnerung senden" in html
     assert "Zahlungserinnerungen: 0" not in html
 
     client = reminder_ui_app.test_client()
@@ -242,3 +240,117 @@ def test_invoice_list_groups_open_payment_mail_and_reminder_information(reminder
     assert lastname_asc[0] == 49 and lastname_asc[-1] == 48
     assert lastname_desc[0] == 48 and lastname_desc[-1] == 49
     assert invoice_numbers("inv_desc") == [49, 48, 47, 46, 45]
+
+
+def test_reminder_button_deadlines_and_history(reminder_ui_app, monkeypatch):
+    from app import db
+    from app.constants import INVOICE_PAYMENT_STATE_OPEN, INVOICE_PAYMENT_STATE_PAID
+    from app.models.billing_config import BillingConfig
+    from app.models.invoice import Invoice
+    from app.models.invoice_payment_reminder import InvoicePaymentReminder
+    from app.models.person import Person
+    from app.routes import billing
+
+    now = datetime(2026, 11, 26, 12, 0)
+    monkeypatch.setattr(billing, "now_berlin", lambda: now)
+
+    with reminder_ui_app.app_context():
+        db.session.add(BillingConfig(
+            company_name="Testverein", street="Flugplatz 1", zip_code="06842", city="Dessau"
+        ))
+        person = Person(
+            first_name="Max", last_name="Muster", phone="0123456789",
+            email="max@example.de", weight_kg=80,
+        )
+        db.session.add(person)
+        db.session.flush()
+
+        for days in (0, 1, 7, 8, 10, 11):
+            invoice = Invoice(
+                person_id=person.id, stage="final", seq_number=100 + days,
+                payment_state=INVOICE_PAYMENT_STATE_OPEN, is_paid=False, total_amount=25,
+                created_at=now - timedelta(days=30),
+                email_first_sent_at=now - timedelta(days=days),
+                email_sent_at=now,
+                email_sent_ok=True,
+            )
+            db.session.add(invoice)
+            if days == 1:
+                db.session.flush()
+                db.session.add_all([
+                    InvoicePaymentReminder(
+                        invoice_id=invoice.id, sent_at=now - timedelta(hours=1),
+                        recipient="max@example.de", subject="Erste Erinnerung", sent_by="Admin",
+                    ),
+                    InvoicePaymentReminder(
+                        invoice_id=invoice.id, sent_at=now, recipient="max@example.de",
+                        subject="Frühere Erinnerung", sent_by="Admin",
+                    ),
+                ])
+
+        db.session.add_all([
+            Invoice(
+                person_id=person.id, stage="final", seq_number=200,
+                payment_state=INVOICE_PAYMENT_STATE_OPEN, is_paid=False, total_amount=25,
+                created_at=now - timedelta(days=8), email_sent_at=now,
+            ),
+            Invoice(
+                person_id=person.id, stage="final", seq_number=201,
+                payment_state=INVOICE_PAYMENT_STATE_PAID, is_paid=True, total_amount=25,
+                created_at=now - timedelta(days=30),
+                email_first_sent_at=now - timedelta(days=11),
+            ),
+            Invoice(
+                person_id=person.id, stage="final", seq_number=202,
+                payment_state=INVOICE_PAYMENT_STATE_OPEN, is_paid=False, total_amount=25,
+                created_at=now - timedelta(days=11),
+            ),
+        ])
+        db.session.commit()
+
+    response = reminder_ui_app.test_client().get("/billing/invoices")
+    assert response.status_code == 200
+    html = response.get_data(as_text=True)
+
+    def row(number):
+        match = re.search(
+            rf'<tr class="invoice-row"\s+[^>]*data-inv-no="{number}"[^>]*>.*?</tr>',
+            html, re.DOTALL,
+        )
+        assert match is not None
+        return match.group()
+
+    def button(invoice_row):
+        return re.search(r'<button\b[^>]*\bpayment-reminder-open\b[^>]*>', invoice_row)
+
+    for days in (0, 1, 7):
+        assert button(row(100 + days)) is None
+        assert f"Offen seit {days} Tagen" in row(100 + days)
+    for days, button_class in ((8, "btn-warning"), (10, "btn-warning"), (11, "btn-danger")):
+        invoice_row = row(100 + days)
+        reminder_button = button(invoice_row)
+        assert reminder_button is not None
+        assert button_class in reminder_button.group()
+        assert f"Offen seit {days} Tagen" in invoice_row
+        assert '<span class="payment-reminder-button-label">Erinnerung senden</span>' in invoice_row
+
+    assert button(row(200)) is not None
+    assert 'btn-warning' in button(row(200)).group()
+    assert "Offen seit 8 Tagen" in row(200)
+    assert button(row(201)) is None
+    assert 'Bezahlt' in row(201)
+    assert button(row(202)) is not None
+    assert 'btn-danger' in button(row(202)).group()
+    assert "Offen seit 11 Tagen" in row(202)
+    assert "Noch nicht versendet" in row(202)
+
+    early_row = row(101)
+    assert "Rechnung versendet:" in early_row
+    assert "SMTP Status:" in early_row
+    assert "SMTP ok" in early_row
+    assert "2 Erinnerungen versendet" in early_row
+    assert "Letzte:" in early_row
+    assert 'data-sent-at="26.11.2026 12:00"' in early_row
+    assert 'Betreff: Erste Erinnerung' in early_row
+    assert 'Betreff: Frühere Erinnerung' in early_row
+    assert 'Ausgelöst durch: Admin' in early_row

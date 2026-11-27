@@ -391,6 +391,7 @@ function elValidityHints(seat) { return qs(`#seat_${seat}_validity_hints`); }
     const cb = qs(`#${CSS.escape(id)}`, slot);
     if (cb) {
       cb.checked = !!isChecked;
+      cb.disabled = !!elStatus(seat)?.disabled;
       cb.addEventListener("change", () => {
         scheduleDraftSave();
       });

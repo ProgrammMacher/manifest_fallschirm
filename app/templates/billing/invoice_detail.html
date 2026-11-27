@@ -344,13 +344,22 @@
       {# Noch nicht versendet ODER Admin: normaler, aktiver Button #}
       <button class="btn btn-outline-primary">
         {% if invoice.email_sent_ok and is_admin %}
-          📧 Rechnung erneut versenden (Admin)
+          📧 Direktversand Rechnung per E-Mail (Admin erneut)
         {% else %}
-          📧 Rechnung per E-Mail senden
+          📧 Direktversand Rechnung per E-Mail
         {% endif %}
       </button>
     {% endif %}
   </form>
+
+  {% if not is_pdf_render|default(false) %}
+  <button type="button" class="btn btn-outline-primary payment-reminder-open"
+          data-preview-url="{{ url_for('billing.invoice_email_preview', invoice_id=invoice.id) }}"
+          {% if (invoice.is_deleted or invoice.email_sent_ok) and not is_admin %}disabled
+          title="Nur Admin darf stornierte oder bereits versendete Rechnungen versenden."{% endif %}>
+    📧 Bearbeitbarer Rechnungsversand per E-Mail
+  </button>
+  {% endif %}
 
   {# ✅ Versand-Zeitstempel anzeigen (Berlin-Zeit) #}
   {% if invoice.email_sent_ok and invoice.email_sent_at %}
@@ -1990,6 +1999,10 @@
 
 
 {% if not is_pdf_render %}
+{% if invoice.stage != 'draft' %}
+{% set mail_dialog_title = 'Bearbeitbarer Rechnungsversand per E-Mail' %}
+{% include "billing/_editable_invoice_email_dialog.html" %}
+{% endif %}
 <!-- ========================================================= -->
 <!-- Modal für E-Mail-Versand-Fortschritt (SCHRITT 1)          -->
 <!-- ========================================================= -->

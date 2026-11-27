@@ -69,7 +69,7 @@ NAV_ITEMS = [
     },
     {
         "id": "logout",
-        "label": "Logout",
+        "label": "Admin Logout",
         "endpoint": "admin_auth.admin_logout",
         "icon_type": "bi",
         "icon_value": "door-open",

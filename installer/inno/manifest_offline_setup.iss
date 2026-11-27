@@ -1,5 +1,10 @@
 #define MyAppName "MANIFeST OU"
-#define MyAppVersion "1.2.0"
+#ifndef MyAppVersion
+  #error MyAppVersion muss vom Installer-Build gesetzt werden.
+#endif
+#ifndef InstallerBaseFilename
+  #error InstallerBaseFilename muss vom Installer-Build gesetzt werden.
+#endif
 #define MyAppPublisher "MANIFeST"
 #define MyAppExeName "start_manifest_prod.vbs"
 #ifndef StageDir
@@ -15,7 +20,7 @@ DefaultDirName={autopf}\MANIFeST OU
 DefaultGroupName=MANIFeST OU
 DisableProgramGroupPage=yes
 OutputDir=..\..\build\installer
-OutputBaseFilename=manifest_ou_1_2
+OutputBaseFilename={#InstallerBaseFilename}
 Compression=lzma
 SolidCompression=yes
 WizardStyle=modern

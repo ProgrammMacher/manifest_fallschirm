@@ -297,3 +297,216 @@ def test_payment_reminder_eligibility_and_age_status(reminder_app):
         f"/billing/invoice/{invoice_id}/payment_reminder/preview"
     )
     assert response.status_code == 400
+
+
+def test_editable_invoice_preview_and_confirmed_send(reminder_app, monkeypatch):
+    from app import db
+    from app.models.billing_config import BillingConfig
+    from app.models.invoice import Invoice
+    from app.models.invoice_payment_reminder import InvoicePaymentReminder
+    from app.models.person import Person
+    from app.services.billing_service import BillingService
+    from app.services.mailer_service import MailerService
+
+    invoice_id = _create_open_invoice(reminder_app)
+    with reminder_app.app_context():
+        config = BillingConfig.query.first()
+        config.mail_subject_template = "Rechnung für {first_name}"
+        config.mail_body_template = "Hallo {first_name}, Deine Rechnung."
+        invoice = db.session.get(Invoice, invoice_id)
+        invoice.billing_address_email = "rechnung@example.de"
+        db.session.add(Person(
+            first_name="Marcel", last_name="Neumann", phone="01701234567",
+            email="marcel@example.de", weight_kg=80,
+        ))
+        db.session.commit()
+
+    pdf_calls, mail_calls = [], []
+    monkeypatch.setattr(BillingService, "render_invoice_pdf", lambda *args, **kwargs: pdf_calls.append((args, kwargs)) or b"invoice-pdf")
+    monkeypatch.setattr(MailerService, "send_invoice_email", lambda **kwargs: mail_calls.append(kwargs) or {
+        "recipient": kwargs["to_email"], "message_id": "invoice-message@example.de",
+    })
+    client = reminder_app.test_client()
+
+    detail = client.get("/billing/invoice/7")
+    assert detail.status_code == 200
+    html = detail.get_data(as_text=True)
+    assert "Direktversand Rechnung per E-Mail" in html
+    assert "Bearbeitbarer Rechnungsversand per E-Mail" in html
+    assert f"/billing/invoice/{invoice_id}/email/preview" in html
+    assert 'id="paymentReminderAttachmentName"' in html
+    assert "reminderAttachmentName.textContent = attachmentFilename;" in html
+
+    preview = client.get(f"/billing/invoice/{invoice_id}/email/preview")
+    assert preview.status_code == 200
+    data = preview.get_json()
+    assert data["recipient"] == "rechnung@example.de"
+    assert data["subject"] == "Rechnung für Max"
+    assert data["body"] == "Hallo Max, Deine Rechnung."
+    assert data["attachment_filename"] == "Rechnung_Spruenge_2026_Nr_7_Max_Muster.pdf"
+    assert data["send_url"] == f"/billing/invoice/{invoice_id}/email/send"
+    assert pdf_calls == [] and mail_calls == []
+    with reminder_app.app_context():
+        invoice = db.session.get(Invoice, invoice_id)
+        assert invoice.email_last_attempt_at is None
+        assert invoice.email_sent_at is None
+        assert not invoice.email_sent_ok
+
+    people = client.get("/billing/payment-reminder/persons/search?q=Neumann").get_json()
+    assert len(people) == 1
+    person_email = people[0]["email"]
+    response = client.post(data["send_url"], data={
+        "recipient": "neu@example.de",
+        "cc_recipients": f"manual@example.de; {person_email}; MANUAL@example.de; NEU@example.de",
+        "subject": "Bearbeiteter Betreff",
+        "body": "Bearbeitete Nachricht",
+    })
+    assert response.status_code == 200
+    assert response.get_json()["success"] is True
+    assert len(pdf_calls) == len(mail_calls) == 1
+    assert mail_calls[0]["to_email"] == "neu@example.de"
+    assert mail_calls[0]["cc_recipients"] == ["manual@example.de", "marcel@example.de"]
+    assert mail_calls[0]["subject"] == "Bearbeiteter Betreff"
+    assert mail_calls[0]["body"] == "Bearbeitete Nachricht"
+    assert mail_calls[0]["pdf_bytes"] == b"invoice-pdf"
+    assert mail_calls[0]["filename"] == data["attachment_filename"]
+    with reminder_app.app_context():
+        invoice = db.session.get(Invoice, invoice_id)
+        assert invoice.email_sent_ok
+        assert invoice.email_sent_at == invoice.email_first_sent_at
+        assert invoice.email_last_attempt_at == invoice.email_sent_at
+        assert invoice.email_last_recipient == "neu@example.de"
+        assert invoice.email_last_message_id == "invoice-message@example.de"
+        assert InvoicePaymentReminder.query.filter_by(invoice_id=invoice_id).count() == 0
+
+    assert client.get(f"/billing/invoice/{invoice_id}/email/preview").status_code == 400
+    assert client.post(data["send_url"], data={}).status_code == 400
+
+
+def test_editable_invoice_send_rejects_invalid_input_simulation_and_records_failure(reminder_app, monkeypatch):
+    from app import db
+    from app.models.invoice import Invoice
+    from app.services.billing_service import BillingService
+    from app.services.mailer_service import MailerService
+
+    invoice_id = _create_open_invoice(reminder_app)
+    calls = []
+    monkeypatch.setattr(BillingService, "render_invoice_pdf", lambda *args, **kwargs: calls.append("pdf") or b"pdf")
+    def fail_smtp(**kwargs):
+        calls.append("smtp")
+        raise RuntimeError("SMTP fehlgeschlagen")
+    monkeypatch.setattr(MailerService, "send_invoice_email", fail_smtp)
+    client = reminder_app.test_client()
+    url = f"/billing/invoice/{invoice_id}/email/send"
+    form = {"recipient": "max@example.de", "cc_recipients": "ungültig", "subject": "Rechnung", "body": "Text"}
+    assert client.post(url, data=form).status_code == 400
+    form["cc_recipients"] = ""
+    assert client.post(url, data=form, headers={"X-Manifest-Simulation": "1"}).status_code == 400
+    assert calls == []
+    with reminder_app.app_context():
+        assert db.session.get(Invoice, invoice_id).email_last_attempt_at is None
+
+    response = client.post(url, data=form)
+    assert response.status_code == 502
+    assert calls == ["pdf", "smtp"]
+    with reminder_app.app_context():
+        invoice = db.session.get(Invoice, invoice_id)
+        assert not invoice.email_sent_ok
+        assert invoice.email_sent_at is None
+        assert invoice.email_last_attempt_at is not None
+        assert invoice.email_last_error == "SMTP fehlgeschlagen"
+
+
+def test_editable_invoice_respects_status_and_admin_restrictions(reminder_app, monkeypatch):
+    from app import db
+    from app.models.invoice import Invoice
+    from app.services.billing_service import BillingService
+    from app.services.mailer_service import MailerService
+
+    invoice_id = _create_open_invoice(reminder_app)
+    client = reminder_app.test_client()
+    preview_url = f"/billing/invoice/{invoice_id}/email/preview"
+    send_url = f"/billing/invoice/{invoice_id}/email/send"
+    with reminder_app.app_context():
+        invoice = db.session.get(Invoice, invoice_id)
+        invoice.stage = "draft"
+        db.session.commit()
+    assert client.get(preview_url).status_code == 400
+    assert client.post(send_url).status_code == 400
+
+    with reminder_app.app_context():
+        invoice = db.session.get(Invoice, invoice_id)
+        invoice.stage = "final"
+        invoice.is_deleted = True
+        invoice.email_sent_ok = True
+        invoice.email_first_sent_at = datetime(2026, 11, 2, 9, 0)
+        invoice.email_sent_at = datetime(2026, 11, 3, 9, 0)
+        invoice.email_delivery_confirmed_at = datetime(2026, 11, 4, 9, 0)
+        invoice.email_delivery_confirmed_by = "Admin"
+        db.session.commit()
+    assert client.get(preview_url).status_code == 400
+    assert client.post(send_url).status_code == 400
+    with client.session_transaction() as session:
+        session["is_admin"] = True
+    preview = client.get(preview_url)
+    assert preview.status_code == 200
+    assert "ERNEUTER VERSAND durch Admin" in preview.get_json()["body"]
+    monkeypatch.setattr(BillingService, "render_invoice_pdf", lambda *args, **kwargs: b"pdf")
+    monkeypatch.setattr(MailerService, "send_invoice_email", lambda **kwargs: {
+        "recipient": kwargs["to_email"], "message_id": "resend@example.de",
+    })
+    response = client.post(send_url, data={
+        "recipient": "max@example.de", "subject": "Rechnung", "body": "Text",
+    })
+    assert response.status_code == 200
+    with reminder_app.app_context():
+        invoice = db.session.get(Invoice, invoice_id)
+        assert invoice.email_first_sent_at == datetime(2026, 11, 2, 9, 0)
+        assert invoice.email_sent_at != datetime(2026, 11, 3, 9, 0)
+        assert invoice.email_delivery_confirmed_at is None
+        assert invoice.email_delivery_confirmed_by is None
+
+
+def test_direct_invoice_email_still_uses_original_background_send(reminder_app, monkeypatch):
+    from app import db
+    from app.models.invoice import Invoice
+    from app.routes import billing
+    from app.services.billing_service import BillingService
+    from app.services.mailer_service import MailerService
+
+    invoice_id = _create_open_invoice(reminder_app)
+    calls = []
+    monkeypatch.setattr(billing, "create_app", lambda: reminder_app)
+    monkeypatch.setattr(BillingService, "render_invoice_pdf", lambda *args, **kwargs: b"direct-pdf")
+    monkeypatch.setattr(MailerService, "send_invoice_email", lambda **kwargs: calls.append(kwargs) or {
+        "recipient": kwargs["to_email"], "message_id": "direct-message@example.de",
+    })
+
+    class ThreadStub:
+        def __init__(self, target, args=(), daemon=None):
+            self.target, self.args = target, args
+
+        def start(self):
+            if self.target is not billing._start_progress_heartbeat:
+                self.target(*self.args)
+
+        def join(self, timeout=None):
+            pass
+
+        def is_alive(self):
+            return False
+
+    monkeypatch.setattr(billing.threading, "Thread", ThreadStub)
+    response = reminder_app.test_client().post(
+        f"/billing/invoice/{invoice_id}/send_email",
+        headers={"X-Requested-With": "XMLHttpRequest"},
+    )
+    assert response.get_json()["success"] is True
+    assert len(calls) == 1
+    assert calls[0]["to_email"] == "max@example.de"
+    assert calls[0]["pdf_bytes"] == b"direct-pdf"
+    assert calls[0]["filename"] == "Rechnung_Spruenge_2026_Nr_7_Max_Muster.pdf"
+    with reminder_app.app_context():
+        invoice = db.session.get(Invoice, invoice_id)
+        assert invoice.email_sent_ok
+        assert invoice.email_last_message_id == "direct-message@example.de"

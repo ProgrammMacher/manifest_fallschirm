@@ -705,14 +705,14 @@ th.resizable:hover::after {
               {% if is_split_view %}
                 <a href="{{ url_for('load.split_view', edit=l.id, show=show, period=archive_period, **({'from': archive_from, 'to': archive_to} if archive_period == 'range' else {})) }}"
                    class="btn btn-sm btn-outline-secondary"
-                   title="Im Split-View bearbeiten">
-                  <i class="bi bi-pencil"></i>
+                   title="{{ 'Im Split-View anzeigen' if l.status == 'completed' and not session.get('is_admin') else 'Im Split-View bearbeiten' }}">
+                  <i class="bi {{ 'bi-eye' if l.status == 'completed' and not session.get('is_admin') else 'bi-pencil' }}"></i>
                 </a>
               {% else %}
                 <a href="{{ url_for('load.edit_load', id=l.id) }}"
                    class="btn btn-sm btn-outline-secondary"
-                   title="Load bearbeiten">
-                  <i class="bi bi-pencil"></i>
+                   title="{{ 'Load anzeigen' if l.status == 'completed' and not session.get('is_admin') else 'Load bearbeiten' }}">
+                  <i class="bi {{ 'bi-eye' if l.status == 'completed' and not session.get('is_admin') else 'bi-pencil' }}"></i>
                 </a>
               {% endif %}
             </div>

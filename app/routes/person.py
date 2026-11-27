@@ -563,11 +563,6 @@ def mobile_intake_new():
         return render_template("person/mobile_intake_new.html"), 400
 
     token, token_hash = generate_submission_token()
-    draft = create_draft(
-        mode=mode,
-        submission_token_hash=token_hash,
-        expires_at=datetime.utcnow() + timedelta(minutes=30),
-    )
     qr_available, mobile_url = build_local_qr_url(
         f"persons/mobile-intake/{token}"
     )
@@ -575,11 +570,17 @@ def mobile_intake_new():
         flash("Keine lokale Netzwerkadresse für den QR-Code verfügbar.", "danger")
         return redirect(url_for("person.mobile_drafts"))
 
+    qr_image = generate_qr_png_buffer(mobile_url, size=320).getvalue()
+    draft = create_draft(
+        mode=mode,
+        submission_token_hash=token_hash,
+        expires_at=datetime.utcnow() + timedelta(minutes=30),
+    )
     return render_template(
         "person/mobile_intake_qr.html",
         draft=draft,
         mobile_url=mobile_url,
-        qr_image=generate_qr_png_buffer(mobile_url, size=320).getvalue(),
+        qr_image=qr_image,
     )
 
 

@@ -108,6 +108,7 @@ function Assert-InstallerStageSafe {
 
     $requiredFiles = @(
         'app\__init__.pyc',
+        'app\version.pyc',
         'app\services\neutral_install_seed.pyc',
         'app\security\license_public_key.pem',
         'migrations\env.pyc',
@@ -194,6 +195,18 @@ $isccExe = $isccCandidates | Where-Object {
 } | Select-Object -First 1
 $iconBuildScript = Join-Path $ProjectRoot 'tools\build_manifest_icon.py'
 $runtimePython = Join-Path $ProjectRoot 'runtime\python\python.exe'
+$versionFile = Join-Path $ProjectRoot 'app\version.py'
+if (-not (Test-Path -LiteralPath $runtimePython -PathType Leaf)) {
+    throw "Lokale Runtime-Python fehlt: $runtimePython"
+}
+if (-not (Test-Path -LiteralPath $versionFile -PathType Leaf)) {
+    throw "Zentrale Versionsdatei fehlt: $versionFile"
+}
+$appVersion = (& $runtimePython $versionFile | Out-String).Trim()
+if ($LASTEXITCODE -ne 0 -or $appVersion -notmatch '^\d+\.\d+(?:\.\d+)?$') {
+    throw "Ungueltige Anwendungsversion: $appVersion"
+}
+$installerBaseFilename = 'manifest_ou_' + $appVersion.Replace('.', '_')
 
 New-Item -ItemType Directory -Path $buildDir -Force | Out-Null
 $lockPath = Join-Path $buildDir '.inno_build.lock'
@@ -295,6 +308,8 @@ try {
     Write-Host "Stage-Verzeichnis: $stageDir"
     $isccArgs = @(
         "/DStageDir=$stageDir",
+        "/DMyAppVersion=$appVersion",
+        "/DInstallerBaseFilename=$installerBaseFilename",
         $issFile
     )
     $isccProcess = Start-Process -FilePath $isccExe -ArgumentList $isccArgs -NoNewWindow -Wait -PassThru
@@ -302,7 +317,7 @@ try {
         throw "Inno Setup Build fehlgeschlagen (Exit-Code $($isccProcess.ExitCode))."
     }
 
-    $primaryInstaller = Join-Path $installerOut 'manifest_ou_1_2.exe'
+    $primaryInstaller = Join-Path $installerOut ($installerBaseFilename + '.exe')
     $legacyInstaller = Join-Path $installerOut 'manifest_ou.exe'
     if (-not (Test-Path -LiteralPath $primaryInstaller -PathType Leaf)) {
         throw "Primaerer Installer fehlt nach dem Build: $primaryInstaller"

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 import pytest
 from flask import Response, session
 
@@ -205,4 +207,42 @@ def test_admin_session_survives_normal_requests_and_heartbeat(app, client):
 
     assert _stored_session(app, client).get("is_admin") is True
     assert client.get("/pricing/", follow_redirects=False).status_code == 200
+
+
+@pytest.mark.parametrize("password,has_tile", [
+    ("admin-test-pw", True),
+    ("dbadmin-test-pw", False),
+])
+def test_admin_login_logout_labels_in_navigation(app, client, password, has_tile):
+    def sidebar(html):
+        match = re.search(
+            r'<a\b[^>]*class="[^"]*\bsidebar-admin-link\b[^"]*"[^>]*>(.*?)</a>',
+            html, re.DOTALL,
+        )
+        assert match is not None
+        return match.group()
+
+    before = client.get("/pwa/").get_data(as_text=True)
+    assert "Admin Login" in sidebar(before)
+    assert "/admin/login" in sidebar(before)
+
+    _login(client, password)
+    for path in ("/pwa/", "/aircraft/", "/loads/?show=archive"):
+        response = client.get(path)
+        assert response.status_code == 200
+        html = response.get_data(as_text=True)
+        assert "Admin Logout" in sidebar(html)
+        assert "/admin/logout" in sidebar(html)
+        assert "Abmelden" not in sidebar(html)
+        assert "Beenden" in html
+        if path == "/pwa/":
+            assert ('<div class="app-label mt-2">Admin Logout</div>' in html) == has_tile
+
+    response = client.post("/admin/logout")
+    assert response.status_code == 302
+    stored = _stored_session(app, client)
+    assert not stored.get("is_admin") and not stored.get("is_db_admin")
+    after = client.get("/pwa/").get_data(as_text=True)
+    assert "Admin Login" in sidebar(after)
+    assert "/admin/login" in sidebar(after)
 

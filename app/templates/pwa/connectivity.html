@@ -11,12 +11,12 @@
      ============================================================ #}
 	<div class="alert alert-info">
 	  <div class="fw-semibold mb-1">Mobiler Zugriff</div>
-	  <div class="small">
-		Mit diesem QR‑Code kannst du die aktuelle Load‑Übersicht auf einem mobilen Gerät öffnen.
-		<br>
-		Voraussetzung ist, dass sich dieses Gerät und der Server im selben Netzwerk befinden
-		(z. B. im gleichen WLAN).
-	  </div>
+	  <ol class="mb-2">
+        <li>Verbinde dein Smartphone mit dem WLAN des Flugplatzes, bei Bedarf mit dem WLAN-QR-Code unten.</li>
+        <li>Scanne den QR-Code für die gewünschte Load-Übersicht. Für die Queransicht das Smartphone drehen.</li>
+        <li>Für eine neue Person bitte das Manifest um einen eigenen Erfassungs-QR-Code. Nach dem Übermitteln prüft und übernimmt das Manifest die Daten.</li>
+      </ol>
+      <div class="small">Smartphone und Server müssen sich erreichen können. Die angezeigte WLAN- und Serveradresse wird nicht auf Erreichbarkeit geprüft. Falls es nicht klappt, bitte das Manifest um Hilfe.</div>
 	</div>
 
   {% if not can_manage_connectivity %}
@@ -67,11 +67,12 @@
             <div class="mb-2">
               Dieses Gerät ist mit einem <strong>öffentlichen Netzwerk</strong> verbunden
               {% if network_profile.interface_name %}({{ network_profile.interface_name }}){% endif %}.
-              Windows blockiert in diesem Profil eingehende Verbindungen — mobile Geräte können
-              den Server daher nicht erreichen, auch wenn sie im selben WLAN sind.
+              Die Firewall kann in diesem Profil eingehende Verbindungen blockieren,
+              auch wenn sich die Geräte im selben WLAN befinden.
             </div>
             <div class="mb-2">
-              <strong>Lösung:</strong> Netzwerkprofil auf <strong>Privat</strong> ändern:
+              <strong>Prüfung:</strong> Netzwerkprofil und Firewall-Regeln durch einen Administrator prüfen lassen.
+              Ein privates Profil nur in einem vertrauenswürdigen Netzwerk wählen:
               <ol class="mb-1 mt-1" style="padding-left:1.2rem;">
                 <li>Windows-Einstellungen öffnen</li>
                 <li><em>Netzwerk &amp; Internet → WLAN → bekannte Netzwerke</em></li>
@@ -93,10 +94,8 @@
 
           <hr class="my-3"/>
 
-          <div class="fw-semibold">QR‑Vorschau</div>
-          <div class="small text-muted mb-2">
-            Zur Kontrolle. Maßgeblich ist immer der QR im Display.
-          </div>
+          <div class="fw-semibold">1. Load-Übersicht für Smartphones</div>
+          <div class="small text-muted mb-2">QR-Code mit der Smartphone-Kamera scannen.</div>
 
           <div class="d-flex align-items-center gap-3">
 			{% if qr_url %}
@@ -112,6 +111,14 @@
 			  <div class="small text-muted">
 				Der QR‑Code kann nur angezeigt werden, wenn eine Netzwerk‑Adresse verfügbar ist.
 			  </div>
+			  {% if landscape_qr_url %}
+			  <hr>
+			  <div class="fw-semibold">2. Load-Übersicht im Querformat</div>
+			  <div class="small text-muted mb-2">Für diese Ansicht das Smartphone quer halten.</div>
+			  <img src="{{ url_for('load.qr_png') }}?data={{ landscape_qr_url | urlencode }}&size=220"
+			       alt="QR-Code für Load-Übersicht im Querformat"
+			       style="width:180px;height:180px;max-width:100%;border:1px solid rgba(0,0,0,0.15);border-radius:10px;background:#fff;object-fit:contain;">
+			  {% endif %}
 			{% endif %}
 			<div class="small text-muted">
 			  Falls der Zugriff nicht funktioniert, überprüfe bitte,
@@ -133,6 +140,7 @@
           <h5 class="card-title mb-1">WLAN-Verbindung</h5>
           <div class="small text-muted mb-3">
             Mit diesem QR‑Code können sich mobile Geräte mit dem WLAN verbinden.
+            Bitte am Manifest prüfen, ob dieses WLAN zum Server führt.
           </div>
 
           {# ---- FALL A: QR vorhanden ---- #}

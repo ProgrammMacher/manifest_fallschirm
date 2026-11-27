@@ -84,6 +84,11 @@ und die Generatorwerkzeuge werden nicht in den Kunden-Installer aufgenommen.
 
 ## C) Setup-Datei bauen (manifest_ou_1_2.exe)
 
+Die Anwendungsversion wird in `app/version.py` gepflegt und beim Build für
+Installer-Metadaten und Dateinamen übernommen. Für einen neuen Installer-Release
+die Version dort vor dem Build erhöhen; normale Commits und erneute Builds
+erhöhen sie nicht automatisch. Siehe [VERSIONEN.md](VERSIONEN.md).
+
 Variante 1:
 
 1. [tools/Installer bauen.bat](tools/Installer%20bauen.bat) doppelklicken

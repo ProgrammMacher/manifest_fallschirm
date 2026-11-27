@@ -336,7 +336,7 @@
     <form method="post" action="{{ url_for('admin_auth.admin_logout') }}" id="sidebar-logout-form" style="display:none;"></form>
     <a class="nav-link mt-3 text-danger sidebar-admin-link" href="{{ url_for('admin_auth.admin_logout') }}"
        onclick="event.preventDefault(); document.getElementById('sidebar-logout-form').submit();">
-		<i class="bi bi-door-closed"></i> Abmelden
+		<i class="bi bi-door-closed"></i> Admin Logout
 	  </a>
 	{% endif %}
 
@@ -400,7 +400,7 @@
           <img src="{{ url_for('static', filename='img/HU_Bleistift.png') }}" class="brand-logo-left" alt="Logo HU">
           <div class="brand-badge ms-2 me-2">
             <div class="brand-title">MANIFeST OU</div>
-            <div class="brand-version">Vers. 1.2</div>
+            <div class="brand-version">Vers. {{ app_version }}</div>
           </div>
           <img src="{{ url_for('static', filename='img/Logo_DZ.png') }}" alt="Logo DZ">
         </div>
