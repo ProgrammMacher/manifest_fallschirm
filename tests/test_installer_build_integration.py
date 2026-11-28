@@ -9,6 +9,8 @@ import zipfile
 
 import pytest
 
+from tools.harden_installer_stage import prepare_stage
+
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / "runtime" / "python"
@@ -35,20 +37,44 @@ def _project(tmp_path: Path, *, packed_version: str = "1.2") -> Path:
     for name in ("python.exe", "python314.dll", "python3.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
         shutil.copy2(RUNTIME / name, runtime / name)
     _write(project, r"app\version.py", b'APP_VERSION = "1.2"\nprint(APP_VERSION)\n')
-    for source in (r"installer\inno\manifest_offline_setup.iss", r"app\static\img\manifest_ou.ico"):
+    for source in (
+        r"installer\inno\manifest_offline_setup.iss",
+        r"installer\inno\provision_runtime_secrets.py",
+        r"installer\inno\manifest_wizard.bmp",
+        r"installer\inno\manifest_wizard_small.png",
+        r"app\static\img\manifest_ou.ico",
+        r"tools\harden_installer_stage.py",
+        r"manifest_launcher.py",
+        r"app\__init__.py",
+        r"app\routes\load.py",
+        r"start_manifest_prod.bat",
+        r"start_manifest_prod.vbs",
+    ):
         _write(project, source, (ROOT / source).read_bytes())
     _write(project, r"tools\license\install_runtime_secrets.py")
     _write(project, r"tools\pin_taskbar.ps1")
     stage = project / "fixture-stage"
     for name in (
-        r"app\__init__.pyc", r"app\services\neutral_install_seed.pyc",
+        r"app\services\neutral_install_seed.pyc",
         r"app\security\license_public_key.pem", r"migrations\env.pyc",
-        r"manifest_launcher.pyc", r"run_migrations.pyc", r"runtime\python\python.exe",
+        r"runtime\python\python.exe",
         r"runtime\python\pythonw.exe", r"runtime\gtk\bin\libcairo-2.dll",
-        "setup_start_manifest.bat", "start_manifest_prod.bat", "start_manifest_prod.vbs",
-        "requirements.txt", r"packages\test.whl",
+        "requirements.txt",
     ):
         _write(stage, name)
+    _write(stage, r"app\static\img\manifest_ou.ico", (ROOT / r"app\static\img\manifest_ou.ico").read_bytes())
+    for name in ("manifest_launcher.py", r"app\__init__.py", r"app\routes\load.py", "start_manifest_prod.bat"):
+        _write(stage, name, (project / name).read_bytes())
+    _write(stage, "start_manifest_prod.vbs", (project / "start_manifest_prod.vbs").read_bytes())
+    prepare_stage(stage)
+    for name in ("manifest_launcher.py", r"app\__init__.py", r"app\routes\load.py"):
+        source = stage / name
+        py_compile.compile(str(source), cfile=str(source) + "c", doraise=True)
+        source.unlink()
+    wheel = stage / "packages" / "test.whl"
+    wheel.parent.mkdir(parents=True)
+    with zipfile.ZipFile(wheel, "w"):
+        pass
     source = project / "fixture-version.py"
     source.write_text(f'APP_VERSION = "{packed_version}"\nprint(APP_VERSION)\n', encoding="utf-8")
     py_compile.compile(str(source), cfile=str(stage / "app" / "version.pyc"), doraise=True)

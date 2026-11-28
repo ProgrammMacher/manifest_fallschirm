@@ -392,7 +392,7 @@ def test_offline_build_allowlists_neutral_seed_but_not_local_runtime_files():
         "auth_config",
         "noch_zu_loeschen",
         "tools/(lizenzgenerator|fingerprint|analyse|pdf-runtime)",
-        "tools/license/(?!install_runtime_secrets",
+        "tools/license/(?!(install|provision)_runtime_secrets",
         "generate_license_(key|bundle)",
         "license_signing",
         "\\.(dpapi|p12|pfx)$",
@@ -454,16 +454,14 @@ def test_bundled_runtime_is_self_contained_no_venv_at_first_start():
 
 
 def test_installer_aborts_on_failed_runtime_provisioning():
-    """ZIEL 2: Setup must not reach the success/finish page if license/password
-    provisioning (install_runtime_secrets.py) fails; it must check the exit code
-    and Abort instead of silently continuing (old plain [Run] line never checked it)."""
+    """Provisioning failures must be reported before installation starts."""
     iss_text = (
         PROJECT_ROOT / "installer/inno/manifest_offline_setup.iss"
     ).read_text(encoding="utf-8")
-    assert "procedure CurStepChanged(CurStep: TSetupStep);" in iss_text
-    assert "ssPostInstall" in iss_text
-    assert "ResultCode <> 0" in iss_text
-    assert "Abort;" in iss_text
+    assert "function PrepareToInstall(var NeedsRestart: Boolean): String;" in iss_text
+    assert "provision_runtime_secrets.py" in iss_text
+    assert "resultCode <> 0" in iss_text
+    assert "Die Runtime-Pruefung ist fehlgeschlagen" in iss_text
     # Secrets must not be passed as plain [Run] command-line arguments anymore.
     assert "--admin-password \"\"{code:GetAdminPassword}\"\"" not in iss_text
     assert "MANIFEST_INSTALL_ADMIN_PASSWORD" in iss_text
@@ -479,8 +477,18 @@ def test_password_page_requires_confirmation_fields():
     assert "PasswordPage.Add('DB-Admin-Passwort wiederholen:', False);" in iss_text
     assert "stimmen nicht ueberein" in iss_text
     assert "Bitte beide Passwoerter sicher aufbewahren" in iss_text
+    assert "nur als Hash gespeichert und nicht anzeigbar" in iss_text
+    assert "ist eine erneute Runtime-Konfiguration erforderlich" in iss_text
     assert "HintHeaderLabel.Font.Style := [fsBold];" in iss_text
     assert "Surface.Height - HintBodyLabel.Top" in iss_text
+
+
+def test_installer_branding_uses_separate_small_image():
+    iss_text = (PROJECT_ROOT / "installer/inno/manifest_offline_setup.iss").read_text(encoding="utf-8")
+    assert "WizardStyle=modern" in iss_text
+    assert "WizardImageFile=manifest_wizard.bmp" in iss_text
+    assert "WizardSmallImageFile=manifest_wizard_small.png" in iss_text
+    assert (PROJECT_ROOT / "installer/inno/manifest_wizard_small.png").is_file()
 
 
 def test_server_binds_all_interfaces_for_intended_lan_mobile_access():

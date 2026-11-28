@@ -113,18 +113,17 @@ jobs:
           if (-not (Test-Path -LiteralPath $env:COMPILED_ZIP_PATH -PathType Leaf)) { throw 'Compiled offline ZIP was not produced.' }
           $archive = [System.IO.Compression.ZipFile]::OpenRead($env:COMPILED_ZIP_PATH)
           try {
-            $entries = @($archive.Entries | ForEach-Object { $_.FullName.Replace('\\', '/') })
+            $entries = @($archive.Entries | ForEach-Object { $_.FullName.Replace('\', '/') })
             $required = @(
               'app/__init__.pyc',
               'app/version.pyc',
               'app/services/neutral_install_seed.pyc',
+              'app/routes/load.pyc',
               'migrations/env.pyc',
               'manifest_launcher.pyc',
-              'run_migrations.pyc',
               'runtime/python/python.exe',
               'runtime/python/pythonw.exe',
               'runtime/gtk/bin/libcairo-2.dll',
-              'setup_start_manifest.bat',
               'start_manifest_prod.bat',
               'start_manifest_prod.vbs',
               'requirements.txt'
@@ -153,7 +152,12 @@ jobs:
               '(^|/)auth_config\.json$',
               '\.(db|sqlite|sqlite3)$',
               '\.log$',
-              '(^|/)runtime/gtk/var/cache/'
+              '(^|/)runtime/gtk/var/cache/',
+              '^runtime/python/Scripts/',
+              '^app/.*\.py$',
+              '^tools/',
+              '(^|/)(setup_start_manifest|diagnose_pdf_runtime)\.bat$',
+              '(^|/)run_migrations\.pyc$'
             )
             foreach ($entry in $entries) {
               foreach ($pattern in $forbidden) {

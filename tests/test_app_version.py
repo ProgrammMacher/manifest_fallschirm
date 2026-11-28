@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import py_compile
 import re
+import shutil
 import subprocess
 import sys
 
@@ -74,7 +75,7 @@ def test_installer_build_uses_central_version():
     builder = (ROOT / "tools" / "build_inno_offline_setup.ps1").read_text(encoding="utf-8")
     inno = (ROOT / "installer" / "inno" / "manifest_offline_setup.iss").read_text(encoding="utf-8")
     workflow = (ROOT / ".github" / "workflows" / "build-installer.yml").read_text(encoding="utf-8")
-    assert "& $runtimePython $versionFile" in builder
+    assert "& $runtimePython -B $versionFile" in builder
     assert "/DMyAppVersion=$appVersion" in builder
     assert "/DInstallerBaseFilename=$installerBaseFilename" in builder
     assert "AppVersion={#MyAppVersion}" in inno
@@ -107,6 +108,9 @@ def test_inno_compiler_embeds_version_and_filename(tmp_path, override):
     stage.mkdir()
     output.mkdir()
     (stage / "sample.txt").write_text("test", encoding="utf-8")
+    icon = stage / "app" / "static" / "img" / "manifest_ou.ico"
+    icon.parent.mkdir(parents=True)
+    shutil.copyfile(ROOT / "app" / "static" / "img" / "manifest_ou.ico", icon)
     version = override or APP_VERSION
     name = "manifest_ou_" + version.replace(".", "_")
     subprocess.run(

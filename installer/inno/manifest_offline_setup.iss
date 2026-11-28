@@ -25,10 +25,10 @@ Compression=lzma
 SolidCompression=yes
 WizardStyle=modern
 WizardImageFile=manifest_wizard.bmp
-WizardSmallImageFile=
+WizardSmallImageFile=manifest_wizard_small.png
 PrivilegesRequired=admin
 ArchitecturesInstallIn64BitMode=x64compatible
-SetupIconFile=..\..\app\static\img\manifest_ou.ico
+SetupIconFile={#StageDir}\app\static\img\manifest_ou.ico
 UninstallDisplayIcon={app}\app\static\img\manifest_ou.ico
 
 [Languages]
@@ -36,6 +36,41 @@ Name: "german"; MessagesFile: "compiler:Languages\German.isl"
 
 [Files]
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs
+
+[InstallDelete]
+Type: files; Name: "{app}\setup_start_manifest.bat"
+Type: files; Name: "{app}\diagnose_pdf_runtime.bat"
+Type: files; Name: "{app}\run_migrations.pyc"
+Type: files; Name: "{app}\app\templates\load\debug.html"
+Type: files; Name: "{app}\app\helpers\file_utils vielleicht löschen.pyc"
+Type: files; Name: "{app}\app\static\pwa\js\connect-löschen-kann-weg.js"
+Type: files; Name: "{app}\app\static\pwa\js\connect_ui-löschen-kann.weg.js"
+Type: files; Name: "{app}\migrations\20260403_add_fuel_required_to_load.pyc"
+Type: files; Name: "{app}\migrations\20260410_add_email_audit_fields_to_invoice.pyc"
+Type: files; Name: "{app}\migrations\20260419_remove_flugplatz_from_pricing.pyc"
+Type: files; Name: "{app}\migrations\20260506_add_smtp_fallback_host_to_billing_config.pyc"
+Type: files; Name: "{app}\migrations\cleanup_billing_price_status_codes.pyc"
+Type: files; Name: "{app}\migrations\db_migrations.pyc"
+Type: files; Name: "{app}\migrations\list_tables.pyc"
+Type: files; Name: "{app}\migrations\migrate_billing_config_mail_fields.pyc"
+Type: files; Name: "{app}\migrations\migrate_billing_orga_rules.pyc"
+Type: files; Name: "{app}\migrations\migrate_billing_orga_rules_v2.pyc"
+Type: files; Name: "{app}\migrations\migrate_billing_price_period_overlap_policy.pyc"
+Type: files; Name: "{app}\runtime\python\Scripts\alembic.exe"
+Type: files; Name: "{app}\runtime\python\Scripts\email_validator.exe"
+Type: files; Name: "{app}\runtime\python\Scripts\flask.exe"
+Type: files; Name: "{app}\runtime\python\Scripts\fonttools.exe"
+Type: files; Name: "{app}\runtime\python\Scripts\mako-render.exe"
+Type: files; Name: "{app}\runtime\python\Scripts\normalizer.exe"
+Type: files; Name: "{app}\runtime\python\Scripts\pip.exe"
+Type: files; Name: "{app}\runtime\python\Scripts\pip3.14.exe"
+Type: files; Name: "{app}\runtime\python\Scripts\pip3.exe"
+Type: files; Name: "{app}\runtime\python\Scripts\pyftmerge.exe"
+Type: files; Name: "{app}\runtime\python\Scripts\pyftsubset.exe"
+Type: files; Name: "{app}\runtime\python\Scripts\qr.exe"
+Type: files; Name: "{app}\runtime\python\Scripts\ttx.exe"
+Type: files; Name: "{app}\runtime\python\Scripts\waitress-serve.exe"
+Type: files; Name: "{app}\runtime\python\Scripts\weasyprint.exe"
 
 [Dirs]
 Name: "{commonappdata}\ManifestFallschirm"; Permissions: users-modify
@@ -78,6 +113,7 @@ Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile
 var
   LicensePage: TInputQueryWizardPage;
   PasswordPage: TInputQueryWizardPage;
+  PasswordFrames: array[0..3] of TPanel;
 
 function SetEnvironmentVariable(lpName, lpValue: String): Boolean;
   external 'SetEnvironmentVariableW@kernel32.dll stdcall';
@@ -137,10 +173,28 @@ begin
   Result := ProgramDataRoot() + '\secrets\auth_config.json';
 end;
 
+procedure PasswordEditEnter(Sender: TObject);
+var
+  I: Integer;
+begin
+  for I := 0 to 3 do
+    if Sender = PasswordPage.Edits[I] then
+      PasswordFrames[I].Color := clHighlight;
+end;
+
+procedure PasswordEditExit(Sender: TObject);
+var
+  I: Integer;
+begin
+  for I := 0 to 3 do
+    if Sender = PasswordPage.Edits[I] then
+      PasswordFrames[I].Color := clWindowFrame;
+end;
+
 procedure InitializeWizard;
 var
   HintHeaderLabel, HintBodyLabel: TNewStaticText;
-  RowHeight, RowTop, I: Integer;
+  RowHeight, RowTop, FrameWidth, I: Integer;
   HintTop: Integer;
 begin
   LicensePage := CreateInputQueryPage(
@@ -162,19 +216,35 @@ begin
   PasswordPage.Add('DB-Admin-Passwort:', False);
   PasswordPage.Add('DB-Admin-Passwort wiederholen:', False);
 
-  { Die vier Felder enger packen als Innos Standardabstand, damit
-    darunter garantiert genug Platz fuer den vollstaendig sichtbaren
-    Warnhinweis bleibt (statt ihn abzuschneiden). Alle Masse nutzen
-    ScaleX/ScaleY, damit das bei abweichender Windows-Skalierung stabil bleibt. }
-  RowHeight := ScaleY(38);
+  for I := 0 to 3 do
+  begin
+    PasswordPage.PromptLabels[I].Font.Style := [fsBold];
+    PasswordPage.Edits[I].Font.Size := PasswordPage.Edits[I].Font.Size + 3;
+    PasswordPage.Edits[I].BorderStyle := bsSingle;
+    PasswordPage.Edits[I].OnEnter := @PasswordEditEnter;
+    PasswordPage.Edits[I].OnExit := @PasswordEditExit;
+  end;
+  FrameWidth := ScaleX(3);
+  RowHeight := PasswordPage.PromptLabels[0].Height + PasswordPage.Edits[0].Height + ScaleY(12);
   for I := 0 to 3 do
   begin
     RowTop := I * RowHeight;
     PasswordPage.PromptLabels[I].Top := RowTop;
-    PasswordPage.Edits[I].Top := RowTop + PasswordPage.PromptLabels[I].Height + ScaleY(2);
+    PasswordPage.Edits[I].Top := RowTop + PasswordPage.PromptLabels[I].Height + ScaleY(4);
+    PasswordFrames[I] := TPanel.Create(PasswordPage);
+    PasswordFrames[I].Parent := PasswordPage.Surface;
+    PasswordFrames[I].BevelOuter := bvNone;
+    PasswordFrames[I].StyleElements := [];
+    PasswordFrames[I].Color := clWindowFrame;
+    PasswordFrames[I].SetBounds(PasswordPage.Edits[I].Left,
+      PasswordPage.Edits[I].Top - ScaleY(2), PasswordPage.Edits[I].Width,
+      PasswordPage.Edits[I].Height + ScaleY(4));
+    PasswordFrames[I].SendToBack;
+    PasswordPage.Edits[I].Left := PasswordPage.Edits[I].Left + FrameWidth;
+    PasswordPage.Edits[I].Width := PasswordPage.Edits[I].Width - 2 * FrameWidth;
   end;
 
-  HintTop := 4 * RowHeight + ScaleY(14);
+  HintTop := 4 * RowHeight + ScaleY(6);
 
   HintHeaderLabel := TNewStaticText.Create(PasswordPage);
   HintHeaderLabel.Parent := PasswordPage.Surface;
@@ -199,10 +269,28 @@ begin
   HintBodyLabel.WordWrap := True;
   HintBodyLabel.Font.Size := HintBodyLabel.Font.Size + 1;
   HintBodyLabel.Caption :=
-    'Bitte beide Passwoerter sicher aufbewahren – sie werden spaeter fuer ' +
-    'administrative Funktionen von MANIFeST OU benoetigt. Passwoerter werden ' +
-    'nur als Hash gespeichert und koennen nicht angezeigt werden. Bei Verlust ' +
+    'Bitte beide Passwoerter sicher aufbewahren: Sie werden fuer administrative ' +
+    'Funktionen benoetigt. Sie sind nur als Hash gespeichert und nicht anzeigbar. Bei Verlust ' +
     'ist eine erneute Runtime-Konfiguration erforderlich.';
+end;
+
+function AlternateConfigurationExists: Boolean;
+var
+  customSecrets, customHome: String;
+begin
+  customSecrets := Trim(GetEnv('MANIFEST_SECRETS_PATH'));
+  customHome := Trim(GetEnv('MANIFEST_RUNTIME_HOME'));
+  Result := FileExists(ExpandConstant('{app}\data\secrets\auth_config.json')) or
+    ((customSecrets <> '') and FileExists(customSecrets)) or
+    ((customHome <> '') and (FileExists(AddBackslash(customHome) + 'secrets\auth_config.json') or
+      FileExists(AddBackslash(customHome) + 'data\secrets\auth_config.json')));
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := False;
+  if (PageID = LicensePage.ID) or (PageID = PasswordPage.ID) then
+    Result := FileExists(ProgramDataSecretsPath('')) or AlternateConfigurationExists();
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
@@ -210,6 +298,8 @@ var
   L, A, AC, D, DC: String;
 begin
   Result := True;
+  if FileExists(ProgramDataSecretsPath('')) then
+    exit;
 
   if CurPageID = LicensePage.ID then
   begin
@@ -281,48 +371,6 @@ begin
   end;
 end;
 
-function PrepareToInstall(var NeedsRestart: Boolean): String;
-var
-  L, A, AC, D, DC: String;
-begin
-  Result := '';
-  L := EffectiveLicenseKey();
-  A := EffectiveAdminPassword();
-  AC := EffectiveAdminPasswordConfirm();
-  D := EffectiveDbAdminPassword();
-  DC := EffectiveDbAdminPasswordConfirm();
-
-  if L = '' then
-  begin
-    Result := 'Lizenzschluessel fehlt.';
-    exit;
-  end;
-
-  if Length(A) = 0 then
-  begin
-    Result := 'Admin-Passwort darf nicht leer sein.';
-    exit;
-  end;
-
-  if A <> AC then
-  begin
-    Result := 'Die beiden Eingaben fuer das Admin-Passwort stimmen nicht ueberein.';
-    exit;
-  end;
-
-  if Length(D) = 0 then
-  begin
-    Result := 'DB-Admin-Passwort darf nicht leer sein.';
-    exit;
-  end;
-
-  if D <> DC then
-  begin
-    Result := 'Die beiden Eingaben fuer das DB-Admin-Passwort stimmen nicht ueberein.';
-    exit;
-  end;
-end;
-
 procedure ClearInstallSecretsEnv;
 begin
   SetEnvironmentVariable('MANIFEST_INSTALL_LICENSE_KEY', '');
@@ -332,61 +380,120 @@ begin
   SetEnvironmentVariable('MANIFEST_INSTALL_DB_ADMIN_PASSWORD_CONFIRM', '');
 end;
 
-procedure CurStepChanged(CurStep: TSetupStep);
+function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  ResultCode: Integer;
-  pythonExe, scriptPath, secretsPath, paramsLine: String;
+  L, A, AC, D, DC: String;
+  tempRoot, pythonExe, scriptPath, errorPath, paramsLine, oldPythonHome, oldPythonPath: String;
+  errorText: AnsiString;
+  resultCode: Integer;
   execOk: Boolean;
 begin
-  if CurStep <> ssPostInstall then
-    exit;
+  Result := '';
+  if not FileExists(ProgramDataSecretsPath('')) then
+  begin
+    if AlternateConfigurationExists() then
+    begin
+      Result := 'Eine bestehende Konfiguration liegt nicht im ProgramData-Standardpfad. ' +
+        'Das Upgrade wird zum Schutz der bisherigen Daten abgebrochen. ' +
+        'Bitte den bisherigen Datenpfad vollstaendig sichern und die Migration mit dem Administrator planen.';
+      exit;
+    end;
+    L := EffectiveLicenseKey();
+    A := EffectiveAdminPassword();
+    AC := EffectiveAdminPasswordConfirm();
+    D := EffectiveDbAdminPassword();
+    DC := EffectiveDbAdminPasswordConfirm();
 
-  pythonExe := ExpandConstant('{app}\runtime\python\python.exe');
-  scriptPath := ExpandConstant('{app}\tools\license\install_runtime_secrets.py');
-  secretsPath := ProgramDataSecretsPath('');
+    if L = '' then
+    begin
+      Result := 'Lizenzschluessel fehlt.';
+      exit;
+    end;
+
+    if Length(A) = 0 then
+    begin
+      Result := 'Admin-Passwort darf nicht leer sein.';
+      exit;
+    end;
+
+    if A <> AC then
+    begin
+      Result := 'Die beiden Eingaben fuer das Admin-Passwort stimmen nicht ueberein.';
+      exit;
+    end;
+
+    if Length(D) = 0 then
+    begin
+      Result := 'DB-Admin-Passwort darf nicht leer sein.';
+      exit;
+    end;
+
+    if D <> DC then
+    begin
+      Result := 'Die beiden Eingaben fuer das DB-Admin-Passwort stimmen nicht ueberein.';
+      exit;
+    end;
+  end;
+
+  try
+    ExtractTemporaryFiles('{app}\runtime\python\*');
+    ExtractTemporaryFiles('{app}\app\*');
+    ExtractTemporaryFiles('{app}\tools\license\*');
+  except
+    Result := 'Installationsdateien fuer die Runtime-Pruefung konnten nicht entpackt werden: ' + GetExceptionMessage;
+    exit;
+  end;
+
+  tempRoot := ExpandConstant('{tmp}') + '\{app}';
+  pythonExe := tempRoot + '\runtime\python\python.exe';
+  scriptPath := tempRoot + '\tools\license\provision_runtime_secrets.py';
+  errorPath := ExpandConstant('{tmp}\runtime-provision-error.txt');
+  oldPythonHome := GetEnv('PYTHONHOME');
+  oldPythonPath := GetEnv('PYTHONPATH');
 
   { Secrets travel via environment variables, not command-line arguments,
     so they are not visible in process listings of other local admins. }
-  SetEnvironmentVariable('MANIFEST_INSTALL_LICENSE_KEY', EffectiveLicenseKey());
-  SetEnvironmentVariable('MANIFEST_INSTALL_ADMIN_PASSWORD', EffectiveAdminPassword());
-  SetEnvironmentVariable('MANIFEST_INSTALL_ADMIN_PASSWORD_CONFIRM', EffectiveAdminPasswordConfirm());
-  SetEnvironmentVariable('MANIFEST_INSTALL_DB_ADMIN_PASSWORD', EffectiveDbAdminPassword());
-  SetEnvironmentVariable('MANIFEST_INSTALL_DB_ADMIN_PASSWORD_CONFIRM', EffectiveDbAdminPasswordConfirm());
-
-  paramsLine := '"' + scriptPath + '" --secrets-path "' + secretsPath + '"';
-
-  execOk := Exec(pythonExe, paramsLine, ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  ClearInstallSecretsEnv;
+  if not (SetEnvironmentVariable('MANIFEST_INSTALL_LICENSE_KEY', EffectiveLicenseKey()) and
+    SetEnvironmentVariable('MANIFEST_INSTALL_ADMIN_PASSWORD', EffectiveAdminPassword()) and
+    SetEnvironmentVariable('MANIFEST_INSTALL_ADMIN_PASSWORD_CONFIRM', EffectiveAdminPasswordConfirm()) and
+    SetEnvironmentVariable('MANIFEST_INSTALL_DB_ADMIN_PASSWORD', EffectiveDbAdminPassword()) and
+    SetEnvironmentVariable('MANIFEST_INSTALL_DB_ADMIN_PASSWORD_CONFIRM', EffectiveDbAdminPasswordConfirm()) and
+    SetEnvironmentVariable('PYTHONHOME', tempRoot + '\runtime\python') and
+    SetEnvironmentVariable('PYTHONPATH', tempRoot)) then
+  begin
+    ClearInstallSecretsEnv;
+    SetEnvironmentVariable('PYTHONHOME', oldPythonHome);
+    SetEnvironmentVariable('PYTHONPATH', oldPythonPath);
+    Result := 'Installationsdaten konnten nicht an die Runtime-Pruefung uebergeben werden.';
+    exit;
+  end;
+  paramsLine := '-s -B "' + scriptPath + '" --secrets-path "' + ProgramDataSecretsPath('') +
+    '" --error-file "' + errorPath + '"';
+  try
+    execOk := Exec(pythonExe, paramsLine, tempRoot, SW_HIDE, ewWaitUntilTerminated, resultCode);
+  finally
+    ClearInstallSecretsEnv;
+    SetEnvironmentVariable('PYTHONHOME', oldPythonHome);
+    SetEnvironmentVariable('PYTHONPATH', oldPythonPath);
+  end;
 
   if not execOk then
   begin
-    MsgBox(
-      'Die Runtime-Konfiguration (Lizenz- und Passwort-Einrichtung) konnte nicht gestartet werden.' + #13#10 +
-      'Die Installation wird abgebrochen.',
-      mbCriticalError, MB_OK
-    );
-    Abort;
+    Result := 'Die Runtime-Pruefung konnte nicht gestartet werden. Die Installation wurde nicht begonnen.';
+    exit;
   end;
-
-  if ResultCode <> 0 then
+  if resultCode <> 0 then
   begin
-    MsgBox(
-      'Die Runtime-Konfiguration (Lizenz- und Passwort-Einrichtung) ist fehlgeschlagen (Code ' + IntToStr(ResultCode) + ').' + #13#10 +
-      'Bitte Lizenzschluessel und Passwoerter pruefen und die Installation erneut starten.' + #13#10 +
-      'Die Installation wird abgebrochen.',
-      mbCriticalError, MB_OK
-    );
-    Abort;
+    Result := 'Die Runtime-Pruefung ist fehlgeschlagen (Code ' + IntToStr(resultCode) + ').';
+    if LoadStringFromFile(errorPath, errorText) then
+      Result := Result + #13#10 + UTF8Decode(errorText);
+    Result := Result + #13#10 +
+      'Bitte eine gueltige Konfiguration aus einer Sicherung wiederherstellen oder den Administrator kontaktieren.';
+    exit;
   end;
-
-  if not FileExists(secretsPath) then
+  if not FileExists(ProgramDataSecretsPath('')) then
   begin
-    MsgBox(
-      'Die Secrets-Datei wurde nicht erzeugt: ' + secretsPath + #13#10 +
-      'Die Installation wird abgebrochen.',
-      mbCriticalError, MB_OK
-    );
-    Abort;
+    Result := 'Die Runtime-Konfiguration wurde nicht erzeugt. Die Installation wurde nicht begonnen.';
   end;
 end;
 

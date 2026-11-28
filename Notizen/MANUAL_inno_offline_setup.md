@@ -33,6 +33,36 @@ Dieses Handbuch beschreibt den kompletten Ablauf fuer eine echte Offline-Install
 6. Admin- und DB-Admin-Passwort werden als Hash gespeichert, nicht als Klartext
 7. Uninstall fragt, ob ProgramData-Daten behalten oder geloescht werden sollen
 
+### Installer-Darstellung und Datenordner
+
+Der moderne Assistent zeigt `manifest_wizard.bmp` auf der Willkommens- und
+Abschlussseite. Auf den uebrigen Assistentenseiten erscheint oben rechts die
+quadratische, unverzerrt aus dieser Grafik abgeleitete Datei
+`manifest_wizard_small.png`; grosse Seitenbilder sind dort nicht vorgesehen.
+Beide Bilddateien muessen beim Build neben der `.iss`-Datei vorhanden sein.
+
+Der Datenordner bleibt `%ProgramData%\ManifestFallschirm`. Die Produktionsstarter
+verwenden diesen festen Pfad fuer Laufzeitdaten und Secrets. Eine blosse
+Umbenennung in `MANIFeST OU` koennte bestehende Daten und Lizenzen beim Upgrade
+unauffindbar machen; dafuer waere eine gesondert getestete Migration samt
+Anpassung der Starter und Rueckfallstrategie erforderlich.
+
+Die Bezeichnung `MANIFeST OU` fuer Programm und Daten waere langfristig am
+einheitlichsten, erfordert aber eine Migration von Konfiguration, Datenbank,
+Uploads und weiteren Laufzeitdaten einschliesslich Sicherung und Konfliktpruefung.
+Alternativ wuerde `ManifestFallschirm` fuer beide Ordner den Datenpfad erhalten;
+bei bestehenden Installationen verwendet Inno standardmaessig weiterhin das
+bisherige Programmverzeichnis, statt es automatisch zu verschieben. Auch dort
+muessen alte und benutzerdefinierte Pfade und Verknuepfungen beruecksichtigt
+werden. Der Hardware-Fingerprint selbst enthaelt keinen dieser Ordnerpfade;
+die Lizenzdatei muss trotzdem gefunden und unveraendert erhalten werden.
+Bis zu einer separat getesteten Migration bleiben beide bisherigen Pfade bestehen.
+
+Das kleine Kopfbild belegt bereits die volle Hoehe des Inno-Kopfbereichs.
+Eine deutliche Vergroesserung erfordert eine Anpassung des gesamten
+Seitenlayouts; sie wird daher nicht ohne gesonderte Layout- und DPI-Tests
+vorgenommen.
+
 ## Voraussetzungen (ohne Internet beim Build)
 
 1. Vollständiger Projektordner einschließlich `app`, `migrations`, `runtime/python`,
@@ -43,7 +73,7 @@ Dieses Handbuch beschreibt den kompletten Ablauf fuer eine echte Offline-Install
 3. Die gebündelte Python-Runtime samt pip und den Offline-Wheels in `packages`.
    Eine virtuelle Umgebung ist für den Installer-Build nicht erforderlich.
 4. Schreibrechte und ausreichend freier Speicher im Projekt und unter `build`.
-   Das Build-Skript erzeugt auch das Installer-Icon im Projekt neu.
+   Das Build-Skript erzeugt das Installer-Icon im temporären Staging.
 
 ## A) Hardware-Fingerprint vom Zielrechner ermitteln
 
@@ -141,6 +171,54 @@ Inhalt:
 4. Lokal berechneter Maschinen-Fingerprint
 5. Passwort-Hashes (Admin, DB-Admin)
 6. Zufaelliger Flask Secret Key
+
+### Upgrade und Wiederherstellung der Runtime-Konfiguration
+
+Vor einem Upgrade die Anwendung beenden und ein vollständiges externes Backup
+von Datenbank, Uploads, Einstellungen und Secrets erstellen. Das Setup erkennt
+eine bestehende Datei unter dem oben genannten ProgramData-Pfad; es fragt dann
+keine Lizenz und keine Passwörter erneut ab. Die Lizenzsignatur, Laufzeit,
+Maschinenbindung, Passwort-Hash-Formate und ein vorhandener Runtime-State-HMAC
+werden vor dem Kopieren der Programmdateien geprüft.
+
+Eine vollständige Konfiguration bleibt bytegenau unverändert. Fehlen lediglich
+die aus der gültigen Lizenz ableitbaren Metadaten `license_exp` oder
+`license_tier`, werden nur diese ergänzt. Vor einer Änderung entsteht eine
+bytegenaue Sicherung `auth_config.json.bak`; existiert diese bereits, wird
+stattdessen `.bak.1`, `.bak.2` usw. verwendet. Unbekannte Felder bleiben
+erhalten. Weitere Altformate werden nicht spekulativ verändert.
+
+Fehlende oder ungültige Lizenz-, Maschinenbindungs-, Passwort- oder Schlüsselwerte,
+beschädigtes JSON, ein falscher vorhandener HMAC, Dateisperren und Schreibfehler
+stoppen das Setup vor dem Kopieren der Programmdateien. Es werden keine neuen
+Lizenz- oder Passwortdaten für eine vorhandene Datei erzeugt. Eine abgelaufene
+Lizenz verhindert ebenfalls das Upgrade. Eine fehlerhafte Konfiguration kann
+nicht automatisch sicher repariert werden: Passwort-Hashes und Schlüssel lassen
+sich nicht rekonstruieren, und der bestehende HMAC schützt nicht alle Felder.
+Eine gesonderte interaktive Reparatur mit ausdrücklicher Bestätigung wäre
+denkbar, wird hier aber nicht angeboten.
+
+Zur Wiederherstellung die Anwendung beenden und eine passende, verifizierte
+Sicherung inklusive zugehöriger Lizenz und Maschinenbindung auf den genannten
+Pfad zurückkopieren. Danach das Setup erneut starten. Sicherungen enthalten
+Secrets und sind entsprechend geschützt aufzubewahren. Auch ältere
+Konfigurationen ohne Runtime-State-HMAC werden wie beim bisherigen Start
+akzeptiert; ihre Authentizität kann dadurch nicht nachgewiesen werden.
+Eine erkannte ältere Konfiguration im Installationsordner oder in einem über
+Umgebungsvariablen angegebenen abweichenden Datenpfad wird nicht automatisch
+nach ProgramData verschoben: Das Setup bricht ab, damit nicht versehentlich
+eine neue, leere Datenbank ausgewählt wird. Die vollständige Datenmigration
+muss dann separat geplant und abgesichert werden.
+Die Suche umfasst den gewählten Installationsordner und die angegebenen
+Umgebungsvariablen, nicht beliebige andere frühere Installationsordner.
+
+Die Prüfung entpackt vorübergehend die mitgelieferte Python-Runtime und
+App-Dateien in das Setup-Temp-Verzeichnis; hierfür wird zusätzlicher freier
+Speicher benötigt. Das schützt die Secrets beim Upgrade, ersetzt aber weder
+ein externes Datenbank-Backup noch einen getesteten Wiederherstellungsplan.
+Der unveränderte Produktionsstarter schreibt beim späteren Anwendungsstart
+seine Laufzeitmetadaten und den HMAC weiterhin selbst in die Datei; diese
+Schreibvorgänge werden durch die Installer-Sicherung nicht transaktional.
 
 ## E) Startmenue/Desktop/Icon
 

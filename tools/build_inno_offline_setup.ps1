@@ -78,16 +78,17 @@ function Assert-InstallerStageSafe {
         'app\version.pyc',
         'app\services\neutral_install_seed.pyc',
         'app\security\license_public_key.pem',
+        'app\routes\load.pyc',
+        'app\static\img\manifest_ou.ico',
         'migrations\env.pyc',
         'manifest_launcher.pyc',
-        'run_migrations.pyc',
         'runtime\python\python.exe',
         'runtime\python\pythonw.exe',
         'runtime\gtk\bin\libcairo-2.dll',
-        'setup_start_manifest.bat',
         'start_manifest_prod.bat',
         'start_manifest_prod.vbs',
         'tools\license\install_runtime_secrets.py',
+        'tools\license\provision_runtime_secrets.py',
         'tools\pin_taskbar.ps1',
         'requirements.txt'
     )
@@ -113,7 +114,7 @@ function Assert-InstallerStageSafe {
         '(^|/)uploads/',
         '(^|/)noch_zu_loeschen/',
         '(^|/)tools/(lizenzgenerator|fingerprint|analyse|pdf-runtime)/',
-        '(^|/)tools/license/(?!install_runtime_secrets\.py$)[^/]+$',
+        '(^|/)tools/license/(?!(install|provision)_runtime_secrets\.py$)[^/]+$',
         '(^|/)generate_license_(key|bundle)\.pyc?$',
         '(^|/)initialize_signing_key\.pyc?$',
         '(^|/)license_signing\.pyc?$',
@@ -173,7 +174,7 @@ if (-not (Test-Path -LiteralPath $runtimePython -PathType Leaf)) {
 if (-not (Test-Path -LiteralPath $versionFile -PathType Leaf)) {
     throw "Zentrale Versionsdatei fehlt: $versionFile"
 }
-$appVersion = (& $runtimePython $versionFile | Out-String).Trim()
+$appVersion = (& $runtimePython -B $versionFile | Out-String).Trim()
 if ($LASTEXITCODE -ne 0 -or $appVersion -notmatch '^\d+\.\d+(?:\.\d+)?$') {
     throw "Ungueltige Anwendungsversion: $appVersion"
 }
@@ -198,13 +199,6 @@ catch {
 $stageCreated = $false
 $outputCreated = $false
 try {
-    if (Test-Path -LiteralPath $iconBuildScript -PathType Leaf) {
-        & $runtimePython $iconBuildScript | Out-Null
-        if ($LASTEXITCODE -ne 0) {
-            throw "Installer-Icon konnte nicht erstellt werden (Exit-Code $LASTEXITCODE)."
-        }
-    }
-
     if (-not $isccExe) {
         throw "Inno Setup Compiler nicht lauffaehig. Erwartet wird eine vollstaendige Compiler-Umgebung (inkl. ISCC.exe/ISCmplr.dll/Languages)."
     }
@@ -233,18 +227,13 @@ try {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [System.IO.Compression.ZipFile]::ExtractToDirectory($compiledZip, $stageDir)
 
-    # Aktuelle Startskripte aus dem Projekt immer bevorzugen,
-    # damit keine veralteten Skripte aus einem älteren ZIP im Installer landen.
-    $runtimeScripts = @(
-        'setup_start_manifest.bat',
-        'start_manifest_prod.bat',
-        'start_manifest_prod.vbs'
-    )
-    foreach ($scriptName in $runtimeScripts) {
-        $src = Join-Path $ProjectRoot $scriptName
-        $dst = Join-Path $stageDir $scriptName
-        if (Test-Path -LiteralPath $src -PathType Leaf) {
-            Copy-Item -LiteralPath $src -Destination $dst -Force
+    if (Test-Path -LiteralPath $iconBuildScript -PathType Leaf) {
+        $stagingPython = Join-Path $stageDir 'runtime\python\python.exe'
+        $iconSource = Join-Path $stageDir 'app\static\img\HU_Bleistift.png'
+        $iconTarget = Join-Path $stageDir 'app\static\img\manifest_ou.ico'
+        & $stagingPython -B -c "import runpy, sys; from pathlib import Path; runpy.run_path(sys.argv[1])['build_icon'](Path(sys.argv[2]), Path(sys.argv[3]))" $iconBuildScript $iconSource $iconTarget
+        if ($LASTEXITCODE -ne 0) {
+            throw "Installer-Icon konnte im Staging nicht erstellt werden (Exit-Code $LASTEXITCODE)."
         }
     }
 
@@ -256,6 +245,11 @@ try {
         throw "Runtime-Secrets-Provisionierer fehlt: $installSecretsSource"
     }
     Copy-Item -LiteralPath $installSecretsSource -Destination (Join-Path $licenseToolsTarget 'install_runtime_secrets.py') -Force
+    $provisionSource = Join-Path $ProjectRoot 'installer\inno\provision_runtime_secrets.py'
+    if (-not (Test-Path -LiteralPath $provisionSource -PathType Leaf)) {
+        throw "Installer-Provisionierer fehlt: $provisionSource"
+    }
+    Copy-Item -LiteralPath $provisionSource -Destination (Join-Path $licenseToolsTarget 'provision_runtime_secrets.py') -Force
 
     $taskbarPinScriptSrc = Join-Path $ProjectRoot 'tools\pin_taskbar.ps1'
     $taskbarPinScriptDst = Join-Path $stageDir 'tools\pin_taskbar.ps1'
@@ -268,7 +262,13 @@ try {
 
     Assert-InstallerStageSafe -StageRoot $stageDir
 
-    $packagedVersion = (& $runtimePython (Join-Path $stageDir 'app\version.pyc') | Out-String).Trim()
+    $hardeningScript = Join-Path $ProjectRoot 'tools\harden_installer_stage.py'
+    & $runtimePython -B $hardeningScript verify --stage $stageDir --project $ProjectRoot --installer
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Installer-Staging hat die Sicherheitspruefung nicht bestanden.'
+    }
+
+    $packagedVersion = (& $runtimePython -B (Join-Path $stageDir 'app\version.pyc') | Out-String).Trim()
     if ($LASTEXITCODE -ne 0 -or $packagedVersion -cne $appVersion) {
         throw "Paketierte Version stimmt nicht mit der Build-Version ueberein: '$packagedVersion' statt '$appVersion'."
     }

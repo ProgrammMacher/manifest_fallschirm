@@ -55,7 +55,7 @@ if (-not (Test-Path -LiteralPath $runtimePython -PathType Leaf)) {
 }
 
 $wheelhouseValidationScript = Resolve-InsideRoot -Root $ProjectRoot -RelativePath 'tools\validate_offline_wheelhouse.py'
-& $runtimePython $wheelhouseValidationScript --project-root $ProjectRoot --python $runtimePython
+& $runtimePython -B $wheelhouseValidationScript --project-root $ProjectRoot --python $runtimePython
 if ($LASTEXITCODE -ne 0) {
     throw 'Offline-Wheelhouse-Pruefung fehlgeschlagen. Build abgebrochen.'
 }
@@ -91,14 +91,10 @@ $includeDirs = @(
 )
 
 $includeFiles = @(
-    'setup_start_manifest.bat',
     'start_manifest_prod.bat',
     'start_manifest_prod.vbs',
-    'diagnose_pdf_runtime.bat',
     'manifest_launcher.py',
-    'run_migrations.py',
     'requirements.txt',
-    'Notizen/MANUAL_setup_start_manifest.md',
     'error_response.html'
 )
 
@@ -130,6 +126,10 @@ foreach ($relativeDir in $includeDirs) {
     $allFiles = Get-ChildItem -LiteralPath $sourceDir -Recurse -File -Force
     foreach ($file in $allFiles) {
         $relativeFromRoot = (Get-RelativePath -BasePath $ProjectRoot -TargetPath $file.FullName).Replace('\', '/')
+        if ($relativeFromRoot -match '^migrations/' -and
+            $relativeFromRoot -notmatch '^migrations/(alembic\.ini|env\.py|versions/[^/]+\.py)$') {
+            continue
+        }
         $isExcluded = $false
         foreach ($pattern in $excludeGlobs) {
             if ($relativeFromRoot -like $pattern) {
@@ -165,6 +165,12 @@ foreach ($relativeFile in $includeFiles) {
     Copy-Item -LiteralPath $sourceFile -Destination $targetFile -Force
 }
 
+$hardeningScript = Resolve-InsideRoot -Root $ProjectRoot -RelativePath 'tools\harden_installer_stage.py'
+& $runtimePython -B $hardeningScript prepare --stage $stagingRoot
+if ($LASTEXITCODE -ne 0) {
+    throw 'Produktions-Staging konnte nicht gehaertet werden.'
+}
+
 $stagingPython = Join-Path $stagingRoot 'runtime\python\python.exe'
 if (-not (Test-Path -LiteralPath $stagingPython -PathType Leaf)) {
     throw "Lokale Runtime-Python fehlt im Staging: $stagingPython"
@@ -186,11 +192,15 @@ if ($LASTEXITCODE -ne 0) {
     throw 'Runtime-Selbsttest fehlgeschlagen: Kernmodule fehlen nach der Offline-Installation.'
 }
 
+$runtimeScripts = Join-Path $stagingRoot 'runtime\python\Scripts'
+if (Test-Path -LiteralPath $runtimeScripts -PathType Container) {
+    Remove-Item -LiteralPath $runtimeScripts -Recurse -Force
+}
+
 $compileTargets = @(
     (Join-Path $stagingRoot 'app'),
     (Join-Path $stagingRoot 'migrations'),
-    (Join-Path $stagingRoot 'manifest_launcher.py'),
-    (Join-Path $stagingRoot 'run_migrations.py')
+    (Join-Path $stagingRoot 'manifest_launcher.py')
 )
 
 foreach ($target in $compileTargets) {
@@ -205,8 +215,7 @@ foreach ($target in $compileTargets) {
 $pythonSourcePaths = @(
     (Join-Path $stagingRoot 'app'),
     (Join-Path $stagingRoot 'migrations'),
-    (Join-Path $stagingRoot 'manifest_launcher.py'),
-    (Join-Path $stagingRoot 'run_migrations.py')
+    (Join-Path $stagingRoot 'manifest_launcher.py')
 )
 
 $removedPyCount = 0
@@ -228,6 +237,11 @@ foreach ($path in $pythonSourcePaths) {
             $removedPyCount++
         }
     }
+}
+
+& $runtimePython -B $hardeningScript verify --stage $stagingRoot --project $ProjectRoot
+if ($LASTEXITCODE -ne 0) {
+    throw 'Produktions-Staging hat die Sicherheitspruefung nicht bestanden.'
 }
 
 $metaFile = Join-Path $stagingRoot 'OFFLINE_COMPILED_INSTALLER_CONTENTS.txt'

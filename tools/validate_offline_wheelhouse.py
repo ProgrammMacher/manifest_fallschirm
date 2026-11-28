@@ -34,6 +34,7 @@ def main() -> int:
 
     command = [
         str(Path(args.python).resolve()),
+        "-B",
         "-m",
         "pip",
         "install",
