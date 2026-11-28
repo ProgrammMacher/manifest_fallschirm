@@ -6,7 +6,7 @@ Priorität: Hoch
 - auth_config.json wird überschrieben
 - Secrets können verloren gehen
 - Backup vor Migration nicht garantiert
-- Echter Upgrade-Test noch ausstehend
+- Upgrade funktioniert grundsätzlich
 
 Aufgabe vor erstem Produktivbetrieb:
 
@@ -19,3 +19,16 @@ Aufgabe vor erstem Produktivbetrieb:
 7. Login prüfen
 8. Billing prüfen
 9. Mobile Funktionen prüfen
+
+
+Erledigt
+Upgrade erkennt bestehende Lizenz
+Lizenz wird bei Upgrade nicht erneut abgefragt
+auth_config.json wird geschützt behandelt
+Passwortdialog verbessert
+Installer-Branding integriert
+Deinstallation bereinigt Installationsreste zuverlässig
+Offen
+Historische Upgrade-Pfade testen
+Nuitka-Prototyp evaluieren
+Schutz gegen Reverse Engineering weiter verbessern

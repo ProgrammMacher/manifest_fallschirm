@@ -266,3 +266,28 @@ Pruefen, ob maschinengebundene Lizenz erzeugt wurde:
 
 Die MFS2-Lizenz verwendet Ed25519: Der private Signierschlüssel bleibt beim
 Entwickler, der Installer enthält nur den öffentlichen Prüfschlüssel.
+
+
+Installationspfade
+Programm:
+
+C:\Program Files\MANIFeST OU
+
+Daten:
+
+C:\ProgramData\ManifestFallschirm
+
+Diese Pfade wurden bewusst beibehalten.
+
+Eine Umbenennung würde Migrationsaufwand und Risiken für bestehende Installationen verursachen.
+
+Upgradeverhalten
+Bei einem Upgrade:
+
+Lizenz bleibt erhalten
+Maschinenbindung bleibt erhalten
+Benutzer muss Lizenz nicht erneut eingeben
+Bei einer Neuinstallation:
+
+Lizenzschlüssel wird abgefragt
+neue Konfiguration wird erzeugt
