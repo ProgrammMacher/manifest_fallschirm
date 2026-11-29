@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import importlib.util
+import json
 import marshal
 import re
 import zipfile
@@ -180,12 +182,90 @@ def production_starter(source: str) -> str:
     return source[:start] + source[end:]
 
 
-def prepare_stage(stage: Path) -> None:
+def native_launcher(source: str) -> str:
+    source = production_launcher(source)
+    return _replace_once(
+        source, "import sys\n",
+        'import sys\n'
+        '_native_root = os.path.dirname(os.path.abspath(sys.argv[0]))\n'
+        '__file__ = os.path.join(_native_root, "manifest_launcher.py")\n'
+        '_native_python = os.path.join(_native_root, "runtime", "python")\n'
+        'sys.executable = os.path.join(_native_python, "python.exe")\n'
+        'sys.path[:] = [_native_root, os.path.join(_native_python, "python314.zip"), '
+        'os.path.join(_native_python, "DLLs"), os.path.join(_native_python, "Lib"), '
+        '_native_python, os.path.join(_native_python, "Lib", "site-packages")]\n',
+        "launcher runtime imports",
+    )
+
+
+def native_starter(source: str) -> str:
+    source = production_starter(source)
+    old = (
+        'set "APP_ENTRY=manifest_launcher.py"\n'
+        'if exist "manifest_launcher.pyc" (\n'
+        '    set "APP_ENTRY=manifest_launcher.pyc"\n'
+        ')\n\n'
+        '"%LOCAL_PYTHON%" "%APP_ENTRY%"'
+    )
+    new = (
+        'set "NATIVE_LAUNCHER=%PROJECT_ROOT%\\manifest_launcher.exe"\n'
+        'if not exist "%NATIVE_LAUNCHER%" (\n'
+        '    echo [FEHLER] Kompilierter Launcher fehlt. Bitte MANIFeST OU neu installieren.\n'
+        '    exit /b 1\n'
+        ')\n'
+        'set "PYTHONHOME=%PROJECT_ROOT%\\runtime\\python"\n'
+        'set "PYTHONPATH="\n'
+        'set "PYTHONNOUSERSITE=1"\n'
+        'set "NUITKA_PYTHONPATH=%PROJECT_ROOT%;%PYTHONHOME%\\DLLs;%PYTHONHOME%\\Lib;%PYTHONHOME%;%PYTHONHOME%\\Lib\\site-packages"\n'
+        'set "PATH=%PYTHONHOME%;%PATH%"\n'
+        '"%NATIVE_LAUNCHER%"'
+    )
+    return _replace_once(source, old, new, "native BAT launch")
+
+
+def native_vbs(source: str) -> str:
+    source = _replace_once(
+        source,
+        'entryPy = scriptDir & "\\manifest_launcher.py"\n'
+        'entryPyc = scriptDir & "\\manifest_launcher.pyc"\n'
+        'startBat = scriptDir & "\\start_manifest_prod.bat"\n\n'
+        'entry = entryPy\nIf fso.FileExists(entryPyc) Then\n'
+        '\tentry = entryPyc\nEnd If\n',
+        'startBat = scriptDir & "\\start_manifest_prod.bat"\n',
+        "VBS bytecode selection",
+    )
+    source = _replace_once(
+        source, "Dim shell, fso, scriptDir, entryPy, entryPyc, startBat\n",
+        "Dim shell, fso, scriptDir, startBat\n", "VBS entry variables",
+    )
+    source = _replace_once(
+        source,
+        'shell.Run """" & activePythonw & """ """ & entry & """", 0, False',
+        'entry = scriptDir & "\\manifest_launcher.exe"\n'
+        'If Not fso.FileExists(entry) Then\n'
+        '\tMsgBox "Kompilierter Launcher fehlt. Bitte MANIFeST OU neu installieren.", 16, "MANIFeST OU"\n'
+        '\tWScript.Quit 1\n'
+        'End If\n'
+        'Dim pythonHome\n'
+        'pythonHome = scriptDir & "\\runtime\\python"\n'
+        'shell.Environment("Process").Item("PYTHONHOME") = pythonHome\n'
+        'shell.Environment("Process").Item("PYTHONPATH") = ""\n'
+        'shell.Environment("Process").Item("PYTHONNOUSERSITE") = "1"\n'
+        'shell.Environment("Process").Item("NUITKA_PYTHONPATH") = scriptDir & ";" & pythonHome & "\\DLLs;" & pythonHome & "\\Lib;" & pythonHome & ";" & pythonHome & "\\Lib\\site-packages"\n'
+        'shell.Environment("Process").Item("PATH") = pythonHome & ";" & shell.Environment("Process").Item("PATH")\n'
+        'shell.Run """" & entry & """", 0, False',
+        "native VBS launch",
+    )
+    return source
+
+
+def prepare_stage(stage: Path, native: bool = False) -> None:
     for relative, transform in (
-        ("manifest_launcher.py", production_launcher),
+        ("manifest_launcher.py", native_launcher if native else production_launcher),
         ("app/__init__.py", production_app),
         ("app/routes/load.py", production_load_routes),
-        ("start_manifest_prod.bat", production_starter),
+        ("start_manifest_prod.bat", native_starter if native else production_starter),
+        ("start_manifest_prod.vbs", native_vbs if native else lambda source: source),
     ):
         path = stage / relative
         path.write_text(transform(path.read_text(encoding="utf-8")), encoding="utf-8", newline="\n")
@@ -210,11 +290,24 @@ def _check_private_file(name: str, data: bytes) -> None:
         raise ValueError(f"Private key material in installer stage: {name}")
 
 
-def verify_stage(stage: Path, project: Path, installer: bool) -> None:
-    _verify_bytecode(
-        stage / "manifest_launcher.pyc",
-        production_launcher((project / "manifest_launcher.py").read_text(encoding="utf-8")),
-    )
+def verify_stage(stage: Path, project: Path, installer: bool, native: bool = False) -> None:
+    if native:
+        manifest = json.loads((stage / "native-build-manifest.json").read_text(encoding="utf-8"))
+        names = {"manifest_launcher.exe", "app/security/license.cp314-win_amd64.pyd",
+                 "app/security/hardware_fingerprint.cp314-win_amd64.pyd"}
+        if manifest.get("nuitka") != "4.2" or set(manifest.get("files", {})) != names:
+            raise ValueError("Invalid native build manifest")
+        for name in names:
+            if hashlib.sha256((stage / name).read_bytes()).hexdigest() != manifest["files"][name]:
+                raise ValueError(f"Native artifact differs from build manifest: {name}")
+        for name in ("manifest_launcher.pyc", "app/security/license.pyc", "app/security/hardware_fingerprint.pyc"):
+            if (stage / name).exists():
+                raise ValueError(f"Unprotected bytecode in native stage: {name}")
+    else:
+        _verify_bytecode(
+            stage / "manifest_launcher.pyc",
+            production_launcher((project / "manifest_launcher.py").read_text(encoding="utf-8")),
+        )
     _verify_bytecode(
         stage / "app/__init__.pyc",
         production_app((project / "app/__init__.py").read_text(encoding="utf-8")),
@@ -224,12 +317,16 @@ def verify_stage(stage: Path, project: Path, installer: bool) -> None:
         production_load_routes((project / "app/routes/load.py").read_text(encoding="utf-8")),
     )
     starter = (stage / "start_manifest_prod.bat").read_text(encoding="utf-8")
-    if starter != production_starter((project / "start_manifest_prod.bat").read_text(encoding="utf-8")):
+    expected_starter = native_starter if native else production_starter
+    if starter != expected_starter((project / "start_manifest_prod.bat").read_text(encoding="utf-8")):
         raise ValueError("Unverified production starter")
     if re.search(r"(?i)--dev|DEV_MODE|ENTWICKLERMODUS|MANIFEST_ENV[^\n]*dev", starter):
         raise ValueError("Development option in production starter")
     vbs = (stage / "start_manifest_prod.vbs").read_text(encoding="utf-8")
-    if vbs != (project / "start_manifest_prod.vbs").read_text(encoding="utf-8"):
+    expected_vbs = (project / "start_manifest_prod.vbs").read_text(encoding="utf-8")
+    if native:
+        expected_vbs = native_vbs(expected_vbs)
+    if vbs != expected_vbs:
         raise ValueError("Unverified production VBS starter")
     if re.search(r"(?i)--dev|DEV_MODE|ENTWICKLERMODUS|MANIFEST_ENV|FLASK_DEBUG", vbs):
         raise ValueError("Development option in production VBS starter")
@@ -243,9 +340,11 @@ def verify_stage(stage: Path, project: Path, installer: bool) -> None:
         "tools/license/provision_runtime_secrets.py",
         "tools/pin_taskbar.ps1",
     } if installer else set()
-    allowed_root_scripts = {"manifest_launcher.pyc", "start_manifest_prod.bat", "start_manifest_prod.vbs"}
+    allowed_root_scripts = {"manifest_launcher.exe" if native else "manifest_launcher.pyc",
+                            "start_manifest_prod.bat", "start_manifest_prod.vbs"}
     allowed_root_files = allowed_root_scripts | {
-        "requirements.txt", "error_response.html", "offline_compiled_installer_contents.txt"
+        "requirements.txt", "error_response.html", "offline_compiled_installer_contents.txt",
+        "native-build-manifest.json" if native else ""
     }
     for path in stage.rglob("*"):
         if not path.is_file():
@@ -294,13 +393,14 @@ def main() -> None:
     parser.add_argument("--stage", type=Path, required=True)
     parser.add_argument("--project", type=Path)
     parser.add_argument("--installer", action="store_true")
+    parser.add_argument("--native", action="store_true")
     args = parser.parse_args()
     if args.action == "prepare":
-        prepare_stage(args.stage)
+        prepare_stage(args.stage, native=args.native)
     else:
         if args.project is None:
             parser.error("--project is required for verification")
-        verify_stage(args.stage, args.project, args.installer)
+        verify_stage(args.stage, args.project, args.installer, native=args.native)
 
 
 if __name__ == "__main__":

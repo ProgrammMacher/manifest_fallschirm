@@ -1,11 +1,18 @@
 param(
     [string]$ProjectRoot,
     [string]$OutputDir,
-    [string]$PackageName
+    [string]$PackageName,
+    [switch]$Nuitka
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+if ($Nuitka) { Write-Host '[1/8] Runtime vorbereiten' }
+
+if ($Nuitka -and [string]::IsNullOrWhiteSpace($env:MANIFEST_NUITKA_PYTHON)) {
+    throw 'MANIFEST_NUITKA_PYTHON muss auf eine separate Python-3.14-Toolchain mit Nuitka 4.2 zeigen.'
+}
 
 function Resolve-InsideRoot {
     param(
@@ -166,7 +173,9 @@ foreach ($relativeFile in $includeFiles) {
 }
 
 $hardeningScript = Resolve-InsideRoot -Root $ProjectRoot -RelativePath 'tools\harden_installer_stage.py'
-& $runtimePython -B $hardeningScript prepare --stage $stagingRoot
+$prepareArgs = @('prepare', '--stage', $stagingRoot)
+if ($Nuitka) { $prepareArgs += '--native' }
+& $runtimePython -B $hardeningScript @prepareArgs
 if ($LASTEXITCODE -ne 0) {
     throw 'Produktions-Staging konnte nicht gehaertet werden.'
 }
@@ -190,6 +199,14 @@ if ($LASTEXITCODE -ne 0) {
 & $stagingPython -c 'import flask, sqlalchemy, requests, waitress, cryptography, werkzeug, weasyprint'
 if ($LASTEXITCODE -ne 0) {
     throw 'Runtime-Selbsttest fehlgeschlagen: Kernmodule fehlen nach der Offline-Installation.'
+}
+
+if ($Nuitka) {
+    $nativeBuilder = Resolve-InsideRoot -Root $ProjectRoot -RelativePath 'tools\build_nuitka_protected.py'
+    & $runtimePython -B $nativeBuilder --stage $stagingRoot --project $ProjectRoot
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Nuitka-Kompilierung oder deren Pruefung fehlgeschlagen.'
+    }
 }
 
 $runtimeScripts = Join-Path $stagingRoot 'runtime\python\Scripts'
@@ -239,7 +256,20 @@ foreach ($path in $pythonSourcePaths) {
     }
 }
 
-& $runtimePython -B $hardeningScript verify --stage $stagingRoot --project $ProjectRoot
+if ($Nuitka) {
+    foreach ($relative in @('manifest_launcher.pyc', 'app\security\license.pyc', 'app\security\hardware_fingerprint.pyc')) {
+        $obsolete = Join-Path $stagingRoot $relative
+        if (-not (Test-Path -LiteralPath $obsolete -PathType Leaf)) {
+            throw "Erwarteter Bytecode fuer native Ersetzung fehlt: $relative"
+        }
+        Remove-Item -LiteralPath $obsolete -Force
+    }
+}
+
+if ($Nuitka) { Write-Host "[5/8] Staging pr$([char]0x00FC)fen" }
+$verifyArgs = @('verify', '--stage', $stagingRoot, '--project', $ProjectRoot)
+if ($Nuitka) { $verifyArgs += '--native' }
+& $runtimePython -B $hardeningScript @verifyArgs
 if ($LASTEXITCODE -ne 0) {
     throw 'Produktions-Staging hat die Sicherheitspruefung nicht bestanden.'
 }
@@ -264,6 +294,7 @@ $metaFile = Join-Path $stagingRoot 'OFFLINE_COMPILED_INSTALLER_CONTENTS.txt'
     '- App- und Migrations-Quellcode wurde zu .pyc kompiliert und als .py entfernt.'
 ) | Set-Content -LiteralPath $metaFile -Encoding UTF8
 
+if ($Nuitka) { Write-Host '[6/8] ZIP erzeugen' }
 Compress-Archive -LiteralPath (Get-ChildItem -LiteralPath $stagingRoot -Force | ForEach-Object { $_.FullName }) -DestinationPath $zipPath -CompressionLevel Optimal
 
 $zipItem = Get-Item -LiteralPath $zipPath

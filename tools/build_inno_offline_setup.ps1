@@ -1,9 +1,11 @@
 param(
-    [string]$ProjectRoot
+    [string]$ProjectRoot,
+    [switch]$Nuitka
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+$buildTimer = [System.Diagnostics.Stopwatch]::StartNew()
 
 function Test-IsccReady {
     param([Parameter(Mandatory = $true)][string]$IsccPath)
@@ -81,7 +83,6 @@ function Assert-InstallerStageSafe {
         'app\routes\load.pyc',
         'app\static\img\manifest_ou.ico',
         'migrations\env.pyc',
-        'manifest_launcher.pyc',
         'runtime\python\python.exe',
         'runtime\python\pythonw.exe',
         'runtime\gtk\bin\libcairo-2.dll',
@@ -92,6 +93,12 @@ function Assert-InstallerStageSafe {
         'tools\pin_taskbar.ps1',
         'requirements.txt'
     )
+    if ($Nuitka) {
+        $requiredFiles += 'manifest_launcher.exe'
+        $requiredFiles += 'native-build-manifest.json'
+    } else {
+        $requiredFiles += 'manifest_launcher.pyc'
+    }
 
     foreach ($relativePath in $requiredFiles) {
         $path = Join-Path $StageRoot $relativePath
@@ -144,6 +151,7 @@ function Assert-InstallerStageSafe {
     }
 }
 
+try {
 if ([string]::IsNullOrWhiteSpace($ProjectRoot)) {
     $ProjectRoot = Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')
 }
@@ -209,7 +217,9 @@ try {
     }
 
     Write-Host 'Erzeuge frisches compiled ZIP fuer den Installer-Build...'
-    & (Join-Path $ProjectRoot 'tools\build_offline_compiled_installer_zip.ps1') -ProjectRoot $ProjectRoot -PackageName $packageName
+    $zipArgs = @{ ProjectRoot = $ProjectRoot; PackageName = $packageName }
+    if ($Nuitka) { $zipArgs.Nuitka = $true }
+    & (Join-Path $ProjectRoot 'tools\build_offline_compiled_installer_zip.ps1') @zipArgs
     if ($LASTEXITCODE -ne 0) {
         throw 'Compiled ZIP konnte nicht erzeugt werden.'
     }
@@ -218,6 +228,7 @@ try {
         throw "Frisch erzeugtes compiled ZIP fehlt: $compiledZip"
     }
 
+    if ($Nuitka) { Write-Host '[7/8] Installer erzeugen' }
     if ((Test-Path -LiteralPath $stageDir) -or (Test-Path -LiteralPath $compileOut)) {
         throw "Build-Verzeichnis existiert bereits. Bitte erneut starten: $stageDir"
     }
@@ -263,7 +274,9 @@ try {
     Assert-InstallerStageSafe -StageRoot $stageDir
 
     $hardeningScript = Join-Path $ProjectRoot 'tools\harden_installer_stage.py'
-    & $runtimePython -B $hardeningScript verify --stage $stageDir --project $ProjectRoot --installer
+    $verifyArgs = @('verify', '--stage', $stageDir, '--project', $ProjectRoot, '--installer')
+    if ($Nuitka) { $verifyArgs += '--native' }
+    & $runtimePython -B $hardeningScript @verifyArgs
     if ($LASTEXITCODE -ne 0) {
         throw 'Installer-Staging hat die Sicherheitspruefung nicht bestanden.'
     }
@@ -275,6 +288,38 @@ try {
 
     [System.IO.Directory]::CreateDirectory($compileOut) | Out-Null
     $outputCreated = $true
+    if ($Nuitka) {
+        $stagedIss = Join-Path $compileOut 'manifest_offline_setup.iss'
+        $issText = [System.IO.File]::ReadAllText($issFile, [System.Text.Encoding]::UTF8)
+        if ($issText -match '(?im)^\s*procedure\s+CurStepChanged\s*\(') {
+            throw 'Inno-CurStepChanged ist bereits definiert; Bereinigung muss integriert werden.'
+        }
+        $issText += @'
+
+procedure DeleteObsoleteBytecode(const Name: String);
+var
+  Path: String;
+begin
+  Path := ExpandConstant('{app}\' + Name);
+  if FileExists(Path) and not DeleteFile(Path) then
+    RaiseException('Veraltete Schutzdatei konnte nicht entfernt werden: ' + Path);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then begin
+    DeleteObsoleteBytecode('manifest_launcher.pyc');
+    DeleteObsoleteBytecode('app\security\license.pyc');
+    DeleteObsoleteBytecode('app\security\hardware_fingerprint.pyc');
+  end;
+end;
+'@
+        [System.IO.File]::WriteAllText($stagedIss, $issText, (New-Object System.Text.UTF8Encoding($false)))
+        foreach ($image in @('manifest_wizard.bmp', 'manifest_wizard_small.png')) {
+            Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $issFile) $image) -Destination (Join-Path $compileOut $image)
+        }
+        $issFile = $stagedIss
+    }
     Write-Host "Kompiliere Inno Setup mit: $isccExe"
     Write-Host "Stage-Verzeichnis: $stageDir"
     $isccArgs = @(
@@ -305,6 +350,7 @@ try {
     Write-Host 'Offline-Setup erfolgreich erstellt.'
     Write-Host "Installer: $primaryInstaller"
     Write-Host "Output-Ordner: $installerOut"
+    if ($Nuitka) { Write-Host '[8/8] Fertig' }
 }
 finally {
     if ($buildLock) {
@@ -327,5 +373,13 @@ finally {
         catch {
             Write-Warning "Konnte Ausgabe-Verzeichnis nicht komplett entfernen: $compileOut"
         }
+    }
+}
+}
+finally {
+    if ($Nuitka) {
+        $buildTimer.Stop()
+        $elapsed = $buildTimer.Elapsed
+        Write-Host ('Gesamtdauer: {0:00}:{1:00}:{2:00}' -f [int][Math]::Floor($elapsed.TotalHours), $elapsed.Minutes, $elapsed.Seconds)
     }
 }
