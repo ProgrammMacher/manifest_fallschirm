@@ -1,4 +1,6 @@
-# C:\manifest_fallschirm\app\services\tandem_block_service.py
+from app.services.load_rules import RuleSeat, assign_aff_blocks, assign_tandem_blocks
+
+
 def build_tandem_blocks(load):
     """
     Liefert Block-/Single-Struktur für UI (Liste/Editor/Detail).
@@ -24,16 +26,8 @@ def build_tandem_blocks(load):
     ]
     """
 
-    STATUS_G_TD_VIDEO = "G-TD-Video"
-    STATUS_G_TD = "G-TD"
-    STATUS_TD = "TD"
-    STATUS_TD_VEREIN = "TD-Vereins-Schirm"
-    VIDEO_STATUSES = {"Video", "Videomann"}  # ✅ konsistent zu Client/Validation
     STATUS_TEACHER = "Lehrer"
-    STATUS_AFF_TEACHER = "AFF-LEHRER"
     STUDENT_STATUSES = {"Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler GK 6"}
-    AFF_STUDENT_STATUSES = {"SCHUELER-AFF-1", "SCHUELER-AFF-2"}
-    TD_STATUSES = {STATUS_TD, STATUS_TD_VEREIN}
 
     def seat_key(e):
         return (e.seat if e.seat is not None else 10_000_000)
@@ -51,68 +45,28 @@ def build_tandem_blocks(load):
         for x in block_entries:
             used_ids.add(x.id)
 
-    def distinct_persons(block_entries):
-        pids = []
-        for x in block_entries:
-            pid = getattr(x, "person_id", None)
-            if pid is None:
-                return False
-            pids.append(pid)
-        return len(pids) == len(set(pids))
-
-    def best_match(candidates, ref_entry, forbidden_person_ids):
-        ref_seat = ref_entry.seat if ref_entry and ref_entry.seat is not None else 0
-        best = None
-        best_dist = None
-        for c in candidates:
-            if not is_free(c):
-                continue
-            pid = getattr(c, "person_id", None)
-            if pid in forbidden_person_ids:
-                continue
-            c_seat = c.seat if c.seat is not None else 0
-            dist = abs(c_seat - ref_seat)
-            if best is None or dist < best_dist:
-                best = c
-                best_dist = dist
-        return best
-
-    # Kandidaten
-    gtdv = [e for e in entries if e.status_code == STATUS_G_TD_VIDEO]
-    gtd = [e for e in entries if e.status_code == STATUS_G_TD]
-    td = [e for e in entries if e.status_code in TD_STATUSES]
-    video = [e for e in entries if e.status_code in VIDEO_STATUSES]
     teachers = [
         e for e in entries
-        if (e.status_code or "").strip().upper() in {STATUS_TEACHER.upper(), STATUS_AFF_TEACHER}
+        if (e.status_code or "").strip().upper() == STATUS_TEACHER.upper()
     ]
     students = [
         e for e in entries
-        if (e.status_code in STUDENT_STATUSES) or ((e.status_code or "").strip().upper() in AFF_STUDENT_STATUSES)
+        if e.status_code in STUDENT_STATUSES
     ]
 
-    # -------------------------------
-    # 1) Tandem: 3er (G-TD-Video + TD + Video)
-    # -------------------------------
-    for guest in gtdv:
-        if not is_free(guest):
-            continue
-        forbidden = {guest.person_id}
-        td_pick = best_match(td, guest, forbidden)
-        if not td_pick:
-            continue
-        forbidden.add(td_pick.person_id)
-        v_pick = best_match(video, guest, forbidden)
-        if not v_pick:
-            continue
-        block_entries = sorted([guest, td_pick, v_pick], key=seat_key)
-        if not distinct_persons(block_entries):
-            continue
+    tandem_entries = [e for e in entries if e.person_id is not None and e.seat is not None]
+    rule_entries = [RuleSeat(int(e.seat), int(e.person_id), e.status_code or "") for e in tandem_entries]
+    by_rule_identity = {id(rule): entry for rule, entry in zip(rule_entries, tandem_entries)}
+    tandem_blocks = assign_tandem_blocks(rule_entries, complete=False)
+    if tandem_blocks is None:
+        raise RuntimeError("Die Tandemzuordnung konnte nicht berechnet werden.")
+    for block in tandem_blocks:
+        block_entries = sorted((by_rule_identity[id(rule)] for rule in block), key=seat_key)
         mark_used(block_entries)
         color_index = ((next_block_id - 1) % 10) + 1
         result.append({
             "type": "block",
-            "block_type": "video3",
+            "block_type": "video3" if len(block) == 3 else "tandem2",
             "block_id": next_block_id,
             "color_index": color_index,
             "css_class": f"tandem-seat tandem-seat-{color_index}",
@@ -122,32 +76,26 @@ def build_tandem_blocks(load):
         })
         next_block_id += 1
 
-    # -------------------------------
-    # 2) Tandem: 2er (G-TD + TD)
-    # -------------------------------
-    for guest in gtd:
-        if not is_free(guest):
-            continue
-        forbidden = {guest.person_id}
-        td_pick = best_match(td, guest, forbidden)
-        if not td_pick:
-            continue
-        block_entries = sorted([guest, td_pick], key=seat_key)
-        if not distinct_persons(block_entries):
-            continue
+    instruction_block_index = 1
+    aff_blocks = assign_aff_blocks(rule_entries)
+    if aff_blocks is None:
+        raise RuntimeError("Die AFF-Zuordnung konnte nicht berechnet werden.")
+    for block in aff_blocks:
+        block_entries = sorted((by_rule_identity[id(rule)] for rule in block), key=seat_key)
         mark_used(block_entries)
-        color_index = ((next_block_id - 1) % 10) + 1
+        color_index = ((instruction_block_index - 1) % 5) + 1
         result.append({
             "type": "block",
-            "block_type": "tandem2",
+            "block_type": "instruction",
             "block_id": next_block_id,
             "color_index": color_index,
-            "css_class": f"tandem-seat tandem-seat-{color_index}",
+            "css_class": f"instruction-seat instruction-seat-{color_index}",
             "entries": block_entries,
             "entry_ids": [x.id for x in block_entries],
             "warnings": [],
         })
         next_block_id += 1
+        instruction_block_index += 1
 
     # -------------------------------
     # 3) Lehrer/Schüler: Schüler->nächstgelegener Lehrer (Primary),
@@ -190,6 +138,8 @@ def build_tandem_blocks(load):
             best_d = None
             for s in free_students:
                 if s.person_id == t.person_id:
+                    continue
+                if len(student_to_teachers[s.id]) >= 2:
                     continue
                 s_seat = s.seat if s.seat is not None else 0
                 d = abs(t_seat - s_seat)
@@ -241,8 +191,6 @@ def build_tandem_blocks(load):
         # Blocks pro Lehrer: Lehrer + alle Schüler, deren Primary dieser Lehrer ist,
         # plus ggf. Schüler, die ihn als Secondary haben (für Orphans/2-Lehrer-Warnung).
         # Wichtig: Wir verhindern Overwrite später in Templates (first wins).
-        instruction_block_index = 1
-
         # Hilfsmap: teacher_id -> students
         teacher_to_students = {t.id: [] for t in free_teachers}
         for s in free_students:
@@ -257,9 +205,9 @@ def build_tandem_blocks(load):
                 # "Lehrer nie ohne Schüler" wird serverseitig beim Save geprüft/gebremst
                 continue
 
+            # Mehrfachbelegung derselben Person ist zulässig (nur Warnung beim Speichern)
+            # und darf die Blockerkennung/-darstellung nicht verhindern.
             block_entries = sorted([t] + assigned_students, key=seat_key)
-            if not distinct_persons(block_entries):
-                continue
 
             # Mark used erst hier (damit Tandem/Singles nicht doppelt werden)
             mark_used(block_entries)

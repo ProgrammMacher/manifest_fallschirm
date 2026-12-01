@@ -240,22 +240,7 @@
 }
 
 /* Paletten */
-#load-view-root[data-view="display"] .tandem-seat-1{ --block-rgb: 106,168,255; }
-#load-view-root[data-view="display"] .tandem-seat-2{ --block-rgb: 122,203,122; }
-#load-view-root[data-view="display"] .tandem-seat-3{ --block-rgb: 230,196,99; }
-#load-view-root[data-view="display"] .tandem-seat-4{ --block-rgb: 230,164,140; }
-#load-view-root[data-view="display"] .tandem-seat-5{ --block-rgb: 183,156,230; }
-#load-view-root[data-view="display"] .tandem-seat-6{ --block-rgb: 111,211,230; }
-#load-view-root[data-view="display"] .tandem-seat-7{ --block-rgb: 154,211,111; }
-#load-view-root[data-view="display"] .tandem-seat-8{ --block-rgb: 230,161,196; }
-#load-view-root[data-view="display"] .tandem-seat-9{ --block-rgb: 154,168,255; }
-#load-view-root[data-view="display"] .tandem-seat-10{ --block-rgb: 230,178,111; }
-
-#load-view-root[data-view="display"] .instruction-seat-1{ --block-rgb: 230,196,99; }
-#load-view-root[data-view="display"] .instruction-seat-2{ --block-rgb: 224,184,78; }
-#load-view-root[data-view="display"] .instruction-seat-3{ --block-rgb: 214,200,106; }
-#load-view-root[data-view="display"] .instruction-seat-4{ --block-rgb: 217,168,78; }
-#load-view-root[data-view="display"] .instruction-seat-5{ --block-rgb: 209,177,0; }
+{% include "load/partials/block_colors.css" %}
 
 [data-theme="dark"] #load-view-root[data-view="display"] .person-block.tandem-seat,
 [data-theme="dark"] #load-view-root[data-view="display"] .person-block.instruction-seat{

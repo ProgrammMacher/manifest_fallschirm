@@ -1,0 +1,443 @@
+from __future__ import annotations
+
+from datetime import date, datetime
+from html import unescape
+import json
+from pathlib import Path
+import re
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+BROWSER = Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe")
+
+
+@pytest.fixture(scope="module")
+def browser_results(tmp_path_factory):
+    if not BROWSER.is_file():
+        pytest.skip("Chrome is required for the browser characterization tests")
+    root = tmp_path_factory.mktemp("load_browser_reference")
+    source = (ROOT / "app" / "static" / "load" / "load_editor.js").read_text(encoding="utf-8")
+    marker = "  window.initLoadEditor = initEditorOnce;"
+    assert source.count(marker) == 1
+    hook = """  window.__loadReference = {
+      computeTandemBlocks, computeInstructionBlocks, applySeatBlockHighlights, allowedStatusesForPerson,
+      personAllowedForStatus, isAffStudentStatus, isAuffuellerAllowedForSeat,
+      getBaseSeatCount, setExtraSeatsUiCount, getExtraSeatsUiCount,
+      setLoadHeightValue, populateStatusSelect, computeWarnings, loadSeatStatusList,
+      setPayloadState: (total, max) => { lastPayloadTotal = total; lastMaxPayload = max; }
+    };
+"""
+    source = source.replace(marker, hook + marker)
+    harness = (ROOT / "tests" / "load_rule_browser_reference.js").read_text(encoding="utf-8")
+    page = root / "reference.html"
+    page.write_text(
+        '<!doctype html><meta charset="utf-8"><pre id="result"></pre>'
+        f"<script>{source}</script><script>{harness}</script>",
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        [str(BROWSER), "--headless", "--disable-gpu", "--disable-background-networking",
+         "--no-first-run", f"--user-data-dir={root / 'profile'}", "--dump-dom", page.as_uri()],
+        capture_output=True, text=True, encoding="utf-8", timeout=60, check=True,
+    )
+    match = re.search(r'<pre id="result">(.*?)</pre>', result.stdout, re.DOTALL)
+    assert match, result.stderr
+    return json.loads(unescape(match.group(1)))
+
+
+@pytest.fixture(scope="module")
+def load_app(tmp_path_factory):
+    home = tmp_path_factory.mktemp("load_rule_reference")
+    patch = pytest.MonkeyPatch()
+    for key, value in {
+        "MANIFEST_RUNTIME_HOME": str(home),
+        "MANIFEST_DB_PATH": str(home / "test.db"),
+        "MANIFEST_SECRETS_PATH": str(home / "secrets" / "auth_config.json"),
+        "MANIFEST_ENV": "dev",
+        "MANIFEST_AUTO_CREATE_DB": "1",
+        "MANIFEST_AUTO_DB_UPGRADE": "0",
+    }.items():
+        patch.setenv(key, value)
+    from app import create_app, db
+    from app.models.aircraft import Aircraft
+    from app.models.flugplatz import Flugplatz
+
+    try:
+        app = create_app()
+        app.config.update(TESTING=True)
+        with app.app_context():
+            db.session.remove()
+            database = db.engine.url.database
+            assert database is not None
+            assert Path(database).resolve() == (home / "test.db").resolve()
+            db.create_all()
+            field = Flugplatz(name="Referenzplatz", color="#123456", active=True)
+            aircraft = Aircraft(type="Referenz", registration="D-REF", seats=4, active=True)
+            db.session.add_all([field, aircraft])
+            db.session.commit()
+            try:
+                yield app, field.id, aircraft.id
+            finally:
+                db.session.remove()
+                db.engine.dispose()
+    finally:
+        patch.undo()
+
+
+def person(**attributes):
+    from app import db
+    from app.models.person import Person
+
+    p = Person(first_name="Test", last_name="Person", phone="123", weight_kg=80, **attributes)
+    db.session.add(p)
+    db.session.flush()
+    return p
+
+
+def new_load(load_app, seats=4, **attributes):
+    from app import db
+    from app.models.aircraft import Aircraft
+    from app.models.load import Load
+
+    _, field_id, aircraft_id = load_app
+    aircraft = db.session.get(Aircraft, aircraft_id)
+    assert aircraft is not None
+    aircraft.seats = seats
+    load = Load(load_number=1, status="open", height_m=3000,
+                airfield_id=field_id, aircraft_id=aircraft_id, **attributes)
+    db.session.add(load)
+    db.session.commit()
+    return load
+
+
+def save_and_complete(load_app, load, entries, load_height=3000):
+    from app import db
+    from app.models.load import Load
+
+    app, _, _ = load_app
+    client = app.test_client()
+    with client.session_transaction() as session:
+        session["is_admin"] = True
+    form = {"height_m": str(load_height)}
+    for seat, p, status, height in entries:
+        form.update({
+            f"seat_{seat}_person": str(p.id),
+            f"seat_{seat}_status_code": status,
+            f"seat_{seat}_height_m": str(height),
+        })
+    load_id = load.id
+    response = client.post(f"/loads/{load_id}/save", data=form)
+    assert response.status_code == 302
+    with client.session_transaction() as session:
+        flashes = session.pop("_flashes", [])
+    db.session.expire_all()
+    saved = db.session.get(Load, load_id)
+    assert saved is not None
+    saved_entries = sorted((e.seat, e.person_id, e.status_code, e.height_m) for e in saved._entries_list())
+    response = client.post(f"/loads/{load_id}/complete")
+    assert response.status_code == 302
+    with client.session_transaction() as session:
+        complete_flashes = session.pop("_flashes", [])
+    db.session.expire_all()
+    completed = db.session.get(Load, load_id)
+    assert completed is not None
+    return saved_entries, completed.status, flashes, complete_flashes
+
+
+def complete_preexisting(load_app, entries, seats=4):
+    from app import db
+    from app.models.load import Load
+    from app.models.load_entry import LoadEntry
+
+    app, _, _ = load_app
+    load = new_load(load_app, seats=seats)
+    for seat, p, status, height in entries:
+        db.session.add(LoadEntry(load_id=load.id, person_id=p.id, seat=seat,
+                                 status_code=status, height_m=height))
+    db.session.commit()
+    load_id = load.id
+    client = app.test_client()
+    with client.session_transaction() as session:
+        session["is_admin"] = True
+    assert client.post(f"/loads/{load_id}/complete").status_code == 302
+    with client.session_transaction() as session:
+        flashes = session.pop("_flashes", [])
+    db.session.expire_all()
+    completed = db.session.get(Load, load_id)
+    assert completed is not None
+    return completed.status, flashes
+
+
+def test_tandem_three_person_new_load_and_legacy_completion(load_app, browser_results):
+    from app.services.tandem_block_service import build_tandem_blocks
+
+    guest = person(is_tandem_guest=True)
+    master_video = person(is_tandemmaster=True, is_video=True)
+    load = new_load(load_app)
+    saved, status, _, _ = save_and_complete(load_app, load, [
+        (1, guest, "G-TD-Video", 3000), (2, master_video, "TD", 3000),
+        (3, master_video, "Video", 3000),
+    ])
+    assert browser_results["tandem"] == []
+    assert "Tandemrollen (Gast/TD/Video) müssen unterschiedliche Personen sein." in browser_results["tandemWarnings"]
+    assert not saved and status == "completed"
+    legacy_status, _ = complete_preexisting(load_app, [
+        (1, guest, "G-TD-Video", 3000), (2, master_video, "TD", 3000),
+        (3, master_video, "Video", 3000),
+    ])
+    assert legacy_status == "completed"
+    assert not any(block.get("block_type") == "video3" for block in build_tandem_blocks(load))
+
+
+def test_interrupted_blocks_and_colors_reference(browser_results):
+    from app.services.tandem_block_service import build_tandem_blocks
+
+    definitions = [
+        (21, "G-TD"), (22, "Lehrer"), (23, "Verein"), (24, "TD"),
+        (25, "Schüler"), (26, "Mitflieger"), (27, "G-TD-Video"),
+        (28, "Video"), (29, "TD"), (30, "Lehrer"), (31, "Schüler"),
+    ]
+    entries = [
+        SimpleNamespace(id=seat, seat=seat, person_id=seat, status_code=status)
+        for seat, status in definitions
+    ]
+    blocks = build_tandem_blocks(SimpleNamespace(entries=entries))
+    server_blocks = {
+        (block["block_type"], tuple(sorted(entry.seat for entry in block["entries"])))
+        for block in blocks if block["type"] == "block"
+    }
+    assert server_blocks == {
+        ("tandem2", (21, 24)), ("video3", (27, 28, 29)),
+        ("instruction", (22, 25)), ("instruction", (30, 31)),
+    }
+    assert browser_results["interruptedTandem"] == [[27, 29, 28], [21, 24]]
+    assert browser_results["interruptedInstruction"] == [[22, 25], [30, 31]]
+    colors = browser_results["interruptedColors"]
+    assert colors["21"] == colors["24"] and colors["21"] != colors["27"]
+    assert colors["27"] == colors["28"] == colors["29"]
+    assert colors["22"] == colors["25"] and colors["22"] != colors["30"]
+    assert colors["30"] == colors["31"]
+    assert colors["23"] == colors["26"] == []
+    assert browser_results["singleStudentColor"] == ["instruction-seat-1"]
+
+
+def test_instruction_secondary_assignment_is_consistent(load_app, browser_results):
+    from app.services.tandem_block_service import build_tandem_blocks
+
+    definitions = [(1, "Schüler"), (2, "Lehrer"), (3, "Lehrer"),
+                   (4, "Lehrer"), (9, "Lehrer"), (10, "Schüler")]
+    entries = [(seat, person(is_teacher=status == "Lehrer", is_student=status == "Schüler"),
+                status, 3000) for seat, status in definitions]
+    load = new_load(load_app, seats=10)
+    saved, status, _, _ = save_and_complete(load_app, load, entries)
+    blocks = build_tandem_blocks(load)
+    assert [4, 10] in browser_results["instruction"]
+    assert len(saved) == 6 and status == "completed"
+    assert any(any(entry.seat == 4 for entry in block.get("entries", []))
+               for block in blocks if block["type"] == "block")
+
+
+def test_dual_teacher_student_role(load_app, browser_results):
+    from app.routes.load import _slot_for_person, _status_allowed_for_person_and_slot
+
+    dual = person(is_teacher=True, is_student=True)
+    load = new_load(load_app)
+    saved, status, flashes, _ = save_and_complete(load_app, load, [(1, dual, "Schüler", 3000)])
+    assert "Schüler" in browser_results["bothRoles"]
+    assert browser_results["bothRolesStatusUrl"] == "/loads/api/status/list?person_id=123"
+    assert _slot_for_person(dual) == "teacher"
+    assert not _status_allowed_for_person_and_slot("Schüler", "Schüler", dual, "teacher")
+    assert saved == [] and status == "completed"
+    assert any("Status passt nicht zur Person" in message for _, message in flashes)
+    existing_status, _ = complete_preexisting(load_app, [(1, dual, "Schüler", 3000)])
+    assert existing_status == "completed"
+
+
+def test_expired_teacher_license(load_app, browser_results):
+    teacher = person(is_teacher=True, teacher_license_expires=date(2020, 1, 1))
+    student = person(is_student=True)
+    load = new_load(load_app)
+    saved, status, _, _ = save_and_complete(load_app, load, [
+        (1, teacher, "Lehrer", 3000), (2, student, "Schüler", 3000)
+    ])
+    assert browser_results["licenseMissing"]["dropdown"] == ["Lehrer"]
+    assert browser_results["licenseMissing"]["paste"] is False
+    assert browser_results["licenseExpired"] == []
+    assert len(saved) == 2 and status == "completed"
+
+
+def test_missing_waiver_and_deleted_person(load_app, browser_results):
+    app, _, _ = load_app
+    deleted = person(deleted_at=datetime(2026, 1, 1))
+    client = app.test_client()
+    assert client.get(f"/loads/api/person/{deleted.id}").status_code == 404
+    assert all(p["id"] != deleted.id for p in client.get("/loads/api/person/search?q=Test").get_json())
+    load = new_load(load_app)
+    saved, status, _, _ = save_and_complete(load_app, load, [(1, deleted, "Gast", 3000)])
+    assert browser_results["waiverMissing"] is False
+    assert browser_results["deleted"] == []
+    assert len(saved) == 1 and status == "completed"
+
+
+def test_missing_waiver_for_active_person(load_app, browser_results):
+    p = person()
+    app, _, _ = load_app
+    data = app.test_client().get(f"/loads/api/person/{p.id}").get_json()
+    assert data["liability_waiver_valid"] is False
+    load = new_load(load_app)
+    saved, status, _, _ = save_and_complete(load_app, load, [(1, p, "Gast", 3000)])
+    assert browser_results["waiverMissing"] is False
+    assert len(saved) == 1 and status == "completed"
+
+
+def test_filler_intermediate_save_and_completion(load_app, browser_results):
+    teacher = person(is_teacher=True)
+    filler = person()
+    load = new_load(load_app, seats=2)
+    saved, status, flashes, _ = save_and_complete(load_app, load, [
+        (1, teacher, "Lehrer", 3000), (2, filler, "Auffüller Gast", 3000)
+    ])
+    assert browser_results["fillerIntermediate"] is True
+    assert saved == [] and status == "completed"
+    assert any("Auffüller" in message for _, message in flashes)
+    existing_status, existing_flashes = complete_preexisting(load_app, [
+        (1, teacher, "Lehrer", 3000), (2, filler, "Auffüller Gast", 3000)
+    ], seats=2)
+    assert existing_status == "open"
+    assert any("Auffüller" in message for _, message in existing_flashes)
+
+
+def test_seat_height_exceeds_load(load_app, browser_results):
+    p = person()
+    load = new_load(load_app)
+    saved, status, _, _ = save_and_complete(load_app, load, [(1, p, "Gast", 4000)])
+    assert browser_results["seatHeight"] == "3000"
+    assert saved[0][3] == 4000 and status == "completed"
+
+
+def test_unknown_historical_status(load_app, browser_results):
+    p = person()
+    load = new_load(load_app)
+    saved, status, _, _ = save_and_complete(load_app, load, [(1, p, "Alter-Status", 3000)])
+    assert browser_results["legacyStatus"] == "Alter-Status"
+    assert saved[0][2] == "Alter-Status" and status == "completed"
+
+
+def test_historical_tandem_status_is_preserved(load_app, browser_results):
+    guest = person(is_tandem_guest=True)
+    master = person(is_tandemmaster=True)
+    load = new_load(load_app)
+    saved, status, _, _ = save_and_complete(load_app, load, [
+        (1, guest, "G-TD", 3000), (2, master, "TD-Vereins-Schirm", 3000)
+    ])
+    assert browser_results["legacyTd"] == "TD-Vereins-Schirm"
+    assert saved[1][2] == "TD-Vereins-Schirm" and status == "completed"
+
+
+def test_aff_variants(load_app, browser_results):
+    from app.services.load_service import _aff_student_level
+
+    assert browser_results["aff"] == [True, False]
+    assert _aff_student_level("Schueler_AFF_1") == 1
+    teacher = person(is_aff_teacher=True)
+    student = person(is_aff_student=True)
+    load = new_load(load_app)
+    saved, status, _, _ = save_and_complete(load_app, load, [
+        (1, teacher, "AFF-LEHRER", 3000), (2, student, "Schueler_AFF_1", 3000)
+    ])
+    assert len(saved) == 2 and status == "completed"
+    assert [entry[2] for entry in saved] == ["Aff-Lehrer", "Schueler-Aff-1"]
+
+
+def test_extra_capacity(load_app, browser_results):
+    p = person()
+    load = new_load(load_app, seats=2)
+    saved, status, _, _ = save_and_complete(load_app, load, [(6, p, "Gast", 3000)])
+    assert browser_results["capacity"] == 2
+    assert browser_results["capacityFallback"] == 4
+    assert browser_results["extraSeats"] == 4
+    assert saved[0][0] == 6 and status == "completed"
+
+
+def test_seat_beyond_four_extras_is_ignored(load_app):
+    p = person()
+    load = new_load(load_app, seats=2)
+    saved, status, _, _ = save_and_complete(load_app, load, [(7, p, "Gast", 3000)])
+    assert saved == [] and status == "completed"
+
+
+def test_duplicate_person_is_warning_not_save_block(load_app, browser_results):
+    p = person()
+    load = new_load(load_app)
+    saved, status, _, _ = save_and_complete(load_app, load, [
+        (1, p, "Gast", 3000), (2, p, "Gast", 3000)
+    ])
+    assert any("mehrfach eingetragen" in message for message in browser_results["duplicateWarnings"])
+    assert len(saved) == 2 and status == "completed"
+
+
+def test_payload_warning_does_not_block_save_or_completion(load_app, browser_results):
+    p = person()
+    load = new_load(load_app, max_payload_kg=50)
+    saved, status, _, _ = save_and_complete(load_app, load, [(1, p, "Gast", 3000)])
+    assert "Max. Nutzlast überschritten!" in browser_results["payloadWarnings"]
+    assert load.payload_sum_kg == 95
+    assert len(saved) == 1 and status == "completed"
+
+
+def test_paid_seat_is_not_overwritten(load_app):
+    from app import db
+    from app.models.load_entry import LoadEntry
+
+    old, replacement = person(), person()
+    load = new_load(load_app)
+    db.session.add(LoadEntry(load_id=load.id, person_id=old.id, seat=1,
+                             status_code="Gast", height_m=3000, paid=True))
+    db.session.commit()
+    client = load_app[0].test_client()
+    with client.session_transaction() as session:
+        session["is_admin"] = True
+    html = client.get(f"/loads/{load.id}/edit").get_data(as_text=True)
+    paid_input = re.search(r'<input\b[^>]*name="seat_1_person_name"[^>]*>', html, re.DOTALL)
+    assert paid_input and "disabled" not in paid_input.group()
+    saved, status, _, _ = save_and_complete(load_app, load, [(1, replacement, "Gast", 3000)])
+    assert saved[0][1] == old.id
+    assert status == "completed"
+
+
+def test_paid_seat_requested_state_is_validated(load_app):
+    from app import db
+    from app.models.load_entry import LoadEntry
+
+    old, teacher = person(), person(is_teacher=True)
+    load = new_load(load_app)
+    db.session.add(LoadEntry(load_id=load.id, person_id=old.id, seat=1,
+                             status_code="Gast", height_m=3000, paid=True))
+    db.session.commit()
+    saved, status, flashes, _ = save_and_complete(load_app, load, [(1, teacher, "Lehrer", 3000)])
+    assert any("Lehrer erfordert mindestens einen Schüler" in message for _, message in flashes)
+    assert saved[0][1] == old.id
+    assert status == "completed"
+
+
+def test_aff_person_rules_browser_matches_server(browser_results):
+    from app.services.load_rules import RuleSeat, assign_aff_blocks
+
+    shared = [RuleSeat(1, 1, "Schueler-Aff-1"), RuleSeat(2, 9, "Aff-Lehrer"),
+              RuleSeat(3, 2, "Schueler-Aff-1"), RuleSeat(4, 9, "Aff-Lehrer")]
+    same2 = [RuleSeat(1, 1, "Schueler-Aff-2"), RuleSeat(2, 9, "Aff-Lehrer"),
+             RuleSeat(3, 9, "Aff-Lehrer")]
+    server_shared = sorted(tuple(sorted(e.seat for e in b)) for b in assign_aff_blocks(shared))
+    server_same2 = sorted(tuple(sorted(e.seat for e in b)) for b in assign_aff_blocks(same2))
+    browser_shared = sorted(tuple(sorted(b)) for b in browser_results["affSharedTeacher"])
+    browser_same2 = sorted(tuple(sorted(b)) for b in browser_results["aff2SamePerson"])
+    # Ein AFF-Lehrer (Person) darf nur einem AFF-Schüler zugeordnet sein.
+    assert server_shared == [(1, 2)]
+    assert browser_shared == server_shared
+    # AFF-2 benötigt zwei unterschiedliche AFF-Lehrer-Personen.
+    assert server_same2 == [(1, 2)]
+    assert browser_same2 == server_same2

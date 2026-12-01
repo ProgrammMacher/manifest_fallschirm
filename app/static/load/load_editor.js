@@ -851,6 +851,7 @@ function elValidityHints(seat) { return qs(`#seat_${seat}_validity_hints`); }
       c === "TD-Vereins-Schirm" ||
       c === "Video" ||
       c === "Videomann" ||
+      c === "Mitflieger" ||
       c === "Lehrer" ||
       STUDENT_STATUSES.includes(c) ||
       isAffTeacherStatus(c) ||
@@ -1026,59 +1027,86 @@ function elValidityHints(seat) { return qs(`#seat_${seat}_validity_hints`); }
     const guests = entries.filter((e) => e.status === "G-TD").sort((a, b) => a.seat - b.seat);
     const tds = entries.filter((e) => TD_STATUSES.includes(e.status)).sort((a, b) => a.seat - b.seat);
     const vids = entries.filter((e) => VIDEO_STATUS_CODES.includes(e.status)).sort((a, b) => a.seat - b.seat);
-
-    const usedSeats = new Set();
-    const blocks = [];
-
-    function nearestAvailable(target, pool, disallowPersonId = null) {
-      let best = null;
-      let bestD = null;
-      for (const c of pool) {
-        if (usedSeats.has(c.seat)) continue;
-        if (disallowPersonId && String(c.personId) === String(disallowPersonId)) continue;
-        const d = Math.abs(target.seat - c.seat);
-        if (best === null || d < bestD || (d === bestD && c.seat < best.seat)) {
-          best = c;
-          bestD = d;
+    const allGuests = [...guestsVideo, ...guests];
+    const memo = new Map();
+    function assign(index, usedTds, usedVids) {
+      if (index === allGuests.length) return [];
+      const key = `${index}:${[...usedTds].sort((a, b) => a - b)}:${[...usedVids].sort((a, b) => a - b)}`;
+      if (memo.has(key)) return memo.get(key);
+      const guest = allGuests[index];
+      const byDistance = (a, b) => Math.abs(a.seat - guest.seat) - Math.abs(b.seat - guest.seat) || a.seat - b.seat;
+      const availableTds = tds.filter((e) => !usedTds.has(e.seat) && String(e.personId) !== String(guest.personId)).sort(byDistance);
+      let best = [];
+      for (const td of availableTds) {
+        const availableVids = guest.status === "G-TD-Video"
+          ? vids.filter((e) => !usedVids.has(e.seat) && String(e.personId) !== String(guest.personId) && String(e.personId) !== String(td.personId)).sort(byDistance)
+          : [null];
+        for (const vid of availableVids) {
+          const nextTds = new Set(usedTds);
+          const nextVids = new Set(usedVids);
+          nextTds.add(td.seat);
+          if (vid) nextVids.add(vid.seat);
+          const block = vid ? [guest.seat, td.seat, vid.seat] : [guest.seat, td.seat];
+          const result = [block, ...assign(index + 1, nextTds, nextVids)];
+          if (result.length > best.length) best = result;
+          if (best.length === allGuests.length - index) {
+            memo.set(key, best);
+            return best;
+          }
         }
       }
+      const skipped = assign(index + 1, usedTds, usedVids);
+      if (skipped.length > best.length) best = skipped;
+      memo.set(key, best);
       return best;
     }
-
-    for (const g of guestsVideo) {
-      if (usedSeats.has(g.seat)) continue;
-      const td = nearestAvailable(g, tds, g.personId);
-      const vid = nearestAvailable(g, vids, g.personId);
-      if (td && vid) {
-        usedSeats.add(g.seat);
-        usedSeats.add(td.seat);
-        usedSeats.add(vid.seat);
-        blocks.push([g.seat, td.seat, vid.seat]);
-      }
-    }
-    for (const g of guests) {
-      if (usedSeats.has(g.seat)) continue;
-      const td = nearestAvailable(g, tds, g.personId);
-      if (td) {
-        usedSeats.add(g.seat);
-        usedSeats.add(td.seat);
-        blocks.push([g.seat, td.seat]);
-      }
-    }
-    return blocks;
+    return assign(0, new Set(), new Set());
   }
 
   function computeInstructionBlocks(entries, tandemSeats) {
     const teachers = entries
-      .filter((e) => (safeStr(e.status) === "Lehrer" || isAffTeacherStatus(e.status)) && !tandemSeats.has(e.seat))
+      .filter((e) => safeStr(e.status) === "Lehrer" && !tandemSeats.has(e.seat))
       .sort((a, b) => a.seat - b.seat);
     const students = entries
-      .filter((e) => (STUDENT_STATUSES.includes(safeStr(e.status)) || isAffStudentStatus(e.status)) && !tandemSeats.has(e.seat))
+      .filter((e) => STUDENT_STATUSES.includes(safeStr(e.status)) && !tandemSeats.has(e.seat))
       .sort((a, b) => a.seat - b.seat);
 
     const blocks = [];
+    const affStudents = entries
+      .filter((e) => isAffStudentStatus(e.status) && !tandemSeats.has(e.seat))
+      .sort((a, b) => a.seat - b.seat);
+    let affTeachers = entries
+      .filter((e) => isAffTeacherStatus(e.status) && !tandemSeats.has(e.seat));
+    // Personenregeln wie in load_rules.assign_aff_blocks (zentrale Fachregel):
+    // - eine AFF-Lehrer-Person darf genau einem AFF-Schüler zugeordnet sein
+    // - die AFF-Lehrer eines Schülers müssen unterschiedliche Personen sein
+    const affTeacherOwner = Object.create(null); // personId -> Sitz des zugeordneten AFF-Schülers
+    for (const student of affStudents) {
+      const level = safeStr(student.status).toUpperCase().includes("AFF-2") ? 2 : 1;
+      const candidates = affTeachers.slice()
+        .sort((a, b) => Math.abs(a.seat - student.seat) - Math.abs(b.seat - student.seat) || a.seat - b.seat);
+      const selected = [];
+      const selectedPersons = new Set();
+      for (const teacher of candidates) {
+        if (selected.length >= level) break;
+        const pid = String(teacher.personId);
+        if (affTeacherOwner[pid] !== undefined) continue;
+        if (selectedPersons.has(pid)) continue;
+        selected.push(teacher);
+        selectedPersons.add(pid);
+      }
+      if (selected.length) {
+        blocks.push([student.seat, ...selected.map((e) => e.seat)]);
+        const selectedSeats = new Set(selected.map((e) => e.seat));
+        affTeachers = affTeachers.filter((e) => !selectedSeats.has(e.seat));
+        for (const teacher of selected) {
+          affTeacherOwner[String(teacher.personId)] = student.seat;
+        }
+      }
+    }
+    const studentSeats = [...students, ...affStudents].map((s) => s.seat);
     if (!teachers.length || !students.length) {
-      return { blocks, studentSeats: students.map((s) => s.seat) };
+      return { blocks, studentSeats };
     }
 
     const studentPrimary = new Map();
@@ -1162,7 +1190,7 @@ function elValidityHints(seat) { return qs(`#seat_${seat}_validity_hints`); }
       blocks.push([t.seat, ...sts]);
     }
 
-    return { blocks, studentSeats: students.map((s) => s.seat) };
+    return { blocks, studentSeats };
   }
 
   function clearSeatBlockClasses() {
@@ -1259,7 +1287,7 @@ function elValidityHints(seat) { return qs(`#seat_${seat}_validity_hints`); }
     const base = getBaseSeatCount();
     const s = safeInt(seat, 0);
     if (!base || !s) return false;
-    if (s > base) return false;
+    if (s > base + MAX_EXTRA_SEATS_PER_LOAD) return false;
 
     const currentSeatPersonId = safeStr(elPersonId(s)?.value);
     if (!currentSeatPersonId) return false;
@@ -1282,32 +1310,15 @@ function elValidityHints(seat) { return qs(`#seat_${seat}_validity_hints`); }
       if (!st) return false;
     }
 
-    const otherStatuses = [];
-    for (let seatNo = 1; seatNo <= base; seatNo++) {
-      if (seatNo === s) continue;
-      const st = safeStr(elStatus(seatNo)?.value);
-      if (st) otherStatuses.push(st);
-    }
+    const otherStatuses = collectEntriesFromDom()
+      .filter((entry) => entry.seat !== s)
+      .map((entry) => entry.status);
 
     // Mit Auffueller sind nur Tandem- und/oder Schueler/Lehrer-Blockstatus erlaubt.
     if (otherStatuses.some((st) => !isBlockStatusForAuffuellerRule(st))) {
       return false;
     }
 
-    const hasPrimary = otherStatuses.some((st) => {
-      return (
-        st === "G-TD" ||
-        st === "G-TD-Video" ||
-        st === "Lehrer" ||
-        st === AFF_TEACHER_STATUS ||
-        STUDENT_STATUSES.includes(st) ||
-        AFF_STUDENT_STATUSES.includes(st) ||
-        TD_STATUSES.includes(st) ||
-        VIDEO_STATUS_CODES.includes(st)
-      );
-    });
-
-    if (!hasPrimary) return false;
     return true;
   }
 
@@ -1596,7 +1607,14 @@ async function afterSeatChange({ refreshStatuses = true, immediateStatusRefresh 
     for (const e of tandemRoleEntries) {
       pidCounts[e.personId] = (pidCounts[e.personId] || 0) + 1;
     }
-    if (Object.values(pidCounts).some((v) => v > 1)) {
+    const tandemGuests = entries.filter((e) => e.status === "G-TD" || e.status === "G-TD-Video");
+    const tandemPilots = entries.filter((e) => TD_STATUSES.includes(e.status));
+    const tandemVideos = entries.filter((e) => VIDEO_STATUS_CODES.includes(e.status));
+    const videoGuests = tandemGuests.filter((e) => e.status === "G-TD-Video");
+    if (Object.values(pidCounts).some((v) => v > 1)
+        && tandemPilots.length === tandemGuests.length
+        && tandemVideos.length === videoGuests.length
+        && computeTandemBlocks(entries).length < tandemGuests.length) {
       warnings.push("Tandemrollen (Gast/TD/Video) müssen unterschiedliche Personen sein.");
     }
 

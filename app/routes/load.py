@@ -44,6 +44,7 @@ from app.models.invoice_item import InvoiceItem
 from app.services.billing_service import BillingService, _image_to_data_uri, _invoice_payment_label
 from app.services.display_service import generate_qr_png_buffer, build_display_qr_url
 from app.services.pdf_service import generate_pdf_from_html
+from app.services.load_rules import RuleSeat, assign_aff_blocks, match_tandem_blocks, validate_filler
 from app.services.load_service import (
     operation_date_from_times,
     next_load_number_for_day,
@@ -1816,7 +1817,15 @@ def complete_load(id: int):
             for e in (load.entries or [])
             if getattr(e, "person_id", None)
         ]
+        rule_seats = [
+            RuleSeat(int(e.seat or 0), int(e.person_id), e.status_code or "")
+            for e in (load.entries or []) if e.person_id
+        ]
         ok_rules, rule_errors = validate_load_business_rules(load, validation_entries)
+        if not ok_rules:
+            ok_rules, rule_errors = validate_load_business_rules(
+                load, validation_entries, legacy=False, rule_seats=rule_seats
+            )
         if not ok_rules:
             deduped = []
             seen = set()
@@ -1901,7 +1910,10 @@ def delete_load(id: int):
 # ============================================================
 # BLOCK 6 — BUSINESS-REGELN
 # ============================================================
-def validate_load_business_rules(load, entries, capacity_override: Optional[int] = None):
+def validate_load_business_rules(
+    load, entries, capacity_override: Optional[int] = None, *,
+    legacy: bool = True, rule_seats: Optional[list[RuleSeat]] = None,
+):
     errors = []
     base_capacity = int(load.aircraft.seats or 0)
     max_supported_capacity = base_capacity + MAX_EXTRA_SEATS_PER_LOAD
@@ -1999,11 +2011,19 @@ def validate_load_business_rules(load, entries, capacity_override: Optional[int]
             "Status Video ist nur zusammen mit mindestens einem TD/TD-Vereins-Schirm erlaubt."
         )
 
+    if not legacy:
+        if rule_seats is None:
+            raise ValueError("Für neue Load-Regeln werden Personen und Sitzplätze benötigt.")
+        if match_tandem_blocks(rule_seats) is None:
+            errors.append("Tandemrollen müssen innerhalb jedes Blocks unterschiedliche Personen sein.")
+
     # --------------------------------------------------------
     # Lehrer / Schüler (Grundregel)
     # --------------------------------------------------------
     if count_teacher > 0 and count_students == 0:
         errors.append("Ein Lehrer erfordert mindestens einen Schüler.")
+    if not legacy and count_teacher > 2 * count_students:
+        errors.append("Pro Schüler sind höchstens zwei Lehrer erlaubt.")
 
     # --------------------------------------------------------
     # AFF-Lehrer / AFF-Schueler
@@ -2035,13 +2055,19 @@ def validate_load_business_rules(load, entries, capacity_override: Optional[int]
                 f"benötigt {required_aff_teachers}, vorhanden {count_aff_teacher}."
             )
 
+    if not legacy and rule_seats is not None and assign_aff_blocks(rule_seats, complete=True) is None:
+        errors.append("AFF-Lehrer müssen eindeutig Schülern mit der passenden Lehrerzahl zugeordnet sein.")
+
     # --------------------------------------------------------
     # Auffüller-Regeln
     # --------------------------------------------------------
     if count_auffueller > 1:
         errors.append("Es darf maximal ein Auffüller im Load sein.")
 
-    if count_auffueller == 1:
+    if not legacy:
+        assert rule_seats is not None
+        errors.extend(validate_filler(rule_seats, base_capacity))
+    elif count_auffueller == 1:
         auff_seat = [seat for seat, s, _ in entries if s in allowed_auffueller_statuses][0]
         if auff_seat > base_capacity:
             errors.append("Auffüller darf keinen Extrasitz belegen.")
@@ -2114,7 +2140,7 @@ def validate_load_business_rules(load, entries, capacity_override: Optional[int]
 
     # Nur prüfen, wenn Lehrer UND Schüler existieren
     # (teacher > 0 && students == 0 wird oben bereits abgefangen)
-    if teacher_seats and student_seats:
+    if legacy and teacher_seats and student_seats:
         for t_seat in teacher_seats:
             nearest_ok = any(
                 abs(t_seat - s_seat) <= MAX_INSTRUCTION_SEAT_DISTANCE
@@ -2137,6 +2163,7 @@ def validate_load_business_rules(load, entries, capacity_override: Optional[int]
 @bp_load.route("/<int:id>/save", methods=["POST"])
 def save_load(id):
     load = Load.query.get_or_404(id)
+    original_metadata = (load.height_m, load.actual_time, bool(load.fuel_required))
 
     is_split_view = request.form.get("return_to") == "split"
     show = request.form.get("show", "active")
@@ -2255,7 +2282,7 @@ def save_load(id):
     # Sitze & Einträge
     # --------------------------------------------------------
     existing_by_seat = {e.seat: e for e in load.entries if e.seat is not None}
-    paid_seats = {e.seat for e in load.entries if getattr(e, "paid", False)}
+    paid_seats = {e.seat for e in load.entries if e.seat is not None and getattr(e, "paid", False)}
 
     status_label_by_code = {
         (s.code or "").strip(): (s.label or s.code or "").strip()
@@ -2329,11 +2356,50 @@ def save_load(id):
     desired_extra_seats = max(0, min(MAX_EXTRA_SEATS_PER_LOAD, highest_desired_seat - base_capacity))
     effective_capacity = base_capacity + max(requested_extra_seats, desired_extra_seats)
 
-    ok_rules, rule_errors = validate_load_business_rules(
-        load,
-        validation_entries,
-        capacity_override=effective_capacity,
+    existing_state = {
+        int(entry.seat): (int(entry.person_id), normalize_status_code(entry.status_code),
+                          int(entry.height_m), bool(entry.gear_rental))
+        for entry in load.entries if entry.seat is not None and entry.person_id
+    }
+    desired_state = {
+        seat: (int(data["person"].id), normalize_status_code(data["status"]),
+               int(data["height"]), bool(data["gear_rental"]))
+        for seat, data in desired.items() if data is not None
+    }
+    changed = (
+        existing_state != desired_state
+        or original_metadata != (requested_load_height, new_actual_time, bool(requested_fuel_required))
     )
+    rule_seats = [
+        RuleSeat(seat, int(data["person"].id), data["status"])
+        for seat, data in desired.items() if data is not None
+    ]
+    ok_rules, rule_errors = validate_load_business_rules(
+        load, validation_entries, capacity_override=effective_capacity,
+        legacy=not changed, rule_seats=rule_seats,
+    )
+    if not changed and not ok_rules:
+        ok_rules, rule_errors = validate_load_business_rules(
+            load, validation_entries, capacity_override=effective_capacity,
+            legacy=False, rule_seats=rule_seats,
+        )
+    if changed and ok_rules and paid_seats:
+        effective_entries = [
+            (seat, data["status"], data["height"])
+            for seat, data in desired.items() if data is not None and seat not in paid_seats
+        ]
+        effective_rule_seats = [
+            RuleSeat(seat, int(data["person"].id), data["status"])
+            for seat, data in desired.items() if data is not None and seat not in paid_seats
+        ]
+        for seat in paid_seats:
+            entry = existing_by_seat[seat]
+            effective_entries.append((int(seat), entry.status_code, int(entry.height_m)))
+            effective_rule_seats.append(RuleSeat(int(seat), int(entry.person_id), entry.status_code))
+        ok_rules, rule_errors = validate_load_business_rules(
+            load, effective_entries, capacity_override=effective_capacity,
+            legacy=False, rule_seats=effective_rule_seats,
+        )
     if not ok_rules:
         # Doppelte Meldungen vermeiden, Reihenfolge beibehalten.
         deduped = []
