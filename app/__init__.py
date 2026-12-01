@@ -20,6 +20,7 @@ from app.routes.navigation import NAV_ITEMS
 from app.helpers.runtime_control import touch_activity
 from app.helpers.pdf_runtime import ensure_weasyprint_pdf_runtime
 from app.security.credentials import hash_password, get_runtime_home_dir
+from app.services.block_color_palette import BLOCK_COLOR_PALETTES
 from app.version import APP_VERSION
 
 # ---------------------------------------------------------
@@ -132,6 +133,7 @@ def create_app():
 
     app = Flask(__name__)
     app.jinja_env.globals["app_version"] = APP_VERSION
+    app.jinja_env.globals["BLOCK_COLOR_PALETTES"] = BLOCK_COLOR_PALETTES
     app.logger.setLevel(logging.INFO)
     # Verhindert massive Terminal-Logfluten durch Access-Logs im Dev-Server.
     werkzeug_level_name = os.environ.get("MANIFEST_WERKZEUG_LOG_LEVEL", "WARNING").upper()

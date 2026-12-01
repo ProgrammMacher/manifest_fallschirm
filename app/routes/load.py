@@ -44,7 +44,14 @@ from app.models.invoice_item import InvoiceItem
 from app.services.billing_service import BillingService, _image_to_data_uri, _invoice_payment_label
 from app.services.display_service import generate_qr_png_buffer, build_display_qr_url
 from app.services.pdf_service import generate_pdf_from_html
-from app.services.load_rules import RuleSeat, assign_aff_blocks, match_tandem_blocks, validate_filler
+from app.services.block_color_palette import BLOCK_COLOR_PALETTES
+from app.services.load_rules import (
+    CompleteLoadValidationResult,
+    LoadValidationState,
+    MAX_EXTRA_SEATS_PER_LOAD,
+    RuleSeat,
+    validate_complete_load,
+)
 from app.services.load_service import (
     operation_date_from_times,
     next_load_number_for_day,
@@ -67,7 +74,7 @@ from app.services.load_service import (
     _money,
 )
 from app.helpers.network_utils import get_wifi_qr_string
-from app.helpers.status_code import normalize_status_code
+from app.helpers.status_code import normalize_status_code, status_display_label
 from app.utils import parse_int, parse_float, parse_bool
 from app.constants import VALID_HEIGHTS, STUDENT_STATUSES, TANDEM_GUEST_STATUSES
 from app.constants import (
@@ -80,7 +87,6 @@ from app.constants import (
 )
 
 bp_load = Blueprint("load", __name__, url_prefix="/loads")
-MAX_EXTRA_SEATS_PER_LOAD = 4
 
 
 # ============================================================
@@ -271,29 +277,12 @@ def _build_archive_load_query(args):
 
 
 _TANDEM_EXPORT_COLORS = {
-    1: ("#e8f1ff", "#6aa8ff"),
-    2: ("#e9f9e9", "#7acb7a"),
-    3: ("#fff7e0", "#e6c463"),
-    4: ("#ffece5", "#e6a48c"),
-    5: ("#f3e8ff", "#b79ce6"),
-    6: ("#e7fbff", "#6fd3e6"),
-    7: ("#f0ffe8", "#9ad36f"),
-    8: ("#fff0f7", "#e6a1c4"),
-    9: ("#f7f7ff", "#9aa8ff"),
-    10: ("#fff6e8", "#e6b26f"),
+    index: (color["export_background"], color["export_border"])
+    for index, color in enumerate(BLOCK_COLOR_PALETTES["tandem"]["blocks"], start=1)
 }
-
 _INSTRUCTION_EXPORT_COLORS = {
-    1: ("#fff7e0", "#e6c463"),
-    2: ("#fff2c7", "#e0b84e"),
-    3: ("#fffbe8", "#d6c86a"),
-    4: ("#fff3d9", "#d9a84e"),
-    5: ("#fff8cc", "#d1b100"),
-    6: ("#f0f6ff", "#6aa8ff"),
-    7: ("#eef9f0", "#6fbf8a"),
-    8: ("#fdf1f7", "#e6a1c4"),
-    9: ("#f6f6f6", "#9aa0a6"),
-    10: ("#fef6e8", "#e6b26f"),
+    index: (color["export_background"], color["export_border"])
+    for index, color in enumerate(BLOCK_COLOR_PALETTES["instruction"]["blocks"], start=1)
 }
 
 
@@ -1098,6 +1087,44 @@ def api_person_search():
     ])
 
 
+@bp_load.route("/api/<int:id>/rule-validation", methods=["POST"])
+def api_load_rule_validation(id: int):
+    load = Load.query.get_or_404(id)
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or not isinstance(payload.get("entries"), list):
+        abort(400, description="A JSON object with an entries list is required.")
+
+    rule_seats = []
+    for item in payload["entries"]:
+        if not isinstance(item, dict) or not isinstance(item.get("status"), str):
+            abort(400, description="Each entry requires a status, seat, and person_id.")
+        try:
+            seat = int(item["seat"])
+            person_id = int(item["person_id"])
+        except (KeyError, TypeError, ValueError):
+            abort(400, description="Each entry requires a valid seat and person_id.")
+        if seat < 1 or person_id < 1:
+            abort(400, description="Seat and person_id values must be positive.")
+        rule_seats.append(RuleSeat(seat, person_id, item["status"]))
+
+    legacy = payload.get("legacy") is True
+    validation_result = validate_complete_load(
+        rule_seats,
+        int(load.aircraft.seats or 0),
+        legacy=legacy,
+    )
+    if legacy and validation_result.state is LoadValidationState.INVALID:
+        validation_result = validate_complete_load(
+            rule_seats,
+            int(load.aircraft.seats or 0),
+            legacy=False,
+        )
+    return jsonify({
+        "state": validation_result.state.value,
+        "violations": _serialize_load_rule_violations(validation_result),
+    })
+
+
 # ============================================================
 # BLOCK 2b — API: PERSON BY ID
 # ============================================================
@@ -1251,19 +1278,12 @@ def api_status_list():
         if auff["code"] not in existing_codes:
             filtered.append(type("FakeStatus", (), auff)())
 
-    def _display_label(code: str, label: str) -> str:
-        c = (code or "").strip()
-        l = (label or "").strip()
-        ll = l.lower()
-        # Legacy-Langtexte im Load-Editor kurz halten.
-        if c == "Verein" or ll == "vereinsmitglied":
-            return "Verein"
-        if c == "Gast" or ll == "fallschirmspringer gast":
-            return "Gast"
-        return l or c
-
     return jsonify([
-        {"code": s.code, "label": _display_label(s.code, s.label), "sort_order": getattr(s, "sort_order", 100)}
+        {
+            "code": normalize_status_code(s.code),
+            "label": status_display_label(s.code),
+            "sort_order": getattr(s, "sort_order", 100),
+        }
         for s in filtered
     ])
 
@@ -1821,11 +1841,23 @@ def complete_load(id: int):
             RuleSeat(int(e.seat or 0), int(e.person_id), e.status_code or "")
             for e in (load.entries or []) if e.person_id
         ]
-        ok_rules, rule_errors = validate_load_business_rules(load, validation_entries)
+        validation_result = validate_complete_load(
+            [
+                RuleSeat(seat, None, status)
+                for seat, status, _ in validation_entries
+            ],
+            int(load.aircraft.seats or 0),
+        )
+        ok_rules = validation_result.state is LoadValidationState.VALID
+        rule_errors = _format_load_rule_violations(validation_result)
         if not ok_rules:
-            ok_rules, rule_errors = validate_load_business_rules(
-                load, validation_entries, legacy=False, rule_seats=rule_seats
+            validation_result = validate_complete_load(
+                rule_seats,
+                int(load.aircraft.seats or 0),
+                legacy=False,
             )
+            ok_rules = validation_result.state is LoadValidationState.VALID
+            rule_errors = _format_load_rule_violations(validation_result)
         if not ok_rules:
             deduped = []
             seen = set()
@@ -1910,119 +1942,80 @@ def delete_load(id: int):
 # ============================================================
 # BLOCK 6 — BUSINESS-REGELN
 # ============================================================
-def validate_load_business_rules(
-    load, entries, capacity_override: Optional[int] = None, *,
-    legacy: bool = True, rule_seats: Optional[list[RuleSeat]] = None,
-):
+def _format_load_rule_violations(
+    validation_result: CompleteLoadValidationResult,
+) -> list[str]:
     errors = []
-    base_capacity = int(load.aircraft.seats or 0)
-    max_supported_capacity = base_capacity + MAX_EXTRA_SEATS_PER_LOAD
-
-    highest_used_seat = max(
+    invalid_filler_status = next(
         (
-            int(seat)
-            for seat, _, _ in entries
-            if seat is not None
+            violation for violation in validation_result.violations
+            if violation.code == "invalid_filler_status"
         ),
-        default=0,
+        None,
     )
-
-    allowed_auffueller_statuses = {
-        "Auffüller Verein",
-        "Auffüller Gast",
-        "Auffüller Partner-Verein",
-    }
-
-    invalid_auffueller_statuses = sorted({
-        s for _, s, _ in entries
-        if (s or "").strip().startswith("Auffüller") and s not in allowed_auffueller_statuses
-    })
-    if invalid_auffueller_statuses:
+    if invalid_filler_status is not None:
         errors.append(
             "Ungültiger Auffüller-Status: "
-            + ", ".join(invalid_auffueller_statuses)
+            + dict(invalid_filler_status.details)["statuses"]
             + ". Erlaubt sind nur Auffüller Verein, Auffüller Gast, Auffüller Partner-Verein."
         )
 
-    count_g_td = sum(1 for _, s, _ in entries if s == "G-TD")
-    count_g_td_video = sum(1 for _, s, _ in entries if s == "G-TD-Video")
-    count_td = sum(1 for _, s, _ in entries if s in ("TD", "TD-Vereins-Schirm"))
-    count_video = sum(1 for _, s, _ in entries if s in ("Video", "Videomann"))
-    count_teacher = sum(1 for _, s, _ in entries if s == "Lehrer")
-    count_aff_teacher = sum(1 for _, s, _ in entries if _is_aff_teacher_status(s))
-    count_aff_student_1 = sum(1 for _, s, _ in entries if _aff_student_level(s) == 1)
-    count_aff_student_2 = sum(1 for _, s, _ in entries if _aff_student_level(s) == 2)
-    count_students = sum(
-        1 for _, s, _
-        in entries
-        if s in ("Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler GK 6")
+    capacity_violation = next(
+        (
+            violation for violation in validation_result.violations
+            if violation.code == "capacity_exceeded"
+        ),
+        None,
     )
-    count_auffueller = sum(
-        1 for _, s, _ in entries
-        if s in allowed_auffueller_statuses
-    )
-
-    total_tandem_guests = count_g_td + count_g_td_video
-    capacity = int(
-        capacity_override
-        if capacity_override is not None
-        else max(base_capacity, min(max_supported_capacity, highest_used_seat))
-    )
-
-    invalid_seats = sorted({
-        int(seat)
-        for seat, _, _ in entries
-        if seat is not None and int(seat) > capacity
-    })
-    if invalid_seats:
+    if capacity_violation is not None:
+        details = dict(capacity_violation.details)
         errors.append(
             "Sitz außerhalb der erlaubten Kapazität: "
-            + ", ".join(str(seat) for seat in invalid_seats)
-            + f". Erlaubt sind maximal {capacity} Sitze für diesen Load."
+            + details["invalid_seats"]
+            + f". Erlaubt sind maximal {details['capacity']} Sitze für diesen Load."
         )
 
     # --------------------------------------------------------
     # Tandem-Regeln
     # --------------------------------------------------------
-    if count_td > 0 and total_tandem_guests == 0:
-        errors.append("TD/TD-Vereins-Schirm ohne Tandemgast ist nicht erlaubt.")
-
-    if count_td != total_tandem_guests:
-        errors.append(
-            f"Anzahl TD ({count_td}) entspricht nicht Anzahl Tandemgäste ({total_tandem_guests})."
-        )
-
-    if count_g_td_video > 0 and count_video != count_g_td_video:
-        errors.append(
-            f"Für {count_g_td_video} G-TD-Video müssen genau "
-            f"{count_g_td_video} Video-Springer vorhanden sein."
-        )
-
-    # Video darf nicht alleinstehend auftreten:
-    # Für jeden Video-Springer muss es einen Tandemgast mit G-TD-Video
-    # sowie einen Tandemmaster (TD/TD-Vereins-Schirm) im selben Load geben.
-    if count_video > 0 and count_g_td_video == 0:
-        errors.append(
-            "Status Video ist nur zusammen mit mindestens einem G-TD-Video erlaubt."
-        )
-
-    if count_video > 0 and count_td == 0:
-        errors.append(
-            "Status Video ist nur zusammen mit mindestens einem TD/TD-Vereins-Schirm erlaubt."
-        )
-
-    if not legacy:
-        if rule_seats is None:
-            raise ValueError("Für neue Load-Regeln werden Personen und Sitzplätze benötigt.")
-        if match_tandem_blocks(rule_seats) is None:
+    for violation in validation_result.violations:
+        if violation.code == "tandem_pilot_without_guest":
+            errors.append("TD/TD-Vereins-Schirm ohne Tandemgast ist nicht erlaubt.")
+        elif violation.code == "tandem_count_mismatch":
+            details = dict(violation.details)
+            errors.append(
+                f"Anzahl TD ({details['td_count']}) entspricht nicht Anzahl "
+                f"Tandemgäste ({details['guest_count']})."
+            )
+        elif violation.code == "tandem_video_count_mismatch":
+            details = dict(violation.details)
+            errors.append(
+                f"Für {details['g_td_video_count']} G-TD-Video müssen genau "
+                f"{details['g_td_video_count']} Video-Springer vorhanden sein."
+            )
+        elif violation.code == "video_without_video_guest":
+            errors.append(
+                "Status Video ist nur zusammen mit mindestens einem G-TD-Video erlaubt."
+            )
+        elif violation.code == "video_without_tandem_pilot":
+            errors.append(
+                "Status Video ist nur zusammen mit mindestens einem TD/TD-Vereins-Schirm erlaubt."
+            )
+        elif violation.code == "tandem_people_not_distinct":
             errors.append("Tandemrollen müssen innerhalb jedes Blocks unterschiedliche Personen sein.")
 
     # --------------------------------------------------------
     # Lehrer / Schüler (Grundregel)
     # --------------------------------------------------------
-    if count_teacher > 0 and count_students == 0:
+    if any(
+        violation.code == "teacher_without_student"
+        for violation in validation_result.violations
+    ):
         errors.append("Ein Lehrer erfordert mindestens einen Schüler.")
-    if not legacy and count_teacher > 2 * count_students:
+    if any(
+        violation.code == "teacher_student_ratio_exceeded"
+        for violation in validation_result.violations
+    ):
         errors.append("Pro Schüler sind höchstens zwei Lehrer erlaubt.")
 
     # --------------------------------------------------------
@@ -2030,129 +2023,130 @@ def validate_load_business_rules(
     # - SCHUELER-AFF-1 braucht 1 AFF-Lehrer
     # - SCHUELER-AFF-2 braucht 2 AFF-Lehrer
     # --------------------------------------------------------
-    required_aff_teachers = count_aff_student_1 + (2 * count_aff_student_2)
-
-    if count_aff_teacher > 0 and required_aff_teachers == 0:
-        errors.append("AFF-Lehrer erfordert mindestens einen AFF-Schüler (Schüler-AFF-1/2).")
-
-    aff2_missing = count_aff_student_2 > 0 and count_aff_teacher < (2 * count_aff_student_2)
-    if aff2_missing:
-        errors.append("Schüler-AFF-2-Lehrer erfordert zwei AFF-Lehrer.")
-    elif required_aff_teachers > 0 and count_aff_teacher < required_aff_teachers:
-        errors.append(
-            "Zu wenige AFF-Lehrer: "
-            f"benötigt {required_aff_teachers}, vorhanden {count_aff_teacher}."
-        )
-
-    # AFF-1 darf nicht mit mehr AFF-Lehrern als erforderlich gespeichert werden.
-    # (gewünschter Spezialfall: 1x Schüler-AFF-1 + 2x AFF-Lehrer => Fehler)
-    if required_aff_teachers > 0 and count_aff_teacher > required_aff_teachers:
-        if count_aff_student_2 == 0 and count_aff_student_1 > 0:
+    for violation in validation_result.violations:
+        if violation.code == "aff_teacher_without_aff_student":
+            errors.append(
+                "AFF-Lehrer erfordert mindestens einen AFF-Schüler "
+                "(Schüler-AFF-1/2)."
+            )
+        elif violation.code == "aff2_missing_teachers":
+            errors.append("Schüler-AFF-2-Lehrer erfordert zwei AFF-Lehrer.")
+        elif violation.code == "aff_teachers_insufficient":
+            details = dict(violation.details)
+            errors.append(
+                "Zu wenige AFF-Lehrer: "
+                f"benötigt {details['required']}, vorhanden {details['actual']}."
+            )
+        elif violation.code == "aff1_extra_teacher":
             errors.append("Schüler-AFF-1-Lehrer erfordert genau einen AFF-Lehrer.")
-        else:
+        elif violation.code == "aff_teachers_excess":
+            details = dict(violation.details)
             errors.append(
                 "Zu viele AFF-Lehrer: "
-                f"benötigt {required_aff_teachers}, vorhanden {count_aff_teacher}."
+                f"benötigt {details['required']}, vorhanden {details['actual']}."
             )
-
-    if not legacy and rule_seats is not None and assign_aff_blocks(rule_seats, complete=True) is None:
-        errors.append("AFF-Lehrer müssen eindeutig Schülern mit der passenden Lehrerzahl zugeordnet sein.")
+        elif violation.code == "aff_assignment_invalid":
+            errors.append(
+                "AFF-Lehrer müssen eindeutig Schülern mit der passenden Lehrerzahl zugeordnet sein."
+            )
 
     # --------------------------------------------------------
     # Auffüller-Regeln
     # --------------------------------------------------------
-    if count_auffueller > 1:
-        errors.append("Es darf maximal ein Auffüller im Load sein.")
-
-    if not legacy:
-        assert rule_seats is not None
-        errors.extend(validate_filler(rule_seats, base_capacity))
-    elif count_auffueller == 1:
-        auff_seat = [seat for seat, s, _ in entries if s in allowed_auffueller_statuses][0]
-        if auff_seat > base_capacity:
-            errors.append("Auffüller darf keinen Extrasitz belegen.")
-
-        has_tandem_block = total_tandem_guests > 0 and count_td > 0
-        has_instruction_block = (
-            (count_teacher > 0 and count_students > 0)
-            or (count_aff_teacher > 0 and (count_aff_student_1 + count_aff_student_2) > 0)
-        )
-        if not (has_tandem_block or has_instruction_block):
-            errors.append(
-                "Auffüller ist nur erlaubt, wenn bereits ein Tandemblock "
-                "und/oder ein Schüler/Lehrer-Block im Load vorhanden ist."
-            )
-
-        occupied_regular_seats = {
-            seat for seat, _, _ in entries
-            if 1 <= int(seat) <= base_capacity
-        }
-        if len(occupied_regular_seats) != base_capacity:
-            errors.append(
-                "Auffüller ist nur als letzter freier Platz erlaubt "
-                "(mit Auffüller muss der Load voll sein)."
-            )
-
-        allowed_block_statuses = {
-            "G-TD",
-            "G-TD-Video",
-            "TD",
-            "TD-Vereins-Schirm",
-            "Video",
-            "Videomann",
-            "Lehrer",
-            "Schüler",
-            "Schüler Ek 1",
-            "Schüler Ek 2",
-            "Schüler GK 6",
-        }
-        invalid_with_auffueller = sorted({
-            s for _, s, _ in entries
-            if s not in allowed_auffueller_statuses
-            and s not in allowed_block_statuses
-            and not _is_aff_teacher_status(s)
-            and not _is_aff_student_status(s)
-        })
-        if invalid_with_auffueller:
+    filler_messages = {
+        "filler_count_exceeded": "Es darf maximal ein Auffüller im Load sein.",
+        "filler_on_extra_seat": "Auffüller darf keinen Extrasitz belegen.",
+        "filler_requires_block": (
+            "Auffüller ist nur erlaubt, wenn bereits ein Tandemblock "
+            "und/oder ein Schüler/Lehrer-Block im Load vorhanden ist."
+        ),
+        "filler_not_full_legacy": (
+            "Auffüller ist nur als letzter freier Platz erlaubt "
+            "(mit Auffüller muss der Load voll sein)."
+        ),
+        "filler_not_full_strict": (
+            "Auffüller ist nur erlaubt, wenn alle regulären Sitzplätze belegt sind."
+        ),
+        "filler_teacher_without_student": (
+            "Auffüller erfordert für jeden Lehrer einen Schüler."
+        ),
+    }
+    for violation in validation_result.violations:
+        if violation.code in filler_messages:
+            errors.append(filler_messages[violation.code])
+        elif violation.code == "filler_incompatible_legacy":
+            statuses = dict(violation.details)["statuses"]
             errors.append(
                 "Mit Auffüller sind nur Tandem- und/oder Schüler/Lehrer-Blöcke erlaubt. "
-                "Nicht erlaubt mit Auffüller: " + ", ".join(invalid_with_auffueller) + "."
+                "Nicht erlaubt mit Auffüller: " + statuses + "."
+            )
+        elif violation.code == "filler_incompatible_strict":
+            statuses = dict(violation.details)["statuses"]
+            errors.append("Nicht erlaubt mit Auffüller: " + statuses + ".")
+
+    for violation in validation_result.violations:
+        if violation.code == "teacher_student_distance_exceeded":
+            details = dict(violation.details)
+            errors.append(
+                f"Lehrer auf Sitz {details['teacher_seat']} hat keinen Schüler in Reichweite "
+                f"(max. {details['max_distance']} Sitze Abstand)."
             )
 
-    # ============================================================
-    # BLOCK 6.1 — Lehrer-Zuordnung per Sitznähe (max. 3 Sitze Abstand)
-    #
-    # Regel:
-    # - Es reicht NICHT, dass irgendwo Schüler existieren.
-    # - Jeder Lehrer muss mindestens einen Schüler haben,
-    #   der höchstens 3 Sitze entfernt sitzt.
-    # ============================================================
-    MAX_INSTRUCTION_SEAT_DISTANCE = 3
+    return errors
 
-    teacher_seats = sorted(
-        seat for seat, s, _ in entries if s == "Lehrer"
-    )
-    student_seats = sorted(
-        seat for seat, s, _
-        in entries
-        if s in ("Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler GK 6")
-    )
 
-    # Nur prüfen, wenn Lehrer UND Schüler existieren
-    # (teacher > 0 && students == 0 wird oben bereits abgefangen)
-    if legacy and teacher_seats and student_seats:
-        for t_seat in teacher_seats:
-            nearest_ok = any(
-                abs(t_seat - s_seat) <= MAX_INSTRUCTION_SEAT_DISTANCE
-                for s_seat in student_seats
+def _serialize_load_rule_violations(
+    validation_result: CompleteLoadValidationResult,
+) -> list[dict[str, object]]:
+    serialized = []
+    for violation in validation_result.violations:
+        single_result = CompleteLoadValidationResult(
+            state=validation_result.state,
+            violations=(violation,),
+            entries=validation_result.entries,
+            base_capacity=validation_result.base_capacity,
+            capacity_override=validation_result.capacity_override,
+            has_tandem_block=validation_result.has_tandem_block,
+            has_aff_instruction_block=validation_result.has_aff_instruction_block,
+        )
+        messages = _format_load_rule_violations(single_result)
+        if len(messages) != 1:
+            raise RuntimeError(
+                f"Expected one message for load rule violation {violation.code!r}."
             )
-            if not nearest_ok:
-                errors.append(
-                    f"Lehrer auf Sitz {t_seat} hat keinen Schüler in Reichweite "
-                    f"(max. {MAX_INSTRUCTION_SEAT_DISTANCE} Sitze Abstand)."
-                )
+        serialized.append({
+            "code": violation.code,
+            "message": messages[0],
+            "severity": violation.severity,
+            "seat_numbers": list(violation.seat_numbers),
+            "person_ids": list(violation.person_ids),
+            "block_ids": list(violation.block_ids),
+        })
+    return serialized
 
-    return len(errors) == 0, errors
+
+def validate_load_business_rules(
+    load, entries, capacity_override: Optional[int] = None, *,
+    legacy: bool = True, rule_seats: Optional[list[RuleSeat]] = None,
+):
+    if not legacy and rule_seats is None:
+        raise ValueError("Für neue Load-Regeln werden Personen und Sitzplätze benötigt.")
+    validation_entries = (
+        rule_seats
+        if not legacy
+        else [
+            RuleSeat(int(seat or 0), None, status or "")
+            for seat, status, _ in entries
+        ]
+    )
+    validation_result = validate_complete_load(
+        validation_entries,
+        int(load.aircraft.seats or 0),
+        capacity_override=capacity_override,
+        legacy=legacy,
+    )
+    errors = _format_load_rule_violations(validation_result)
+    return validation_result.state is LoadValidationState.VALID, errors
 
 # ============================================================
 # BLOCK 7 — LOAD SPEICHERN (ROBUST, KEIN DATENVERLUST, KEIN begin())
@@ -2374,15 +2368,26 @@ def save_load(id):
         RuleSeat(seat, int(data["person"].id), data["status"])
         for seat, data in desired.items() if data is not None
     ]
-    ok_rules, rule_errors = validate_load_business_rules(
-        load, validation_entries, capacity_override=effective_capacity,
-        legacy=not changed, rule_seats=rule_seats,
+    validation_result = validate_complete_load(
+        [
+            RuleSeat(int(seat or 0), None, status or "")
+            for seat, status, _ in validation_entries
+        ] if not changed else rule_seats,
+        base_capacity,
+        capacity_override=effective_capacity,
+        legacy=not changed,
     )
+    ok_rules = validation_result.state is LoadValidationState.VALID
+    rule_errors = _format_load_rule_violations(validation_result)
     if not changed and not ok_rules:
-        ok_rules, rule_errors = validate_load_business_rules(
-            load, validation_entries, capacity_override=effective_capacity,
-            legacy=False, rule_seats=rule_seats,
+        validation_result = validate_complete_load(
+            rule_seats,
+            base_capacity,
+            capacity_override=effective_capacity,
+            legacy=False,
         )
+        ok_rules = validation_result.state is LoadValidationState.VALID
+        rule_errors = _format_load_rule_violations(validation_result)
     if changed and ok_rules and paid_seats:
         effective_entries = [
             (seat, data["status"], data["height"])
@@ -2396,10 +2401,14 @@ def save_load(id):
             entry = existing_by_seat[seat]
             effective_entries.append((int(seat), entry.status_code, int(entry.height_m)))
             effective_rule_seats.append(RuleSeat(int(seat), int(entry.person_id), entry.status_code))
-        ok_rules, rule_errors = validate_load_business_rules(
-            load, effective_entries, capacity_override=effective_capacity,
-            legacy=False, rule_seats=effective_rule_seats,
+        validation_result = validate_complete_load(
+            effective_rule_seats,
+            base_capacity,
+            capacity_override=effective_capacity,
+            legacy=False,
         )
+        ok_rules = validation_result.state is LoadValidationState.VALID
+        rule_errors = _format_load_rule_violations(validation_result)
     if not ok_rules:
         # Doppelte Meldungen vermeiden, Reihenfolge beibehalten.
         deduped = []

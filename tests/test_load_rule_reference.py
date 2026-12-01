@@ -30,6 +30,8 @@ def browser_results(tmp_path_factory):
       personAllowedForStatus, isAffStudentStatus, isAuffuellerAllowedForSeat,
       getBaseSeatCount, setExtraSeatsUiCount, getExtraSeatsUiCount,
       setLoadHeightValue, populateStatusSelect, computeWarnings, loadSeatStatusList,
+      resolveAffectedSeats: validationFeedback.resolveAffectedSeats,
+      renderLoadValidationFeedback: validationFeedback.renderLoadValidationFeedback,
       setPayloadState: (total, max) => { lastPayloadTotal = total; lastMaxPayload = max; }
     };
 """
@@ -38,6 +40,10 @@ def browser_results(tmp_path_factory):
     (root / "load_editor.js").write_text(source, encoding="utf-8")
     (root / "load_block_algorithms.js").write_text(
         (ROOT / "app" / "static" / "load" / "load_block_algorithms.js").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    (root / "load_validation_feedback.js").write_text(
+        (ROOT / "app" / "static" / "load" / "load_validation_feedback.js").read_text(encoding="utf-8"),
         encoding="utf-8",
     )
     (root / "load_blocks_view.js").write_text(
@@ -187,6 +193,7 @@ def complete_preexisting(load_app, entries, seats=4):
 
 
 def test_tandem_three_person_new_load_and_legacy_completion(load_app, browser_results):
+    from app.services.load_rules import RuleSeat, validate_complete_load
     from app.services.tandem_block_service import build_tandem_blocks
 
     guest = person(is_tandem_guest=True)
@@ -197,7 +204,22 @@ def test_tandem_three_person_new_load_and_legacy_completion(load_app, browser_re
         (3, master_video, "Video", 3000),
     ])
     assert browser_results["tandem"] == []
-    assert "Tandemrollen (Gast/TD/Video) müssen unterschiedliche Personen sein." in browser_results["tandemWarnings"]
+    assert not any(
+        "Tandemrollen" in warning
+        for warning in browser_results["tandemWarnings"]
+    )
+    assert "Max. Nutzlast überschritten!" in browser_results["tandemWarnings"]
+    strict_result = validate_complete_load([
+        RuleSeat(1, guest.id, "G-TD-Video"),
+        RuleSeat(2, master_video.id, "TD"),
+        RuleSeat(3, master_video.id, "Video"),
+    ], 4, legacy=False)
+    distinct_violation = next(
+        violation for violation in strict_result.violations
+        if violation.code == "tandem_people_not_distinct"
+    )
+    assert distinct_violation.seat_numbers == (2, 3)
+    assert distinct_violation.person_ids == (master_video.id,)
     assert not saved and status == "completed"
     legacy_status, _ = complete_preexisting(load_app, [
         (1, guest, "G-TD-Video", 3000), (2, master_video, "TD", 3000),
@@ -205,6 +227,24 @@ def test_tandem_three_person_new_load_and_legacy_completion(load_app, browser_re
     ])
     assert legacy_status == "completed"
     assert not any(block.get("block_type") == "video3" for block in build_tandem_blocks(load))
+
+
+def test_validation_feedback_browser_marks_priorities_and_navigates(browser_results):
+    assert browser_results["feedbackSeatMap"] == [1, 2]
+    assert browser_results["errorPlusWarningPriority"]["error"] is True
+    assert browser_results["errorPlusWarningPriority"]["warning"] is False
+    tooltip = browser_results["errorPlusWarningPriority"]["tooltip"]
+    assert tooltip.index("Fehler:") < tooltip.index("Warnung:")
+    assert browser_results["personIdTarget"] is True
+    assert browser_results["duplicateWarning"] is True
+    assert browser_results["duplicateWarningIcon"] == "i"
+    assert browser_results["information"] is True
+    assert browser_results["blockIds"] == "tandem:1-2"
+    assert browser_results["bannerFirstSeverity"] is True
+    assert browser_results["navigationHighlight"] is True
+    assert browser_results["navigationHighlightCleared"] is True
+    assert browser_results["scrolledSeat"] == 1
+    assert browser_results["focusedSeat"] == 1
 
 
 def test_interrupted_blocks_and_colors_reference(browser_results):
@@ -460,4 +500,4 @@ def test_aff_person_rules_browser_matches_server(browser_results):
         "2": ["instruction-seat-1"],
         "3": ["instruction-seat-1"],
         "4": [],
-    }
+    }, browser_results.get("viewErrors")

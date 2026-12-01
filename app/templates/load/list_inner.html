@@ -147,8 +147,9 @@ th.resizable:hover::after {
 .person-name { white-space: nowrap; }
 .person-meta { font-size:0.75rem; opacity:0.8; white-space:nowrap; }
 .person-name.duplicate-person-name {
-  background: #fdecea;
-  color: #842029;
+  background: #FDF1F5;
+  color: #60414b;
+  border: 1px solid #E8A5B8;
   font-weight: 700;
   padding: 0 6px;
   border-radius: 4px;
@@ -158,9 +159,9 @@ th.resizable:hover::after {
   margin-top: 4px;
   font-size: 0.68rem;
   font-weight: 700;
-  color: #842029;
-  background: #fdecea;
-  border: 1px solid #f5c2c7;
+  color: #60414b;
+  background: #FDF1F5;
+  border: 1px solid #E8A5B8;
   border-radius: 999px;
   padding: 1px 8px;
   line-height: 1.2;
@@ -192,14 +193,14 @@ th.resizable:hover::after {
 /* ================= Block-Farben ========================== */
 /* ========================================================= */
 .tandem-seat {
-  --tandem-bg:#e8f1ff;
-  --tandem-color:#0d6efd;
+  --tandem-bg:{{ BLOCK_COLOR_PALETTES.tandem.fallback.background }};
+  --tandem-color:{{ BLOCK_COLOR_PALETTES.tandem.fallback.border }};
   background: var(--tandem-bg) !important;
   border-left: 6px solid var(--tandem-color) !important;
 }
 .instruction-seat {
-  --instr-bg:#fff7e0;
-  --instr-color:#e6c463;
+  --instr-bg:{{ BLOCK_COLOR_PALETTES.instruction.fallback.background }};
+  --instr-color:{{ BLOCK_COLOR_PALETTES.instruction.fallback.border }};
   background: var(--instr-bg) !important;
   border-left: 6px solid var(--instr-color) !important;
 }
@@ -584,7 +585,7 @@ th.resizable:hover::after {
                     {% endif %}
                   {% endif %}
                 {% endfor %}
-                {% if (not css_class) and e.status_code in ["Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler GK 6", "SCHUELER-AFF-1", "SCHUELER-AFF-2", "Schueler-Aff-1", "Schueler-Aff-2"] %}
+                {% if (not css_class) and e.status_code in ["Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler GK 6", "Schueler-Aff-1", "Schueler-Aff-2"] %}
                   {% set css_class = "instruction-seat instruction-seat-1" %}
                 {% endif %}
 

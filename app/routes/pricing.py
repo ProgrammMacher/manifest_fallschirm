@@ -20,7 +20,12 @@ from app.models.billing_config import (
 )
 from app.models.status_definition import StatusDefinition
 from app.services.price_seed_service import PriceSeedService
-from app.helpers.status_code import is_ku_credit_payout_applicable_status, normalize_status_code
+from app.helpers.status_code import (
+    OFFICIAL_STATUS_CODES,
+    is_ku_credit_payout_applicable_status,
+    normalize_status_code,
+    status_display_label,
+)
 from app.security.admin import admin_denied_message, redirect_to_admin_login
 
 # Für Safety-Guard „Matrix darf nicht geändert werden, wenn Rechnungen existieren“
@@ -215,7 +220,10 @@ def _build_canopy_rent_config(config: Optional[BillingConfig]) -> Dict[str, dict
 # Helpers: Status/Matrix
 # ---------------------------------------------------------
 def _clean_label(code: str, label: str) -> str:
-    """Entfernt unerwünschte Geldbeträge aus Schüler-Kurs-Labels (nur Anzeige)."""
+    """Return official labels while preserving technical status descriptions."""
+    canonical = normalize_status_code(code)
+    if canonical in OFFICIAL_STATUS_CODES:
+        return status_display_label(canonical)
     if not label:
         return label
     if code in ("Schüler Ek 1", "Schüler Ek 2", "Schüler GK 6"):

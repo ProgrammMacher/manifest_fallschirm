@@ -164,5 +164,74 @@
   results.viewSharedAffColors = Object.fromEntries(
     viewEntries.map(({ seat, el }) => [seat, colorClasses(el)])
   );
+
+  const feedbackHost = document.createElement("div");
+  feedbackHost.innerHTML = `
+    <div id="feedback-banner" class="alert alert-warning d-none"></div>
+    <table><tbody>
+      ${[1, 2, 3, 4].map((seat) => `
+        <tr class="seat-row" data-seat="${seat}">
+          <td></td><td><input class="person-input"><div class="seat-validity-hints"></div></td>
+        </tr>
+      `).join("")}
+    </tbody></table>
+  `;
+  document.body.appendChild(feedbackHost);
+  const feedbackRows = Array.from(feedbackHost.querySelectorAll(".seat-row"));
+  feedbackRows.forEach((row) => {
+    const seat = Number(row.dataset.seat);
+    row.scrollIntoView = () => { results.scrolledSeat = seat; };
+    row.querySelector(".person-input").focus = () => { results.focusedSeat = seat; };
+  });
+  const feedbackEntries = [
+    { seat: 1, personId: "101" },
+    { seat: 2, personId: "102" },
+    { seat: 3, personId: "103" },
+    { seat: 4, personId: "104" }
+  ];
+  const errorFeedback = {
+    severity: "ERROR", message: "Tandemzuordnung fehlerhaft.",
+    seat_numbers: [1], person_ids: [102], block_ids: ["tandem:1-2"]
+  };
+  const feedbackItems = [
+    errorFeedback,
+    {
+      severity: "WARNING", message: "Person mehrfach manifestiert.",
+      seat_numbers: [1], person_ids: [101]
+    },
+    {
+      severity: "WARNING", message: "Doppelmanifestierung zulässig.",
+      seat_numbers: [3], person_ids: [103]
+    },
+    {
+      severity: "INFO", message: "Nur zur Information.",
+      seat_numbers: [4], person_ids: [104]
+    }
+  ];
+  const feedbackBanner = feedbackHost.querySelector("#feedback-banner");
+  const feedbackResult = t.renderLoadValidationFeedback({
+    document,
+    container: feedbackBanner,
+    items: feedbackItems,
+    entries: feedbackEntries
+  });
+  results.feedbackSeatMap = t.resolveAffectedSeats(errorFeedback, feedbackEntries);
+  results.errorPlusWarningPriority = {
+    error: feedbackRows[0].classList.contains("load-rule-error"),
+    warning: feedbackRows[0].classList.contains("load-rule-warning"),
+    tooltip: feedbackRows[0].querySelector(".load-rule-indicator").title
+  };
+  results.personIdTarget = feedbackRows[1].classList.contains("load-rule-error");
+  results.duplicateWarning = feedbackRows[2].classList.contains("load-rule-warning");
+  results.duplicateWarningIcon = feedbackRows[2].querySelector(".load-rule-indicator").textContent;
+  results.information = feedbackRows[3].classList.contains("load-rule-info");
+  results.blockIds = feedbackRows[0].dataset.loadRuleBlockIds;
+  results.bannerFirstSeverity = feedbackBanner.classList.contains("alert-danger");
+  feedbackBanner.querySelector("li button").click();
+  results.navigationHighlight = feedbackRows[0].classList.contains("load-rule-navigation-highlight");
+  await new Promise(resolve => setTimeout(resolve, 2050));
+  results.navigationHighlightCleared = !feedbackRows[0].classList.contains("load-rule-navigation-highlight");
+  results.feedbackBySeat = Array.from(feedbackResult.bySeat.keys());
+
   document.querySelector("#result").textContent = JSON.stringify(results);
 })();

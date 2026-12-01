@@ -4,6 +4,7 @@ from app.services.load_rules import (
     assign_instruction_blocks,
     assign_tandem_blocks,
 )
+from app.services.block_color_palette import BLOCK_COLOR_PALETTES
 
 
 def build_tandem_blocks(load):
@@ -56,7 +57,9 @@ def build_tandem_blocks(load):
     for block in tandem_blocks:
         block_entries = sorted((by_rule_identity[id(rule)] for rule in block), key=seat_key)
         mark_used(block_entries)
-        color_index = ((next_block_id - 1) % 10) + 1
+        color_index = (
+            (next_block_id - 1) % BLOCK_COLOR_PALETTES["tandem"]["assignment_count"]
+        ) + 1
         result.append({
             "type": "block",
             "block_type": "video3" if len(block) == 3 else "tandem2",
@@ -76,7 +79,10 @@ def build_tandem_blocks(load):
     for block in aff_blocks:
         block_entries = sorted((by_rule_identity[id(rule)] for rule in block), key=seat_key)
         mark_used(block_entries)
-        color_index = ((instruction_block_index - 1) % 5) + 1
+        color_index = (
+            (instruction_block_index - 1)
+            % BLOCK_COLOR_PALETTES["instruction"]["assignment_count"]
+        ) + 1
         result.append({
             "type": "block",
             "block_type": "instruction",
@@ -114,7 +120,10 @@ def build_tandem_blocks(load):
         )
         mark_used(block_entries)
 
-        color_index = ((instruction_block_index - 1) % 5) + 1
+        color_index = (
+            (instruction_block_index - 1)
+            % BLOCK_COLOR_PALETTES["instruction"]["assignment_count"]
+        ) + 1
         warnings = []
         if any(id(student) in secondary_student_ids for student in block[1:]):
             warnings.append("Achtung, zwei Lehrer für einen Schüler!")

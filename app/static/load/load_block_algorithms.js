@@ -2,27 +2,33 @@
 
 const STUDENT_STATUSES = ["Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler GK 6"];
 const TD_STATUSES = ["TD", "TD-Vereins-Schirm"];
-const VIDEO_STATUS_CODES = ["Video", "Videomann"];
-const AFF_TEACHER_STATUS = "AFF-LEHRER";
-const AFF_STUDENT_STATUSES = ["SCHUELER-AFF-1", "SCHUELER-AFF-2"];
+const VIDEO_STATUS_CODES = ["Video"];
+const AFF_TEACHER_STATUS = "Aff-Lehrer";
+const AFF_STUDENT_STATUSES = ["Schueler-Aff-1", "Schueler-Aff-2"];
 
 function safeStr(value) {
   return String(value ?? "").trim();
 }
 
 function isAffTeacherStatus(code) {
-  return safeStr(code).toUpperCase() === AFF_TEACHER_STATUS;
+  return safeStr(code).toUpperCase() === AFF_TEACHER_STATUS.toUpperCase();
 }
 
 function isAffStudentStatus(code) {
-  return AFF_STUDENT_STATUSES.includes(safeStr(code).toUpperCase());
+  const status = safeStr(code).toUpperCase();
+  return AFF_STUDENT_STATUSES.some((officialCode) => officialCode.toUpperCase() === status);
+}
+
+function isVideoStatus(code) {
+  const status = safeStr(code);
+  return VIDEO_STATUS_CODES.includes(status) || status === "Videomann";
 }
 
 export function computeTandemBlocks(entries) {
   const guestsVideo = entries.filter((e) => e.status === "G-TD-Video").sort((a, b) => a.seat - b.seat);
   const guests = entries.filter((e) => e.status === "G-TD").sort((a, b) => a.seat - b.seat);
   const tds = entries.filter((e) => TD_STATUSES.includes(e.status)).sort((a, b) => a.seat - b.seat);
-  const vids = entries.filter((e) => VIDEO_STATUS_CODES.includes(e.status)).sort((a, b) => a.seat - b.seat);
+  const vids = entries.filter((e) => isVideoStatus(e.status)).sort((a, b) => a.seat - b.seat);
   const allGuests = [...guestsVideo, ...guests];
   const memo = new Map();
   function assign(index, usedTds, usedVids) {

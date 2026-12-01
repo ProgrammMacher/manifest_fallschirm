@@ -1,6 +1,13 @@
 # C:\manifest_fallschirm\app\helpers\status_code.py
 
+from dataclasses import dataclass
 from typing import Dict
+
+
+@dataclass(frozen=True)
+class StatusClassification:
+    canonical_code: str
+    groups: frozenset[str]
 
 
 # =========================================================
@@ -29,15 +36,15 @@ CANONICAL: Dict[str, str] = {
     "SCHUELER": "Schüler",
     "SCHÜLER": "Schüler",
 
-    "SCHUELER_EK1": "Schüler Ek 1",
+    "SCHUELER EK1": "Schüler Ek 1",
     "SCHUELER EK 1": "Schüler Ek 1",
     "SCHÜLER EK 1": "Schüler Ek 1",
 
-    "SCHUELER_EK2": "Schüler Ek 2",
+    "SCHUELER EK2": "Schüler Ek 2",
     "SCHUELER EK 2": "Schüler Ek 2",
     "SCHÜLER EK 2": "Schüler Ek 2",
 
-    "SCHUELER_GK6": "Schüler GK 6",
+    "SCHUELER GK6": "Schüler GK 6",
     "SCHUELER GK 6": "Schüler GK 6",
     "SCHÜLER GK 6": "Schüler GK 6",
 
@@ -71,38 +78,25 @@ CANONICAL: Dict[str, str] = {
     "TD_VEREIN_SCHIRM": "TD-Vereins-Schirm",
     "TD-VEREINS-SCHIRM": "TD-Vereins-Schirm",
     "TD VEREIN SCHIRM": "TD-Vereins-Schirm",
-    "TD-VEREINS-SCHIRM": "TD-Vereins-Schirm",
     "TD VEREINS SCHIRM": "TD-Vereins-Schirm",
     "TD-VEREINS SCHIRM": "TD-Vereins-Schirm",
     "TD-VEREINS-SCHIRMS": "TD-Vereins-Schirm",
-    "TD-VEREINS SCHIRM": "TD-Vereins-Schirm",
-    "TD-VEREINSSCHIRM": "TD-Vereins-Schirm",
-    "TD-VEREINS-SCHIRM": "TD-Vereins-Schirm",
     "TD-VEREINSSCHIRM": "TD-Vereins-Schirm",
     "TD VERREINS SCHIRM": "TD-Vereins-Schirm",
     "TD VERREINS-SCHIRM": "TD-Vereins-Schirm",
-    "TD VEREINS SCHIRM": "TD-Vereins-Schirm",
     "TD VEREINS-SCHIRM": "TD-Vereins-Schirm",
-    "TD-VEREINS-SCHIRM": "TD-Vereins-Schirm",
     "TD VEREINS SCHIRMS": "TD-Vereins-Schirm",
     "TD VEREINS-SCHIRMS": "TD-Vereins-Schirm",
-    "TD-VEREINS-SCHIRMS": "TD-Vereins-Schirm",
     "TD_VEREINS_SCHIRM": "TD-Vereins-Schirm",
     "TD_VEREINS_SCHIRMS": "TD-Vereins-Schirm",
-    "TD_VEREINS_SCHIRM": "TD-Vereins-Schirm",
     "TD_VEREINSCHIRM": "TD-Vereins-Schirm",
     "TD_VERREINS_SCHIRM": "TD-Vereins-Schirm",
     "TD VERREIN SCHIRM": "TD-Vereins-Schirm",
     "TD VERREIN-SCHIRM": "TD-Vereins-Schirm",
-    "TD VERREINS-SCHIRM": "TD-Vereins-Schirm",
     "TD VERREIN S SCHIRM": "TD-Vereins-Schirm",
     "TD-VEREIN-SCHIRM": "TD-Vereins-Schirm",
     "TD-VEREIN SCHIRM": "TD-Vereins-Schirm",
-    "TD-VEREIN-SCHIRM": "TD-Vereins-Schirm",
-    "TD-VEREINS SCHIRM": "TD-Vereins-Schirm",
-    "TD-VEREINS-SCHIRM": "TD-Vereins-Schirm",
     "TD-VEREINSCHIRM": "TD-Vereins-Schirm",
-    "TD_VEREIN_SCHIRM": "TD-Vereins-Schirm",
 
     "G-TD": "G-TD",
     "G TD": "G-TD",
@@ -146,14 +140,70 @@ CANONICAL: Dict[str, str] = {
 }
 
 
-# =========================================================
-# Anzeigebezeichnungen (kanonischer Code -> lesbare Anzeige)
-# Wird für UI, PDF, Rechnungen verwendet.
-# =========================================================
+OFFICIAL_STATUS_CODES = (
+    "Verein",
+    "Partner-Verein",
+    "Gast",
+    "Lehrer",
+    "Aff-Lehrer",
+    "Schüler",
+    "Schüler Ek 1",
+    "Schüler Ek 2",
+    "Schüler GK 6",
+    "Schueler-Aff-1",
+    "Schueler-Aff-2",
+    "G-TD",
+    "G-TD-Video",
+    "TD",
+    "TD-Vereins-Schirm",
+    "Video",
+    "Mitflieger",
+    "Auffüller Verein",
+    "Auffüller Gast",
+    "Auffüller Partner-Verein",
+)
+
+
+# Official labels intentionally match their official status codes.
 DISPLAY_LABELS: Dict[str, str] = {
-    "Aff-Lehrer":    "AFF-Lehrer",
-    "Schueler-Aff-1": "Schüler-AFF-1",
-    "Schueler-Aff-2": "Schüler-AFF-2",
+    code: code for code in OFFICIAL_STATUS_CODES
+}
+
+
+_STATUS_GROUPS: Dict[str, frozenset[str]] = {
+    "student": frozenset({
+        "Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler GK 6",
+        "Schueler-Aff-1", "Schueler-Aff-2",
+    }),
+    "instruction_student": frozenset({
+        "Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler GK 6",
+    }),
+    "teacher": frozenset({
+        "Lehrer", "Lehrer Ek 1", "Lehrer Ek 2", "Lehrer GK 6",
+        "Aff-Lehrer", "Auffüller Lehrer",
+    }),
+    "aff_teacher": frozenset({"Aff-Lehrer"}),
+    "aff_student": frozenset({"Schueler-Aff-1", "Schueler-Aff-2"}),
+    "aff_student_1": frozenset({"Schueler-Aff-1"}),
+    "aff_student_2": frozenset({"Schueler-Aff-2"}),
+    "tandem_guest": frozenset({"G-TD", "G-TD-Video", "Mitflieger"}),
+    "tandem_pilot": frozenset({"TD", "TD-Vereins-Schirm"}),
+    "video": frozenset({"Video"}),
+    "filler": frozenset({
+        "Auffüller Verein", "Auffüller Gast", "Auffüller Partner-Verein",
+    }),
+    "cost_marker": frozenset({"Miete", "Schirmmiete", "Orga"}),
+    "cost_eligible": frozenset({
+        "Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler GK 6",
+        "Schueler-Aff-1", "Schueler-Aff-2",
+        "G-TD", "G-TD-Video", "Mitflieger",
+        "Miete", "Schirmmiete", "Orga",
+    }),
+    "gear_rental_forbidden": frozenset({
+        "Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler GK 6",
+        "Schueler-Aff-1", "Schueler-Aff-2",
+        "G-TD", "G-TD-Video", "Mitflieger",
+    }),
 }
 
 
@@ -208,3 +258,13 @@ def normalize_status_code(raw: str | None) -> str:
 
     # Fallback: Original (Titel-Case)
     return s.title()
+
+
+def classify_status_code(raw: str | None) -> StatusClassification:
+    """Return canonical status groups without context-specific label heuristics."""
+    canonical = normalize_status_code(raw)
+    groups = frozenset(
+        group for group, codes in _STATUS_GROUPS.items()
+        if canonical in codes
+    )
+    return StatusClassification(canonical_code=canonical, groups=groups)

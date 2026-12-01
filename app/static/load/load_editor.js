@@ -3,18 +3,18 @@
 (async () => {
   "use strict";
   const blockAlgorithms = await import("./load_block_algorithms.js");
+  const validationFeedback = await import("./load_validation_feedback.js");
 
   // ---------------------------------------------------------------------------
   // 1) Konstanten
   // ---------------------------------------------------------------------------
   const STUDENT_STATUSES = ["Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler GK 6"];
   const TD_STATUSES = ["TD", "TD-Vereins-Schirm"];
-  const VIDEO_STATUS_CODES = ["Video", "Videomann"]; // historisch
-  const TANDEM_ROLE_STATUSES = ["G-TD", "G-TD-Video", "TD", "TD-Vereins-Schirm", "Video", "Videomann"];
+  const VIDEO_STATUS_CODES = ["Video"];
   const TANDEM_GUEST_ALLOWED_STATUSES = ["G-TD", "G-TD-Video", "Mitflieger"]; // Tandemgäste (alle Arten)
   const TANDEMMASTER_STATUSES = ["TD", "TD-Vereins-Schirm"];
-  const AFF_TEACHER_STATUS = "AFF-LEHRER";
-  const AFF_STUDENT_STATUSES = ["SCHUELER-AFF-1", "SCHUELER-AFF-2"];
+  const AFF_TEACHER_STATUS = "Aff-Lehrer";
+  const AFF_STUDENT_STATUSES = ["Schueler-Aff-1", "Schueler-Aff-2"];
   const MEMBER_ONLY_STATUSES = ["Verein", "Auffüller Verein"];
   const PARTNER_ONLY_STATUSES = ["Partner-Verein", "Auffüller Partner-Verein"];
   const GUEST_ONLY_STATUSES = ["Gast", "Auffüller Gast"];
@@ -49,6 +49,12 @@
   let lastPayloadTotal = 0;
   let lastMaxPayload = 0;
   let __autoLoadHeightInProgress = false;
+  let __ruleValidationDirty = false;
+  let __ruleValidationBaseline = null;
+  let __ruleValidationTimer = null;
+  let __ruleValidationRequestId = 0;
+  let __validatorViolations = [];
+  let __ruleValidationTransportError = false;
 
   // Draft state
   let __draftSaveTimer = null;
@@ -69,22 +75,6 @@
     return Number.isFinite(n) ? n : def;
   };
   const safeStr = (v) => String(v ?? "").trim();
-
-  // ✅ wird von computeWarnings() benutzt
-  function count(entries, statuses) {
-    const list = Array.isArray(entries) ? entries : [];
-    const wanted = new Set(
-      (Array.isArray(statuses) ? statuses : [])
-        .map(safeStr)
-        .filter(Boolean)
-    );
-    let n = 0;
-    for (const e of list) {
-      if (!e) continue;
-      if (wanted.has(safeStr(e.status))) n++;
-    }
-    return n;
-  }
 
   function nowMs() {
     return Date.now();
@@ -531,7 +521,7 @@ function elValidityHints(seat) { return qs(`#seat_${seat}_validity_hints`); }
   function statusLabelFor(s) {
     const code = safeStr(s?.code);
     const label = safeStr(s?.label);
-    if (label === "Videomann" || code === "Videomann") return "Video";
+    if (label === "Videomann" || isVideoStatus(code)) return "Video";
     return label || code;
   }
 
@@ -543,11 +533,17 @@ function elValidityHints(seat) { return qs(`#seat_${seat}_validity_hints`); }
   }
 
   function isAffTeacherStatus(code) {
-    return safeStr(code).toUpperCase() === AFF_TEACHER_STATUS;
+    return safeStr(code).toUpperCase() === AFF_TEACHER_STATUS.toUpperCase();
   }
 
   function isAffStudentStatus(code) {
-    return AFF_STUDENT_STATUSES.includes(safeStr(code).toUpperCase());
+    const status = safeStr(code).toUpperCase();
+    return AFF_STUDENT_STATUSES.some((officialCode) => officialCode.toUpperCase() === status);
+  }
+
+  function isVideoStatus(code) {
+    const status = safeStr(code);
+    return VIDEO_STATUS_CODES.includes(status) || status === "Videomann";
   }
 
   function isStudentStatusAny(code) {
@@ -716,7 +712,7 @@ function elValidityHints(seat) { return qs(`#seat_${seat}_validity_hints`); }
     }
 
     if (p && !p.is_video) {
-      allowed = allowed.filter((c) => !VIDEO_STATUS_CODES.includes(c));
+      allowed = allowed.filter((c) => !isVideoStatus(c));
     }
 
     const hasStudent = !!(p && (p.is_student || p.is_aff_student));
@@ -792,7 +788,7 @@ function elValidityHints(seat) { return qs(`#seat_${seat}_validity_hints`); }
     if (TANDEM_GUEST_ALLOWED_STATUSES.includes(st)) return false;
 
     if (TANDEMMASTER_STATUSES.includes(st) && !p.is_tandemmaster) return false;
-    if (VIDEO_STATUS_CODES.includes(st) && !p.is_video) return false;
+    if (isVideoStatus(st) && !p.is_video) return false;
 
     const hasStudent = !!(p.is_student || p.is_aff_student);
     const hasTeacher = !!(p.is_teacher || p.is_aff_teacher);
@@ -850,8 +846,7 @@ function elValidityHints(seat) { return qs(`#seat_${seat}_validity_hints`); }
       c === "G-TD-Video" ||
       c === "TD" ||
       c === "TD-Vereins-Schirm" ||
-      c === "Video" ||
-      c === "Videomann" ||
+      isVideoStatus(c) ||
       c === "Mitflieger" ||
       c === "Lehrer" ||
       STUDENT_STATUSES.includes(c) ||
@@ -1424,89 +1419,146 @@ async function afterSeatChange({ refreshStatuses = true, immediateStatusRefresh 
   }
 
   // ---------------------------------------------------------------------------
-  // 14) Warnungen (unverändert)
+  // 14) Presentation warnings (validator rules come from the server)
   // ---------------------------------------------------------------------------
   function computeWarnings(entries) {
+    return computeWarningFeedback(entries).map((warning) => warning.message);
+  }
+
+  function computeWarningFeedback(entries) {
     const warnings = [];
     if (currentLoadHeight && entries.some((e) => e.height > currentLoadHeight)) {
-      warnings.push("Absprunghöhe höher als Load!");
+      const affected = entries.filter((e) => e.height > currentLoadHeight);
+      warnings.push({
+        severity: "WARNING",
+        message: "Absprunghöhe höher als Load!",
+        seat_numbers: affected.map((entry) => entry.seat),
+        person_ids: affected.map((entry) => Number(entry.personId)).filter(Number.isSafeInteger),
+      });
     }
 
-    const tandemRoleEntries = entries.filter((e) => TANDEM_ROLE_STATUSES.includes(e.status));
-    const pidCounts = Object.create(null);
-    for (const e of tandemRoleEntries) {
-      pidCounts[e.personId] = (pidCounts[e.personId] || 0) + 1;
+    if (instructionWarnTwoTeachers) {
+      warnings.push({
+        severity: "WARNING",
+        message: "Achtung, zwei Lehrer für einen Schüler!",
+      });
     }
-    const tandemGuests = entries.filter((e) => e.status === "G-TD" || e.status === "G-TD-Video");
-    const tandemPilots = entries.filter((e) => TD_STATUSES.includes(e.status));
-    const tandemVideos = entries.filter((e) => VIDEO_STATUS_CODES.includes(e.status));
-    const videoGuests = tandemGuests.filter((e) => e.status === "G-TD-Video");
-    if (Object.values(pidCounts).some((v) => v > 1)
-        && tandemPilots.length === tandemGuests.length
-        && tandemVideos.length === videoGuests.length
-        && blockAlgorithms.computeTandemBlocks(entries).length < tandemGuests.length) {
-      warnings.push("Tandemrollen (Gast/TD/Video) müssen unterschiedliche Personen sein.");
-    }
-
-    const countTd = entries.filter((e) => TD_STATUSES.includes(safeStr(e.status))).length;
-    const countGtdVideo = entries.filter((e) => safeStr(e.status) === "G-TD-Video").length;
-    const countVideo = entries.filter((e) => VIDEO_STATUS_CODES.includes(safeStr(e.status))).length;
-    if (countVideo > 0 && countGtdVideo === 0) {
-      warnings.push("Status Video ist nur zusammen mit mindestens einem G-TD-Video erlaubt.");
-    }
-    if (countVideo > 0 && countTd === 0) {
-      warnings.push("Status Video ist nur zusammen mit mindestens einem TD/TD-Vereins-Schirm erlaubt.");
-    }
-
-    const teachers = count(entries, ["Lehrer"]);
-    const students = count(entries, STUDENT_STATUSES);
-    if (teachers > 0 && students === 0) warnings.push("Ein Lehrer erfordert mindestens einen Schüler.");
-    if (teachers > 0 && students > 0 && teachers > 2 * students) {
-      warnings.push("Zu viele Lehrer: pro Schüler max. 2 Lehrer (Lehrer > 2×Schüler).");
-    }
-
-    const affTeachers = entries.filter((e) => safeStr(e.status).toUpperCase() === AFF_TEACHER_STATUS).length;
-    const affStudent1 = entries.filter((e) => safeStr(e.status).toUpperCase() === "SCHUELER-AFF-1").length;
-    const affStudent2 = entries.filter((e) => safeStr(e.status).toUpperCase() === "SCHUELER-AFF-2").length;
-    const requiredAffTeachers = affStudent1 + (2 * affStudent2);
-    if (affTeachers > 0 && requiredAffTeachers === 0) {
-      warnings.push("AFF-Lehrer erfordert mindestens einen AFF-Schüler (Schüler-AFF-1/2).");
-    }
-    if (requiredAffTeachers > 0 && affTeachers < requiredAffTeachers) {
-      warnings.push(`Zu wenige AFF-Lehrer: benötigt ${requiredAffTeachers}, vorhanden ${affTeachers}.`);
-    }
-
-    if (instructionWarnTwoTeachers) warnings.push("Achtung, zwei Lehrer für einen Schüler!");
 
     const duplicateGroups = findDuplicatePersonGroups();
     for (const group of duplicateGroups) {
       const personLabel = safeStr(group.displayName) || "Diese Person";
-      warnings.push(`${personLabel} ist mehrfach eingetragen. Wirklich mehrfach oder Korrektur?`);
+      warnings.push({
+        severity: "WARNING",
+        message: `${personLabel} ist mehrfach eingetragen. Wirklich mehrfach oder Korrektur?`,
+        seat_numbers: group.seats,
+        person_ids: group.personIds.map(Number).filter(Number.isSafeInteger),
+      });
     }
 
     if (lastMaxPayload && lastPayloadTotal) {
-      if (lastPayloadTotal > lastMaxPayload) warnings.push("Max. Nutzlast überschritten!");
-      else if (lastPayloadTotal > lastMaxPayload * 0.9) warnings.push("Nutzlast nahe am Limit (über 90%).");
+      if (lastPayloadTotal > lastMaxPayload) {
+        warnings.push({
+          severity: "WARNING",
+          message: "Max. Nutzlast überschritten!",
+        });
+      } else if (lastPayloadTotal > lastMaxPayload * 0.9) {
+        warnings.push({
+          severity: "WARNING",
+          message: "Nutzlast nahe am Limit (über 90%).",
+        });
+      }
     }
     return warnings;
   }
 
-  function applyGlobalWarnings(warnings) {
-    const container = qs("#load_warnings");
-    if (!container) return;
-    if (!warnings.length) {
-      container.classList.add("d-none");
-      container.innerHTML = "";
-      return;
+  function renderEditorFeedback(entries) {
+    const items = [...__validatorViolations, ...computeWarningFeedback(entries)];
+    if (__ruleValidationTransportError) {
+      items.push({
+        severity: "WARNING",
+        message: "Live-Regelprüfung ist nicht erreichbar; beim Speichern wird serverseitig geprüft.",
+      });
     }
-    container.classList.remove("d-none");
-    container.innerHTML = "<strong>Hinweise:</strong><ul></ul>";
-    const ul = container.querySelector("ul");
-    for (const msg of warnings) {
-      const li = document.createElement("li");
-      li.textContent = msg;
-      ul.appendChild(li);
+    validationFeedback.renderLoadValidationFeedback({
+      document,
+      container: qs("#load_warnings"),
+      items,
+      entries,
+    });
+  }
+
+  function getRuleValidationSnapshot() {
+    const entries = qsa(".seat-row[data-seat]").map((row) => {
+      const seat = safeInt(row.dataset.seat, 0);
+      const personId = safeStr(elPersonId(seat)?.value);
+      const status = safeStr(elStatus(seat)?.value);
+      if (!seat || !personId) return null;
+      return {
+        seat,
+        personId,
+        status,
+        height: safeStr(elHeight(seat)?.value),
+        gearRental: isStatusForbiddenForGearRental(status)
+          ? false
+          : getGearRentalForSeatSerialize(seat),
+      };
+    }).filter(Boolean);
+    return JSON.stringify({
+      entries,
+      loadHeight: safeStr(elLoadHeight()?.value),
+      actualDate: safeStr(qs('input[name="actual_date"]')?.value),
+      actualTime: safeStr(qs('input[name="actual_time_hm"]')?.value),
+      fuelRequired: safeStr(qs("#fuel_required")?.value),
+    });
+  }
+
+  function updateRuleValidationDirty() {
+    if (__ruleValidationBaseline !== null) {
+      __ruleValidationDirty =
+        getRuleValidationSnapshot() !== __ruleValidationBaseline;
     }
+  }
+
+  function scheduleRuleValidation(entries) {
+    if (__ruleValidationTimer !== null) {
+      window.clearTimeout(__ruleValidationTimer);
+    }
+    const requestId = ++__ruleValidationRequestId;
+    __ruleValidationTimer = window.setTimeout(async () => {
+      __ruleValidationTimer = null;
+      const loadId = getLoadIdFromFormAction();
+      if (!loadId) return;
+      try {
+        const response = await fetch(`/loads/api/${encodeURIComponent(loadId)}/rule-validation`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            entries: entries.map((entry) => ({
+              seat: entry.seat,
+              person_id: entry.personId,
+              status: entry.status,
+            })),
+            legacy: !__ruleValidationDirty,
+          }),
+        });
+        if (!response.ok) {
+          throw new Error(`Load-Regelprüfung HTTP ${response.status}`);
+        }
+        const result = await response.json();
+        if (!Array.isArray(result.violations)) {
+          throw new Error("Load-Regelprüfung lieferte keine violations-Liste.");
+        }
+        if (requestId !== __ruleValidationRequestId) return;
+        __validatorViolations = result.violations;
+        __ruleValidationTransportError = false;
+        renderEditorFeedback(collectEntriesFromDom());
+      } catch (error) {
+        if (requestId !== __ruleValidationRequestId) return;
+        __ruleValidationTransportError = true;
+        console.error("Live-Regelprüfung fehlgeschlagen:", error);
+        renderEditorFeedback(collectEntriesFromDom());
+      }
+    }, 180);
   }
 
   function applyHeightRowHighlight(entries) {
@@ -1523,9 +1575,9 @@ async function afterSeatChange({ refreshStatuses = true, immediateStatusRefresh 
     st.id = "load-editor-duplicate-person-styles";
     st.textContent = `
       .person-input.duplicate-person{
-        border-color:#dc3545 !important;
-        box-shadow:0 0 0 0.18rem rgba(220,53,69,0.2) !important;
-        background-color:#fff5f5;
+        border-color:var(--load-feedback-warning-border) !important;
+        box-shadow:0 0 0 0.18rem rgba(232,165,184,0.2) !important;
+        background-color:var(--load-feedback-warning-background);
       }
     `;
     document.head.appendChild(st);
@@ -1553,12 +1605,14 @@ async function afterSeatChange({ refreshStatuses = true, immediateStatusRefresh 
       if (!groupsByKey.has(key)) {
         groupsByKey.set(key, {
           seats: [],
+          personIds: [],
           displayName: displayName || "Diese Person"
         });
       }
 
       const group = groupsByKey.get(key);
       group.seats.push(seat);
+      if (pid && !group.personIds.includes(pid)) group.personIds.push(pid);
       if (!group.displayName && displayName) {
         group.displayName = displayName;
       }
@@ -1809,10 +1863,14 @@ function ensureSeatValidityHintStyles() {
       user-select:none;
       white-space:nowrap;
     }
-    .sv-ok{ background:#e8f7ea; color:#0f5132; border-color:rgba(15,81,50,0.18); }
-    .sv-bad{ background:#fdecea; color:#842029; border-color:rgba(132,32,41,0.18); }
-    .sv-warn{ background:#fff7e0; color:#664d03; border-color:rgba(102,77,3,0.18); }
-    .sv-note{ background:#eef2ff; color:#3730a3; border-color:rgba(55,48,163,0.18); }
+    .sv-ok,.sv-note{
+      background:var(--load-feedback-info-background); color:#245568; border-color:var(--load-feedback-info-border);
+    }
+    .sv-bad,.sv-warn{
+      background:var(--load-feedback-warning-background); color:#60414b; border-color:var(--load-feedback-warning-border);
+    }
+    .sv-ok::before,.sv-note::before{ content:"i"; font-weight:900; }
+    .sv-bad::before,.sv-warn::before{ content:"i"; font-weight:900; }
   `;
   document.head.appendChild(st);
 }
@@ -2090,7 +2148,7 @@ if (typeof window.bindSubmitGuard !== "function") {
       const entries = collectEntriesFromDom();
       const countTd = entries.filter((e) => TD_STATUSES.includes(safeStr(e.status))).length;
       const countGtdVideo = entries.filter((e) => safeStr(e.status) === "G-TD-Video").length;
-      const countVideo = entries.filter((e) => VIDEO_STATUS_CODES.includes(safeStr(e.status))).length;
+      const countVideo = entries.filter((e) => isVideoStatus(e.status)).length;
       if (countVideo > 0 && (countGtdVideo === 0 || countTd === 0)) {
         blocked = true;
         videoRuleBlocked = true;
@@ -3007,12 +3065,14 @@ document.addEventListener("drop", () => __clearDropPreview(), true);
   // 25) Live Update
   // ---------------------------------------------------------------------------
   function updateLiveLogic() {
+    updateRuleValidationDirty();
     const entries = collectEntriesFromDom();
     applySeatBlockHighlights(entries);
     computeInstructionTwoTeacherWarning(entries);
     applyHeightRowHighlight(entries);
     applyDuplicatePersonHighlights();
-    applyGlobalWarnings(computeWarnings(entries));
+    renderEditorFeedback(entries);
+    scheduleRuleValidation(entries);
   }
 
 
@@ -3275,6 +3335,11 @@ async function maybeAutoRestoreDraft() {
 // ---------------------------------------------------------------------------
 async function initEditor() {
   __pageLoadedAt = nowMs();
+  const form = getSaveForm();
+  if (form) {
+    form.addEventListener("input", updateRuleValidationDirty, true);
+    form.addEventListener("change", updateRuleValidationDirty, true);
+  }
   await loadStatusList();
   bindExtraSeatButton();
 
@@ -3367,11 +3432,13 @@ async function initEditor() {
 
     input.addEventListener("input", () => {
       evalInvalidPersonForSeat(seat);
+      updateLiveLogic();
       scheduleDraftSave();
     }, true);
 
     input.addEventListener("change", () => {
       evalInvalidPersonForSeat(seat);
+      updateLiveLogic();
       scheduleDraftSave();
     }, true);
 
@@ -3424,6 +3491,7 @@ async function initEditor() {
   bindAircraftSeatVisibility();
 
   // Draft Auto-Restore (vor Initial-Recalc!)
+  __ruleValidationBaseline = getRuleValidationSnapshot();
   await maybeAutoRestoreDraft();
 
   // Initial clamp + Recalc
@@ -3437,7 +3505,6 @@ async function initEditor() {
   await renderAllSeatValidityHints();
   autoAdjustLoadHeightToOccupiedMax({ force: false });
 
-  const form = getSaveForm();
   if (form) {
     form.addEventListener("input", () => scheduleDraftSave(), true);
     form.addEventListener("change", () => scheduleDraftSave(), true);

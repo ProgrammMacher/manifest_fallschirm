@@ -4,6 +4,7 @@ Extrahiert aus routes/load.py und anderen für Wiederverwendbarkeit.
 """
 
 from app.constants import STUDENT_STATUSES, TANDEM_GUEST_STATUSES, COST_STATUSES
+from app.helpers.status_code import classify_status_code
 
 # ============================================================
 # Parse-Utilities
@@ -73,8 +74,8 @@ def _is_teacher_specific_status(code: str, label: str) -> bool:
 
 
 def _is_aff_teacher_status(code: str) -> bool:
-    """Ist Status ein AFF-Lehrer?"""
-    return code.upper().startswith("AFF")
+    """Ist der kanonische Status ein AFF-Lehrer?"""
+    return "aff_teacher" in classify_status_code(code).groups
 
 
 def _aff_student_level(code: str) -> int:
@@ -89,8 +90,8 @@ def _aff_student_level(code: str) -> int:
 
 
 def _is_aff_student_status(code: str) -> bool:
-    """Ist Status ein AFF-Schüler (AFF0, AFF1, etc)?"""
-    return code.upper().startswith("AFF") and _aff_student_level(code) > 0
+    """Ist der kanonische Status ein AFF-Schüler?"""
+    return "aff_student" in classify_status_code(code).groups
 
 
 def _is_cost_status(code: str, label: str) -> bool:

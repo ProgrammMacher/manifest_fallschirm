@@ -16,6 +16,7 @@ from app.models.load import Load
 from app.models.billing_config import BillingPrice
 from app.helpers.status_code import normalize_status_code
 from app.constants import STUDENT_STATUSES, TANDEM_GUEST_STATUSES
+from app.services.load_rules import _aff_student_level, _is_aff_teacher_status
 
 
 # ============================================================
@@ -190,26 +191,6 @@ def _is_teacher_specific_status(code: str, label: str) -> bool:
         return False
     cu, lu = _status_text_parts(code, label)
     return "LEHRER" in cu or "LEHRER" in lu
-
-
-def _is_aff_teacher_status(code: str) -> bool:
-    return (code or "").strip().upper() == "AFF-LEHRER"
-
-
-def _aff_student_level(code: str) -> int:
-    raw = (code or "").strip().upper().replace("Ü", "UE")
-    compact = (
-        raw
-        .replace("_", "")
-        .replace("-", "")
-        .replace(" ", "")
-        .replace(".", "")
-    )
-    if "SCHUELERAFF2" in compact:
-        return 2
-    if "SCHUELERAFF1" in compact:
-        return 1
-    return 0
 
 
 def _is_aff_student_status(code: str) -> bool:

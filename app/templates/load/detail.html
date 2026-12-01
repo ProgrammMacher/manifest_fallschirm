@@ -10,14 +10,14 @@
 /* 🟦 TANDEM- & INSTRUCTION-FARBEN — IDENTISCH ZU LISTE/EDITOR */
 /* ========================================================= */
 .tandem-seat{
-  --tandem-bg:#e8f1ff;
-  --tandem-color:#0d6efd;
+  --tandem-bg:{{ BLOCK_COLOR_PALETTES.tandem.fallback.background }};
+  --tandem-color:{{ BLOCK_COLOR_PALETTES.tandem.fallback.border }};
   background:var(--tandem-bg) !important;
   border-left:6px solid var(--tandem-color) !important;
 }
 .instruction-seat{
-  --instr-bg:#fff7e0;
-  --instr-color:#e6c463;
+  --instr-bg:{{ BLOCK_COLOR_PALETTES.instruction.fallback.background }};
+  --instr-color:{{ BLOCK_COLOR_PALETTES.instruction.fallback.border }};
   background:var(--instr-bg) !important;
   border-left:6px solid var(--instr-color) !important;
 }
