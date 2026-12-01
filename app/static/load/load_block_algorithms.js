@@ -25,6 +25,7 @@ function isVideoStatus(code) {
 }
 
 export function computeTandemBlocks(entries) {
+  entries = entries.filter((entry) => !entry.isSpecialStatus);
   const guestsVideo = entries.filter((e) => e.status === "G-TD-Video").sort((a, b) => a.seat - b.seat);
   const guests = entries.filter((e) => e.status === "G-TD").sort((a, b) => a.seat - b.seat);
   const tds = entries.filter((e) => TD_STATUSES.includes(e.status)).sort((a, b) => a.seat - b.seat);
@@ -66,6 +67,7 @@ export function computeTandemBlocks(entries) {
 }
 
 export function computeInstructionBlocks(entries, tandemSeats) {
+  entries = entries.filter((entry) => !entry.isSpecialStatus);
   const teachers = entries
     .filter((e) => safeStr(e.status) === "Lehrer" && !tandemSeats.has(e.seat))
     .sort((a, b) => a.seat - b.seat);

@@ -93,14 +93,15 @@ pre {
                             {% set _ = load_errors.append("Doppelte Sitzbelegung") %}
                         {% endif %}
 
-                        {% set td = load.entries|selectattr("status_code", "in", ["TD","TD-Vereins-Schirm"])|list %}
-                        {% set gtd = load.entries|selectattr("status_code", "in", ["G-TD","G-TD-Video"])|list %}
+                        {% set status_entries = load.entries|rejectattr("pricing_special_status_id")|list %}
+                        {% set td = status_entries|selectattr("status_code", "in", ["TD","TD-Vereins-Schirm"])|list %}
+                        {% set gtd = status_entries|selectattr("status_code", "in", ["G-TD","G-TD-Video"])|list %}
                         {% if td|length > 0 and gtd|length == 0 %}
                             {% set _ = load_errors.append("TD ohne Tandemgast") %}
                         {% endif %}
 
-                        {% set has_teacher = load.entries|selectattr("status_code","equalto","Lehrer")|list %}
-                        {% set has_student = load.entries|selectattr("status_code","in",["Schüler","Schüler Ek 1","Schüler Ek 2","Schüler GK 6"])|list %}
+                        {% set has_teacher = status_entries|selectattr("status_code","equalto","Lehrer")|list %}
+                        {% set has_student = status_entries|selectattr("status_code","in",["Schüler","Schüler Ek 1","Schüler Ek 2","Schüler GK 6"])|list %}
                         {% if has_teacher and not has_student %}
                             {% set _ = load_errors.append("Lehrer ohne Schüler") %}
                         {% endif %}

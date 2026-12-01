@@ -49,7 +49,15 @@ def build_tandem_blocks(load):
             used_ids.add(x.id)
 
     tandem_entries = [e for e in entries if e.person_id is not None and e.seat is not None]
-    rule_entries = [RuleSeat(int(e.seat), int(e.person_id), e.status_code or "") for e in tandem_entries]
+    rule_entries = [
+        RuleSeat(
+            int(entry.seat),
+            int(entry.person_id),
+            entry.status_code or "",
+            is_special_status=getattr(entry, "pricing_special_status_id", None) is not None,
+        )
+        for entry in tandem_entries
+    ]
     by_rule_identity = {id(rule): entry for rule, entry in zip(rule_entries, tandem_entries)}
     tandem_blocks = assign_tandem_blocks(rule_entries, complete=False)
     if tandem_blocks is None:
@@ -102,6 +110,7 @@ def build_tandem_blocks(load):
             seat=int(entry.seat) if entry.seat is not None else 0,
             person_id=entry.person_id,
             status=entry.status_code or "",
+            is_special_status=getattr(entry, "pricing_special_status_id", None) is not None,
         )
         for entry in available_entries
     ]

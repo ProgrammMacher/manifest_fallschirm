@@ -101,6 +101,141 @@
   legacyTd.innerHTML = '<option value="TD-Vereins-Schirm" selected>TD-Vereins-Schirm</option>';
   t.populateStatusSelect(legacyTd, null, [{ code: "TD-Vereins-Schirm", label: "TD-Vereins-Schirm" }]);
   results.legacyTd = legacyTd.value;
+
+  const specialStatusSelect = document.createElement("select");
+  specialStatusSelect.id = "seat_1_status_code";
+  specialStatusSelect.innerHTML = '<option value="Verein" selected>Verein</option>';
+  document.body.appendChild(specialStatusSelect);
+  const specialStatusIdInput = document.createElement("input");
+  specialStatusIdInput.id = "seat_1_pricing_special_status_id";
+  document.body.appendChild(specialStatusIdInput);
+  t.setPricingSpecialStatusList([{ id: 17, name: "Ju-52" }]);
+  t.populateStatusSelect(
+    specialStatusSelect,
+    null,
+    [{ code: "Verein", label: "Verein" }]
+  );
+  const specialOption = Array.from(specialStatusSelect.options).find(
+    option => option.dataset.pricingSpecialStatusId === "17"
+  );
+  results.activeSpecialStatusInStatusSelect = !!specialOption && !specialOption.disabled;
+  results.specialStatusUsesSingleDropdown = (
+    t.setPricingSpecialStatusSelection(specialStatusSelect, "17") &&
+    specialStatusSelect.value === "__pricing_special_status__:17" &&
+    specialStatusIdInput.value === "17" &&
+    specialStatusSelect.options[specialStatusSelect.selectedIndex].textContent === "Ju-52"
+  );
+  const noStatusSelect = document.createElement("select");
+  noStatusSelect.id = "seat_2_status_code";
+  const noStatusIdInput = document.createElement("input");
+  noStatusIdInput.id = "seat_2_pricing_special_status_id";
+  document.body.appendChild(noStatusIdInput);
+  t.populateStatusSelect(noStatusSelect, null, [{ code: "Verein", label: "Verein" }]);
+  const noStatusSpecialOption = Array.from(noStatusSelect.options).find(
+    option => option.dataset.pricingSpecialStatusId === "17"
+  );
+  results.specialStatusSelectableWithoutPersonStatus = (
+    !!noStatusSpecialOption &&
+    !noStatusSpecialOption.disabled &&
+    t.setPricingSpecialStatusSelection(noStatusSelect, "17") &&
+    noStatusIdInput.value === "17" &&
+    noStatusSelect.value === "__pricing_special_status__:17"
+  );
+
+  const inactiveStatusSelect = document.createElement("select");
+  inactiveStatusSelect.id = "seat_3_status_code";
+  inactiveStatusSelect.innerHTML = '<option value="Verein" selected>Verein</option>';
+  const inactiveStatusIdInput = document.createElement("input");
+  inactiveStatusIdInput.id = "seat_3_pricing_special_status_id";
+  inactiveStatusIdInput.value = "18";
+  document.body.appendChild(inactiveStatusSelect);
+  document.body.appendChild(inactiveStatusIdInput);
+  t.populateStatusSelect(
+    inactiveStatusSelect,
+    null,
+    [{ code: "Verein", label: "Verein" }]
+  );
+  const inactiveOption = Array.from(inactiveStatusSelect.options).find(
+    option => option.dataset.pricingSpecialStatusId === "18"
+  );
+  results.inactiveSpecialStatusHiddenFromSelect = (
+    !inactiveOption &&
+    inactiveStatusSelect.value === "Verein" &&
+    inactiveStatusIdInput.value === "18"
+  );
+
+  const specialStatusCategories = [
+    ["Verein", "Verein", { is_member: true }],
+    ["Partner-Verein", "Partner-Verein", { is_partner_verein: true }],
+    ["Partnerverein-Schüler", "Schüler", { is_partner_verein: true, is_student: true }],
+    ["Gast", "Gast", {}],
+    ["Lehrer", "Lehrer", { is_teacher: true }],
+    ["Schüler", "Schüler", { is_student: true }],
+    ["Schüler mit unzulässigem Personenstatus", "Verein", { is_student: true }, false],
+    ["AFF-Schüler", "Schueler-Aff-1", { is_aff_student: true }],
+    ["AFF-Lehrer", "Aff-Lehrer", { is_aff_teacher: true }],
+    ["Mitflieger", "Mitflieger", { is_tandem_guest: true }],
+    ["TD", "TD", { is_tandemmaster: true }],
+    ["Video", "Video", { is_video: true }]
+  ];
+  const previousFetch = window.fetch;
+  results.specialStatusSelectableByCategory = {};
+  for (const [index, [category, baseStatus, personFlags, baseStatusShouldRemain = true]] of specialStatusCategories.entries()) {
+    const seat = 40 + index;
+    const personId = 1000 + index;
+    const selectedPerson = person({ id: personId, ...personFlags });
+    const categoryPersonId = document.createElement("input");
+    categoryPersonId.id = `seat_${seat}_person`;
+    categoryPersonId.value = String(personId);
+    const categorySelect = document.createElement("select");
+    categorySelect.id = `seat_${seat}_status_code`;
+    categorySelect.innerHTML =
+      `<option value="${baseStatus}" selected>${baseStatus}</option>`;
+    const categorySpecialId = document.createElement("input");
+    categorySpecialId.id = `seat_${seat}_pricing_special_status_id`;
+    categorySpecialId.value = "";
+    document.body.append(categoryPersonId, categorySelect, categorySpecialId);
+    t.populateStatusSelect(
+      categorySelect,
+      null,
+      [{ code: baseStatus, label: baseStatus }]
+    );
+    const selectableSpecial = Array.from(categorySelect.options).find(
+      option => option.dataset.pricingSpecialStatusId === "17"
+    );
+    const selectedSpecial = (
+      !!selectableSpecial &&
+      !selectableSpecial.disabled &&
+      t.setPricingSpecialStatusSelection(categorySelect, "17")
+    );
+
+    window.fetch = async (url) => {
+      if (url.startsWith("/loads/api/person/")) {
+        return { ok: true, json: async () => selectedPerson };
+      }
+      if (url.startsWith("/loads/api/status/list")) {
+        return {
+          ok: true,
+          json: async () => [{ code: baseStatus, label: baseStatus }]
+        };
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    };
+    await t.applyStatusFilterForSeat(seat);
+    const activeOption = Array.from(categorySelect.options).find(
+      option => option.dataset.pricingSpecialStatusId === "17"
+    );
+    results.specialStatusSelectableByCategory[category] = (
+      selectedSpecial &&
+      !!activeOption &&
+      !activeOption.disabled &&
+      categorySelect.value === "__pricing_special_status__:17" &&
+      Array.from(categorySelect.options).some(option => option.value === baseStatus) === baseStatusShouldRemain &&
+      categorySpecialId.value === "17"
+    );
+  }
+  window.fetch = previousFetch;
+
   t.setPayloadState(95, 50);
   results.payloadWarnings = t.computeWarnings([]);
   results.tandemWarnings = t.computeWarnings(entries);
@@ -150,12 +285,44 @@
     el.dataset.seat = seat;
     el.dataset.personId = personId;
     el.dataset.status = status;
+    el.dataset.blockStatus = status;
     viewScope.appendChild(el);
     return { seat, el };
   });
   document.body.appendChild(viewScope);
+  const specialViewScope = document.createElement("div");
+  specialViewScope.dataset.blockScope = "load";
+  const specialViewEntries = [
+    [1, "11", "Lehrer"],
+    [2, "12", "Schüler"],
+    [3, "13", "G-TD"],
+    [4, "14", "TD"]
+  ].map(([seat, personId, status]) => {
+    const el = document.createElement("div");
+    el.dataset.blockEntry = "1";
+    el.dataset.seat = seat;
+    el.dataset.personId = personId;
+    el.dataset.status = "";
+    el.dataset.blockStatus = status;
+    el.dataset.specialStatus = "1";
+    specialViewScope.appendChild(el);
+    return { seat, el };
+  });
+  document.body.appendChild(specialViewScope);
+  window.addEventListener("error", event => {
+    results.viewErrors = String(event.message || event.error || "window error");
+  });
+  window.addEventListener("unhandledrejection", event => {
+    results.viewErrors = String(event.reason || "unhandled rejection");
+  });
+  window.requestAnimationFrame = callback => {
+    callback(performance.now());
+    return 0;
+  };
   const viewScript = document.createElement("script");
   viewScript.src = "load_blocks_view.js";
+  viewScript.onload = () => { results.viewScriptLoaded = true; };
+  viewScript.onerror = () => { results.viewScriptError = "script failed to load"; };
   document.body.appendChild(viewScript);
   const viewDeadline = Date.now() + 10000;
   while (!viewEntries[0].el.classList.contains("instruction-seat-1") && Date.now() < viewDeadline) {
@@ -164,6 +331,14 @@
   results.viewSharedAffColors = Object.fromEntries(
     viewEntries.map(({ seat, el }) => [seat, colorClasses(el)])
   );
+  results.viewSpecialStatusColors = Object.fromEntries(
+    specialViewEntries.map(({ seat, el }) => [seat, colorClasses(el)])
+  );
+  results.viewScriptState = {
+    loaded: results.viewScriptLoaded,
+    error: results.viewScriptError || null,
+    scopes: document.querySelectorAll("[data-block-scope='load']").length
+  };
 
   const feedbackHost = document.createElement("div");
   feedbackHost.innerHTML = `

@@ -45,11 +45,18 @@
     const out = [];
     nodes.forEach((el) => {
       const seat = parseInt(el.dataset.seat || "", 10);
-      const status = (el.dataset.status || "").trim();
+      const status = (el.dataset.blockStatus || el.dataset.status || "").trim();
       const personId = (el.dataset.personId || "").trim();
       const height = parseInt(el.dataset.height || "0", 10);
       if (!Number.isFinite(seat) || !status) return;
-      out.push({ seat, status, personId, height, el });
+      out.push({
+        seat,
+        status,
+        personId,
+        height,
+        isSpecialStatus: el.dataset.specialStatus === "1",
+        el,
+      });
     });
     out.sort((a, b) => a.seat - b.seat);
     return out;

@@ -29,6 +29,7 @@ from app.models.billing_config import (
     BillingPricePeriod,
     BillingOrgaRule,  # ✅ NEU
 )
+from app.models.pricing_special_status import PricingSpecialStatusPrice
 from app.helpers.status_code import normalize_status_code
 from app.constants import (
     STUDENT_STATUSES,
@@ -536,6 +537,16 @@ class BillingService:
         if not load:
             return Decimal("0.00")
 
+        special_status_id = getattr(entry, "pricing_special_status_id", None)
+        if special_status_id is not None:
+            snapshot_price = getattr(
+                entry,
+                "pricing_special_status_price_snapshot_eur",
+                None,
+            )
+            if snapshot_price is not None:
+                return Decimal(str(snapshot_price))
+
         # Tag aus Load-Zeit ableiten (Fachregel: actual_time primär)
         dt = (
             getattr(load, "actual_time", None)
@@ -556,6 +567,18 @@ class BillingService:
 
         if not period:
             return Decimal("0.00")
+
+        if special_status_id is not None:
+            special_price = PricingSpecialStatusPrice.query.filter_by(
+                period_id=period.id,
+                special_status_id=int(special_status_id),
+                height_m=int(getattr(entry, "height_m", 0) or 0),
+            ).first()
+            return (
+                Decimal(str(special_price.price_eur))
+                if special_price is not None
+                else Decimal("0.00")
+            )
 
         # ✅ Statuscode kanonisieren (Preismatrix speichert canonical codes)
         code = normalize_status_code(getattr(entry, "status_code", "") or "")
@@ -1154,6 +1177,11 @@ class BillingService:
             price_source_vat_rate = calc["price_source_vat_rate"]
             effective_amount = calc["effective_amount"]
             net, vat = calc["net"], calc["vat"]
+            special_status_name = (
+                getattr(entry, "pricing_special_status_name_snapshot", None)
+                or getattr(getattr(entry, "pricing_special_status", None), "name", None)
+            )
+            description = f"Sprung {entry.height_m} m – {entry.status_code}"
 
             db.session.add(
                 InvoiceItem(
@@ -1163,7 +1191,15 @@ class BillingService:
                     vat_rate=vat_rate,
                     net_amount=net,
                     vat_amount=vat,
-                    description=f"Sprung {entry.height_m} m – {entry.status_code}",
+                    description=description,
+                    pricing_special_status_id=getattr(
+                        entry, "pricing_special_status_id", None
+                    ),
+                    pricing_special_status_name_snapshot=(
+                        special_status_name
+                        if getattr(entry, "pricing_special_status_id", None) is not None
+                        else None
+                    ),
                     price_source_eur=price_source_eur,
                     price_source_vat_rate=price_source_vat_rate,
                     ku_credit_payout_basis=payout_basis,

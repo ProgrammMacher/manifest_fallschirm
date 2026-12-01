@@ -585,7 +585,7 @@ th.resizable:hover::after {
                     {% endif %}
                   {% endif %}
                 {% endfor %}
-                {% if (not css_class) and e.status_code in ["Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler GK 6", "Schueler-Aff-1", "Schueler-Aff-2"] %}
+                {% if (not css_class) and (e.pricing_special_status_id is none) and e.status_code in ["Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler GK 6", "Schueler-Aff-1", "Schueler-Aff-2"] %}
                   {% set css_class = "instruction-seat instruction-seat-1" %}
                 {% endif %}
 
@@ -600,7 +600,9 @@ th.resizable:hover::after {
 				<div class="person-block {{ css_class }} {{ payment_class }}"
 					 data-block-entry="1"
 					 data-seat="{{ e.seat }}"
-					 data-status="{{ e.status_code }}"
+					 data-status="{{ '' if e.pricing_special_status_id else e.status_code }}"
+					 data-block-status="{{ e.status_code }}"
+					 data-special-status="{{ 1 if e.pricing_special_status_id else 0 }}"
 					 data-person-id="{{ e.person_id }}"
 					 data-person-name="{{ e.person.full_name }}"
 					 data-height="{{ e.height_m }}"

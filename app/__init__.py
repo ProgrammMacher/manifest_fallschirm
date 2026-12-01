@@ -418,6 +418,10 @@ def create_app():
     from app.models.status_definition import StatusDefinition
     from app.models.flugplatz import Flugplatz
     from app.models.billing_config import BillingPrice, BillingPricePeriod
+    from app.models.pricing_special_status import (
+        PricingSpecialStatus,
+        PricingSpecialStatusPrice,
+    )
     from app.models.email_config import EmailConfig
     from app.models.email_send_log import EmailSendLog
     from app.models.invoice import Invoice

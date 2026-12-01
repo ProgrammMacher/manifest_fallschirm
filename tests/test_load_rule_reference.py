@@ -30,9 +30,12 @@ def browser_results(tmp_path_factory):
       personAllowedForStatus, isAffStudentStatus, isAuffuellerAllowedForSeat,
       getBaseSeatCount, setExtraSeatsUiCount, getExtraSeatsUiCount,
       setLoadHeightValue, populateStatusSelect, computeWarnings, loadSeatStatusList,
+      applyStatusFilterForSeat,
       resolveAffectedSeats: validationFeedback.resolveAffectedSeats,
       renderLoadValidationFeedback: validationFeedback.renderLoadValidationFeedback,
-      setPayloadState: (total, max) => { lastPayloadTotal = total; lastMaxPayload = max; }
+      setPayloadState: (total, max) => { lastPayloadTotal = total; lastMaxPayload = max; },
+      setPricingSpecialStatusList: (items) => { pricingSpecialStatusList = items; },
+      setPricingSpecialStatusSelection
     };
 """
     source = source.replace(marker, hook + marker)
@@ -245,6 +248,27 @@ def test_validation_feedback_browser_marks_priorities_and_navigates(browser_resu
     assert browser_results["navigationHighlightCleared"] is True
     assert browser_results["scrolledSeat"] == 1
     assert browser_results["focusedSeat"] == 1
+
+
+def test_special_status_options_bypass_person_status_filter(browser_results):
+    assert browser_results["activeSpecialStatusInStatusSelect"] is True
+    assert browser_results["specialStatusUsesSingleDropdown"] is True
+    assert browser_results["specialStatusSelectableWithoutPersonStatus"] is True
+    assert browser_results["inactiveSpecialStatusHiddenFromSelect"] is True
+    assert browser_results["specialStatusSelectableByCategory"] == {
+        "Verein": True,
+        "Partner-Verein": True,
+        "Partnerverein-Schüler": True,
+        "Gast": True,
+        "Lehrer": True,
+        "Schüler": True,
+        "Schüler mit unzulässigem Personenstatus": True,
+        "AFF-Schüler": True,
+        "AFF-Lehrer": True,
+        "Mitflieger": True,
+        "TD": True,
+        "Video": True,
+    }
 
 
 def test_interrupted_blocks_and_colors_reference(browser_results):
@@ -463,6 +487,117 @@ def test_paid_seat_is_not_overwritten(load_app):
     assert status == "completed"
 
 
+def test_load_editor_uses_one_status_select_for_special_statuses(load_app):
+    load = new_load(load_app)
+    client = load_app[0].test_client()
+    with client.session_transaction() as session:
+        session["is_admin"] = True
+
+    html = client.get(f"/loads/{load.id}/edit").get_data(as_text=True)
+    status_select = re.search(
+        r'<select\b[^>]*id="seat_1_status_code"[^>]*>',
+        html,
+        re.DOTALL,
+    )
+    special_id_input = re.search(
+        r'<input\b[^>]*name="seat_1_pricing_special_status_id"[^>]*>',
+        html,
+        re.DOTALL,
+    )
+    assert status_select and "status-select" in status_select.group()
+    assert 'id="seat_1_pricing_special_status_select"' not in html
+    assert special_id_input is not None
+
+
+@pytest.mark.parametrize("special_name", ["Ju-52", "DC-3", "Lehrer"])
+def test_saving_special_status_skips_person_status_rules(load_app, special_name):
+    from app import db
+    from app.models.load_entry import LoadEntry
+    from app.models.pricing_special_status import PricingSpecialStatus
+
+    app, _, _ = load_app
+    student = person(is_student=True)
+    load = new_load(load_app)
+    special = PricingSpecialStatus(name=special_name)
+    db.session.add(special)
+    db.session.commit()
+
+    client = app.test_client()
+    with client.session_transaction() as session:
+        session["is_admin"] = True
+    response = client.post(
+        f"/loads/{load.id}/save",
+        data={
+            "height_m": "3000",
+            "fuel_required": "0",
+            "extra_seats_ui": "0",
+            "seat_1_person": str(student.id),
+            "seat_1_status_code": f"__pricing_special_status__:{special.id}",
+            "seat_1_pricing_special_status_id": str(special.id),
+            "seat_1_height_m": "3000",
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 302
+
+    entry = LoadEntry.query.filter_by(load_id=load.id, seat=1).one()
+    assert entry.status_code == special_name
+    assert entry.pricing_special_status_id == special.id
+    assert entry.pricing_special_status_name_snapshot == special_name
+
+
+def test_special_statuses_are_preserved_but_excluded_from_rules_and_blocks():
+    from app.services.load_rules import (
+        LoadValidationState,
+        RuleSeat,
+        validate_complete_load,
+    )
+    from app.services.tandem_block_service import build_tandem_blocks
+
+    names = [
+        "Ju-52",
+        "DC-3",
+        "Lehrer",
+        "Schüler",
+        "Aff-Lehrer",
+        "Schueler-Aff-1",
+        "G-TD",
+        "TD",
+        "G-TD-Video",
+        "Video",
+    ]
+    entries = [
+        SimpleNamespace(
+            id=index,
+            seat=index,
+            person_id=index,
+            status_code=name,
+            pricing_special_status_id=index,
+        )
+        for index, name in enumerate(names, start=1)
+    ]
+    rule_seats = [
+        RuleSeat(
+            entry.seat,
+            entry.person_id,
+            entry.status_code,
+            is_special_status=True,
+        )
+        for entry in entries
+    ]
+
+    validation = validate_complete_load(
+        rule_seats,
+        base_capacity=len(entries),
+        legacy=False,
+    )
+    blocks = build_tandem_blocks(SimpleNamespace(entries=entries))
+
+    assert validation.state is LoadValidationState.VALID
+    assert [entry.status for entry in validation.entries] == names
+    assert all(block["type"] == "single" for block in blocks)
+
+
 def test_paid_seat_requested_state_is_validated(load_app):
     from app import db
     from app.models.load_entry import LoadEntry
@@ -500,4 +635,10 @@ def test_aff_person_rules_browser_matches_server(browser_results):
         "2": ["instruction-seat-1"],
         "3": ["instruction-seat-1"],
         "4": [],
-    }, browser_results.get("viewErrors")
+    }, (browser_results.get("viewErrors"), browser_results.get("viewScriptState"))
+    assert browser_results["viewSpecialStatusColors"] == {
+        "1": [],
+        "2": [],
+        "3": [],
+        "4": [],
+    }

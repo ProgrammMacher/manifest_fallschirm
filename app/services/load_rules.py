@@ -41,6 +41,7 @@ class RuleSeat:
     seat: int
     person_id: Optional[int]
     status: str
+    is_special_status: bool = False
 
 
 @dataclass(frozen=True)
@@ -293,12 +294,15 @@ def validate_complete_load(
 ) -> CompleteLoadValidationResult:
     """Evaluate centralized load rules and preserve an input snapshot."""
     entry_snapshot = tuple(entries)
+    rule_entries = tuple(
+        entry for entry in entry_snapshot if not entry.is_special_status
+    )
     violations: tuple[LoadRuleViolation, ...] = ()
     teacher_entries = tuple(
-        entry for entry in entry_snapshot if entry.status == TEACHER_STATUS
+        entry for entry in rule_entries if entry.status == TEACHER_STATUS
     )
     student_entries = tuple(
-        entry for entry in entry_snapshot if entry.status in STUDENT_STATUSES
+        entry for entry in rule_entries if entry.status in STUDENT_STATUSES
     )
     has_teacher = bool(teacher_entries)
     has_student = bool(student_entries)
@@ -312,8 +316,8 @@ def validate_complete_load(
             ),
         )
 
-    count_teacher = sum(entry.status == TEACHER_STATUS for entry in entry_snapshot)
-    count_students = sum(entry.status in STUDENT_STATUSES for entry in entry_snapshot)
+    count_teacher = sum(entry.status == TEACHER_STATUS for entry in rule_entries)
+    count_students = sum(entry.status in STUDENT_STATUSES for entry in rule_entries)
     has_instruction_block = count_teacher > 0 and count_students > 0
     if not legacy and count_teacher > 2 * count_students:
         violations += (
@@ -330,12 +334,12 @@ def validate_complete_load(
     if legacy and count_teacher and count_students:
         student_seats = tuple(
             int(entry.seat)
-            for entry in entry_snapshot
+            for entry in rule_entries
             if entry.status in STUDENT_STATUSES
         )
         for teacher_seat in sorted(
             int(entry.seat)
-            for entry in entry_snapshot
+            for entry in rule_entries
             if entry.status == TEACHER_STATUS
         ):
             if not any(
@@ -388,34 +392,34 @@ def validate_complete_load(
             ),
         )
 
-    count_g_td = sum(entry.status == "G-TD" for entry in entry_snapshot)
-    count_g_td_video = sum(entry.status == "G-TD-Video" for entry in entry_snapshot)
+    count_g_td = sum(entry.status == "G-TD" for entry in rule_entries)
+    count_g_td_video = sum(entry.status == "G-TD-Video" for entry in rule_entries)
     count_td = sum(
         entry.status in ("TD", "TD-Vereins-Schirm")
-        for entry in entry_snapshot
+        for entry in rule_entries
     )
-    count_video = sum(entry.status in ("Video", "Videomann") for entry in entry_snapshot)
+    count_video = sum(entry.status in ("Video", "Videomann") for entry in rule_entries)
     tandem_role_entries = tuple(
         entry
-        for entry in entry_snapshot
+        for entry in rule_entries
         if entry.status in {
             "G-TD", "G-TD-Video", "TD", "TD-Vereins-Schirm",
             "Video", "Videomann",
         }
     )
     tandem_video_entries = tuple(
-        entry for entry in entry_snapshot
+        entry for entry in rule_entries
         if entry.status in ("G-TD-Video", "Video", "Videomann")
     )
     video_guest_entries = tuple(
-        entry for entry in entry_snapshot if entry.status == "G-TD-Video"
+        entry for entry in rule_entries if entry.status == "G-TD-Video"
     )
     video_entries = tuple(
-        entry for entry in entry_snapshot
+        entry for entry in rule_entries
         if entry.status in ("Video", "Videomann")
     )
     tandem_pilot_entries = tuple(
-        entry for entry in entry_snapshot
+        entry for entry in rule_entries
         if entry.status in ("TD", "TD-Vereins-Schirm")
     )
     total_tandem_guests = count_g_td + count_g_td_video
@@ -466,7 +470,7 @@ def validate_complete_load(
                 block_type="tandem-video",
             ),
         )
-    if not legacy and match_tandem_blocks(entry_snapshot) is None:
+    if not legacy and match_tandem_blocks(rule_entries) is None:
         tandem_person_counts: dict[int, int] = {}
         for entry in tandem_role_entries:
             if entry.person_id is not None:
@@ -492,15 +496,15 @@ def validate_complete_load(
         )
 
     aff_teacher_entries = tuple(
-        entry for entry in entry_snapshot
+        entry for entry in rule_entries
         if _is_aff_teacher_status(entry.status)
     )
     aff_student_1_entries = tuple(
-        entry for entry in entry_snapshot
+        entry for entry in rule_entries
         if _aff_student_level(entry.status) == 1
     )
     aff_student_2_entries = tuple(
-        entry for entry in entry_snapshot
+        entry for entry in rule_entries
         if _aff_student_level(entry.status) == 2
     )
     aff_student_entries = aff_student_1_entries + aff_student_2_entries
@@ -570,7 +574,7 @@ def validate_complete_load(
                 ),
             )
 
-    if not legacy and assign_aff_blocks(entry_snapshot, complete=True) is None:
+    if not legacy and assign_aff_blocks(rule_entries, complete=True) is None:
         violations += (
             _load_rule_violation(
                 code="aff_assignment_invalid",
@@ -580,7 +584,7 @@ def validate_complete_load(
         )
 
     violations += _validate_filler_rules(
-        entry_snapshot,
+        rule_entries,
         base_capacity,
         legacy=legacy,
         has_tandem_block=has_tandem_block,
@@ -608,6 +612,7 @@ def assign_tandem_blocks(
     entries: Sequence[RuleSeat], *, complete: bool = True,
 ) -> Optional[list[tuple[RuleSeat, ...]]]:
     """Findet eine moeglichst vollstaendige, personenverschiedene Zuordnung."""
+    entries = tuple(entry for entry in entries if not entry.is_special_status)
     normalized = [(entry, normalize_status_code(entry.status)) for entry in entries]
     guests = sorted(
         ((entry, status) for entry, status in normalized if status in {"G-TD", "G-TD-Video"}),
@@ -674,6 +679,7 @@ def match_tandem_blocks(entries: Sequence[RuleSeat]) -> Optional[list[tuple[int,
 def assign_aff_blocks(
     entries: Sequence[RuleSeat], *, complete: bool = False,
 ) -> Optional[list[tuple[RuleSeat, ...]]]:
+    entries = tuple(entry for entry in entries if not entry.is_special_status)
     normalized = [(entry, normalize_status_code(entry.status)) for entry in entries]
     students = sorted(
         ((entry, status) for entry, status in normalized if status in {"Schueler-Aff-1", "Schueler-Aff-2"}),
@@ -740,6 +746,7 @@ def assign_aff_blocks(
 
 def assign_instruction_blocks(entries: Sequence[RuleSeat]) -> InstructionAssignment:
     """Assign regular students to nearby teachers in the supplied seat order."""
+    entries = tuple(entry for entry in entries if not entry.is_special_status)
     teachers = [
         entry for entry in entries
         if entry.status.strip().upper() == TEACHER_STATUS.upper()

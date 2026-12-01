@@ -25,6 +25,23 @@ class LoadEntry(db.Model):
     )
     status_definition = db.relationship("StatusDefinition", back_populates="load_entries")
 
+    pricing_special_status_id = db.Column(
+        db.Integer,
+        db.ForeignKey("pricing_special_status.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
+    pricing_special_status = db.relationship(
+        "PricingSpecialStatus",
+        back_populates="load_entries",
+        lazy="selectin",
+    )
+    pricing_special_status_name_snapshot = db.Column(db.String(100), nullable=True)
+    pricing_special_status_price_snapshot_eur = db.Column(
+        db.Numeric(10, 2),
+        nullable=True,
+    )
+
     invoice_items = db.relationship(
         "InvoiceItem",
         back_populates="load_entry",
@@ -104,9 +121,11 @@ class LoadEntry(db.Model):
 # ---------------------------------------------------------
 @event.listens_for(LoadEntry, "before_insert")
 def _normalize_status_before_insert(mapper, connection, target: LoadEntry):
-    target.status_code = normalize_status_code(target.status_code)
+    if target.pricing_special_status_id is None and target.pricing_special_status is None:
+        target.status_code = normalize_status_code(target.status_code)
 
 
 @event.listens_for(LoadEntry, "before_update")
 def _normalize_status_before_update(mapper, connection, target: LoadEntry):
-    target.status_code = normalize_status_code(target.status_code)
+    if target.pricing_special_status_id is None and target.pricing_special_status is None:
+        target.status_code = normalize_status_code(target.status_code)

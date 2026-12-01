@@ -173,6 +173,9 @@
     <div class="summary-item">
       Orga-Modus: <strong>{{ orga.mode }}</strong>
     </div>
+    <div class="summary-item">
+      Sonderstatus: <strong>{{ special_status_rows|length }}</strong>
+    </div>
   </div>
 
   <h2>Sprungpreise (Brutto) und MwSt</h2>
@@ -205,6 +208,35 @@
       {% endfor %}
     </tbody>
   </table>
+
+  {% if special_status_rows %}
+  <h2>Sonderstatus (Preis-Overrides, Brutto)</h2>
+  <table>
+    <thead>
+      <tr>
+        <th style="width:34%;">Sonderstatus</th>
+        {% for h in heights %}
+          <th class="text-end">{{ h }} m</th>
+        {% endfor %}
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in special_status_rows %}
+      <tr>
+        <td class="status-cell">
+          <strong>{{ row.name }}</strong>
+        </td>
+        {% for h in heights %}
+          <td class="text-end">{{ '{:,.2f}'.format(row.prices[h]).replace(',', 'X').replace('.', ',').replace('X', '.') }} EUR</td>
+        {% endfor %}
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <div class="footer-note">
+    Sonderstatus überschreiben ausschließlich den Bruttopreis. MwSt und Personenklassifikation richten sich weiterhin nach dem normalen Status.
+  </div>
+  {% endif %}
 
   <h2>Schirmmiete</h2>
   <table>

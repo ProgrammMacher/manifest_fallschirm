@@ -8,7 +8,7 @@ import os
 import base64
 
 from flask import Blueprint, request, render_template, redirect, url_for, flash, session, current_app, make_response
-from sqlalchemy import text
+from sqlalchemy import or_, text
 
 from app import db, now_local
 from app.models.flugplatz import Flugplatz
@@ -33,6 +33,10 @@ from app.models.invoice import Invoice
 from app.models.invoice_item import InvoiceItem
 from app.models.load_entry import LoadEntry
 from app.models.load import Load  # benötigt pricing_model_id im Load-Model
+from app.models.pricing_special_status import (
+    PricingSpecialStatus,
+    PricingSpecialStatusPrice,
+)
 from app.helpers.pdf_runtime import ensure_weasyprint_pdf_runtime
 from app.services.billing_service import _image_to_data_uri
 
@@ -324,6 +328,102 @@ def _find_used_price_conflicts(period_id: int, form) -> List[str]:
     return conflicts
 
 
+def _used_special_status_price_keys(period_id: int) -> Set[Tuple[int, int]]:
+    """Sonderpreise abgeschlossener Loads oder nicht stornierter Rechnungen sperren."""
+    completed_load_rows = (
+        db.session.query(
+            LoadEntry.pricing_special_status_id,
+            LoadEntry.height_m,
+        )
+        .join(Load, Load.id == LoadEntry.load_id)
+        .filter(
+            Load.pricing_model_id == period_id,
+            Load.status == "completed",
+            LoadEntry.pricing_special_status_id.is_not(None),
+        )
+        .distinct()
+        .all()
+    )
+    invoiced_rows = (
+        db.session.query(
+            LoadEntry.pricing_special_status_id,
+            LoadEntry.height_m,
+        )
+        .select_from(Invoice)
+        .join(InvoiceItem, InvoiceItem.invoice_id == Invoice.id)
+        .join(LoadEntry, LoadEntry.id == InvoiceItem.load_entry_id)
+        .join(Load, Load.id == LoadEntry.load_id)
+        .filter(
+            Invoice.is_deleted.is_(False),
+            Load.pricing_model_id == period_id,
+            LoadEntry.pricing_special_status_id.is_not(None),
+        )
+        .distinct()
+        .all()
+    )
+    return {
+        (int(status_id), int(height_m))
+        for status_id, height_m in (*completed_load_rows, *invoiced_rows)
+        if status_id is not None and height_m is not None
+    }
+
+
+def _special_status_use_reason(special_status: PricingSpecialStatus) -> Optional[str]:
+    status_id = int(special_status.id)
+    name = special_status.name
+    status_snapshot_filter = or_(
+        LoadEntry.pricing_special_status_id == status_id,
+        LoadEntry.pricing_special_status_name_snapshot == name,
+    )
+    invoice = InvoiceItem.query.join(
+        Invoice, Invoice.id == InvoiceItem.invoice_id
+    )
+    if invoice.filter(
+        InvoiceItem.pricing_special_status_id == status_id
+    ).first():
+        return "Rechnung"
+    if invoice.filter(
+        InvoiceItem.pricing_special_status_name_snapshot == name
+    ).first():
+        return "Rechnungssnapshot"
+    load_entry_invoice = (
+        db.session.query(InvoiceItem.id)
+        .join(Invoice, Invoice.id == InvoiceItem.invoice_id)
+        .join(LoadEntry, LoadEntry.id == InvoiceItem.load_entry_id)
+        .filter(status_snapshot_filter)
+        .first()
+    )
+    if load_entry_invoice:
+        return "Rechnung"
+    completed_load_reference = (
+        db.session.query(LoadEntry.id)
+        .join(Load, Load.id == LoadEntry.load_id)
+        .filter(status_snapshot_filter, Load.status == "completed")
+        .first()
+    )
+    if completed_load_reference:
+        return "abgeschlossenes Load"
+    price_snapshot_reference = (
+        db.session.query(LoadEntry.id)
+        .join(Load, Load.id == LoadEntry.load_id)
+        .filter(
+            status_snapshot_filter,
+            LoadEntry.pricing_special_status_price_snapshot_eur.is_not(None),
+        )
+        .first()
+    )
+    if price_snapshot_reference:
+        return "Preissnapshot"
+    return None
+
+
+def _detach_special_status_load_entries(status_id: int) -> None:
+    LoadEntry.query.filter_by(pricing_special_status_id=status_id).update(
+        {LoadEntry.pricing_special_status_id: None},
+        synchronize_session=False,
+    )
+
+
 def _find_inconsistent_ku_payout_basis(period_id: int, statuses: Optional[Dict[str, StatusDefinition]] = None) -> List[Dict[str, object]]:
     """Findet innerhalb derselben Periode inkonsistente KU-Vergütungsregeln pro Status."""
     rows = BillingPrice.query.filter_by(period_id=period_id).all()
@@ -364,6 +464,12 @@ def _find_inconsistent_ku_payout_basis(period_id: int, statuses: Optional[Dict[s
 def pricing_matrix():
     periods_all = BillingPricePeriod.query.order_by(BillingPricePeriod.valid_from.desc()).all()
     periods = periods_all
+    show_inactive_special_statuses = (
+        request.args.get("show_inactive_special_statuses") == "1"
+    )
+    has_inactive_special_statuses = PricingSpecialStatus.query.filter(
+        PricingSpecialStatus.is_active.is_(False)
+    ).first() is not None
     today = date.today()
     period_by_id = {p.id: p for p in periods}
 
@@ -476,12 +582,21 @@ def pricing_matrix():
     used_vat_codes: Set[str] = set()
     orga_price_locked = False
     payout_basis_inconsistencies: List[Dict[str, object]] = []
+    special_prices_map: Dict[Tuple[int, int], PricingSpecialStatusPrice] = {}
+    special_used_price_keys: Set[Tuple[int, int]] = set()
 
     if selected_period_id:
         prices_map = _load_prices_map(selected_period_id)
         used_price_keys = _used_price_key_tokens(selected_period_id)
         used_vat_codes = _used_vat_status_codes(selected_period_id)
         orga_price_locked = _orga_price_is_used_by_invoices(selected_period_id)
+        special_prices_map = {
+            (int(row.special_status_id), int(row.height_m)): row
+            for row in PricingSpecialStatusPrice.query.filter_by(
+                period_id=selected_period_id
+            ).all()
+        }
+        special_used_price_keys = _used_special_status_price_keys(selected_period_id)
         payout_basis_inconsistencies = _find_inconsistent_ku_payout_basis(selected_period_id, statuses)
         if payout_basis_inconsistencies:
             status_labels = ", ".join(item["label"] for item in payout_basis_inconsistencies)
@@ -568,6 +683,35 @@ def pricing_matrix():
                 row["prices"][h] = Decimal("0.00")
         matrix[code] = row
 
+    special_matrix = []
+    special_status_query = PricingSpecialStatus.query
+    if not show_inactive_special_statuses:
+        special_status_query = special_status_query.filter(
+            PricingSpecialStatus.is_active.is_(True)
+        )
+    special_statuses = special_status_query.order_by(
+        PricingSpecialStatus.is_active.desc(),
+        PricingSpecialStatus.name.asc(),
+    ).all()
+    for special_status in special_statuses:
+        special_matrix.append({
+            "status": special_status,
+            "use_reason": _special_status_use_reason(special_status),
+            "prices": {
+                height_m: (
+                    special_prices_map[(special_status.id, int(height_m))].price_eur
+                    if (special_status.id, int(height_m)) in special_prices_map
+                    else Decimal("0.00")
+                )
+                for height_m in VALID_HEIGHTS
+            },
+            "locked_heights": {
+                height_m
+                for height_m in VALID_HEIGHTS
+                if (special_status.id, int(height_m)) in special_used_price_keys
+            },
+        })
+
     orga_rules: Dict[str, bool] = {}
     if selected_period_id:
         rules = BillingOrgaRule.query.filter_by(period_id=selected_period_id).all()
@@ -589,6 +733,7 @@ def pricing_matrix():
         active_work_period_id=active_work_period_id,
         active_work_period=active_work_period,
         matrix=matrix,
+        special_matrix=special_matrix,
         used_price_keys=used_price_keys,
         used_vat_codes=used_vat_codes,
         orga_price_locked=orga_price_locked,
@@ -606,7 +751,133 @@ def pricing_matrix():
         expired_on="",
         no_active_matrix=no_active_matrix,
         expired_periods_exist=expired_periods_exist,
+        show_inactive_special_statuses=show_inactive_special_statuses,
+        has_inactive_special_statuses=has_inactive_special_statuses,
+        special_status_candidate_id=request.args.get(
+            "special_status_candidate_id", type=int
+        ),
     )
+
+
+@bp_pricing.route("/special-status/manage", methods=["POST"])
+def manage_special_status():
+    period_id = request.form.get("period_id", type=int)
+    show_inactive = request.form.get("show_inactive_special_statuses") == "1"
+    action = request.form.get("action")
+    candidate_id = None
+
+    def redirect_to_matrix():
+        return redirect(url_for(
+            "pricing.pricing_matrix",
+            period_id=period_id,
+            show_inactive_special_statuses="1" if show_inactive else None,
+            special_status_candidate_id=candidate_id,
+        ))
+
+    if action == "create":
+        name = (request.form.get("special_status_new_name") or "").strip()
+        description = (
+            request.form.get("special_status_new_description") or ""
+        ).strip()
+        if not name or len(name) > 100:
+            flash("Sonderstatusnamen müssen 1 bis 100 Zeichen lang sein.", "danger")
+            return redirect_to_matrix()
+        if len(description) > 255:
+            flash("Sonderstatusbeschreibungen dürfen höchstens 255 Zeichen lang sein.", "danger")
+            return redirect_to_matrix()
+
+        duplicate = PricingSpecialStatus.query.filter(
+            db.func.lower(PricingSpecialStatus.name) == name.lower()
+        ).first()
+        if duplicate:
+            if duplicate.is_active:
+                flash("Der Sonderstatus existiert bereits und ist aktiv.", "info")
+            else:
+                flash(
+                    "Sonderstatus existiert bereits. Möchten Sie ihn reaktivieren?",
+                    "warning",
+                )
+                show_inactive = True
+                candidate_id = duplicate.id
+        else:
+            db.session.add(PricingSpecialStatus(
+                name=name,
+                description=description or None,
+                is_active=request.form.get("special_status_new_active") == "1",
+            ))
+            db.session.commit()
+            flash(f"Sonderstatus „{name}“ wurde angelegt.", "success")
+        return redirect_to_matrix()
+
+    status_id = request.form.get("manage_special_status_id", type=int)
+    if not status_id:
+        flash("Kein Sonderstatus ausgewählt.", "danger")
+        return redirect_to_matrix()
+    special_status = PricingSpecialStatus.query.get_or_404(status_id)
+
+    if action == "delete":
+        if _special_status_use_reason(special_status):
+            flash(
+                "Der Sonderstatus wurde bereits verwendet und kann nur deaktiviert werden.",
+                "warning",
+            )
+        else:
+            special_status_id = special_status.id
+            special_status_name = special_status.name
+            _detach_special_status_load_entries(special_status_id)
+            PricingSpecialStatusPrice.query.filter_by(
+                special_status_id=special_status_id
+            ).delete(synchronize_session=False)
+            db.session.delete(special_status)
+            db.session.commit()
+            flash(f"Sonderstatus „{special_status_name}“ wurde gelöscht.", "success")
+        return redirect_to_matrix()
+
+    if action == "reactivate":
+        special_status.is_active = True
+        db.session.commit()
+        flash(f"Sonderstatus „{special_status.name}“ wurde reaktiviert.", "success")
+        return redirect_to_matrix()
+
+    name = (
+        request.form.get(f"special_status_name_{special_status.id}") or ""
+    ).strip()
+    description = (
+        request.form.get(f"special_status_description_{special_status.id}") or ""
+    ).strip()
+    if not name or len(name) > 100:
+        flash("Sonderstatusnamen müssen 1 bis 100 Zeichen lang sein.", "danger")
+        return redirect_to_matrix()
+    if len(description) > 255:
+        flash("Sonderstatusbeschreibungen dürfen höchstens 255 Zeichen lang sein.", "danger")
+        return redirect_to_matrix()
+
+    duplicate = (
+        PricingSpecialStatus.query
+        .filter(db.func.lower(PricingSpecialStatus.name) == name.lower())
+        .filter(PricingSpecialStatus.id != special_status.id)
+        .first()
+    )
+    if duplicate:
+        if duplicate.is_active:
+            flash("Der Sonderstatus existiert bereits und ist aktiv.", "info")
+        else:
+            flash(
+                "Sonderstatus existiert bereits. Möchten Sie ihn reaktivieren?",
+                "warning",
+            )
+            show_inactive = True
+            candidate_id = duplicate.id
+        return redirect_to_matrix()
+
+    special_status.name = name
+    special_status.description = description or None
+    special_status.is_active = (
+        request.form.get(f"special_status_active_{special_status.id}") == "1"
+    )
+    db.session.commit()
+    flash(f"Sonderstatus „{special_status.name}“ wurde gespeichert.", "success")
+    return redirect_to_matrix()
 
 
 @bp_pricing.route("/price-list.pdf", methods=["GET"])
@@ -706,6 +977,38 @@ def price_list_pdf():
             }
         )
 
+    special_prices = PricingSpecialStatusPrice.query.filter_by(
+        period_id=period_id
+    ).all()
+    special_prices_map = {
+        (int(row.special_status_id), int(row.height_m)): Decimal(
+            str(row.price_eur or "0.00")
+        )
+        for row in special_prices
+    }
+    special_status_rows = []
+    for special_status in (
+        PricingSpecialStatus.query
+        .filter(PricingSpecialStatus.is_active.is_(True))
+        .order_by(PricingSpecialStatus.name.asc())
+        .all()
+    ):
+        prices_by_height = {
+            height_m: special_prices_map.get(
+                (special_status.id, int(height_m)),
+                Decimal("0.00"),
+            )
+            for height_m in VALID_HEIGHTS
+        }
+        if any(
+            (special_status.id, int(height_m)) in special_prices_map
+            for height_m in VALID_HEIGHTS
+        ):
+            special_status_rows.append({
+                "name": special_status.name,
+                "prices": prices_by_height,
+            })
+
     orga_rules = {
         r.status_code: bool(r.apply_orga)
         for r in BillingOrgaRule.query.filter_by(period_id=period_id).all()
@@ -725,6 +1028,7 @@ def price_list_pdf():
         selected_period=selected_period,
         heights=VALID_HEIGHTS,
         matrix_rows=matrix_rows,
+        special_status_rows=special_status_rows,
         orga_rules=orga_rules,
         canopy_rent=canopy_rent,
         orga=orga,
@@ -783,6 +1087,18 @@ def price_list_pdf():
 # ---------------------------------------------------------
 @bp_pricing.route("/save", methods=["POST"])
 def save_prices():
+    reactivate_status_id = request.form.get("reactivate_special_status_id", type=int)
+    if reactivate_status_id:
+        special_status = PricingSpecialStatus.query.get_or_404(reactivate_status_id)
+        special_status.is_active = True
+        db.session.commit()
+        flash(f"Sonderstatus „{special_status.name}“ wurde reaktiviert.", "success")
+        return redirect(url_for(
+            "pricing.pricing_matrix",
+            period_id=request.form.get("period_id", type=int),
+            show_inactive_special_statuses="1",
+        ))
+
     # -----------------------------------------------------
     # 0) Pflichtparameter: Preisperiode
     # -----------------------------------------------------
@@ -790,6 +1106,32 @@ def save_prices():
     if not period_id:
         flash("Preisperiode erforderlich.", "danger")
         return redirect(url_for("pricing.pricing_matrix"))
+
+    delete_status_id = request.form.get("delete_special_status_id", type=int)
+    if delete_status_id:
+        special_status = PricingSpecialStatus.query.get_or_404(delete_status_id)
+        if _special_status_use_reason(special_status):
+            flash(
+                "Der Sonderstatus wurde bereits verwendet und kann nur deaktiviert werden.",
+                "warning",
+            )
+        else:
+            try:
+                special_status_id = special_status.id
+                special_status_name = special_status.name
+                _detach_special_status_load_entries(special_status_id)
+                PricingSpecialStatusPrice.query.filter_by(
+                    special_status_id=special_status_id
+                ).delete(synchronize_session=False)
+                PricingSpecialStatus.query.filter_by(
+                    id=special_status_id
+                ).delete(synchronize_session=False)
+                db.session.commit()
+                flash(f"Sonderstatus „{special_status_name}“ wurde gelöscht.", "success")
+            except Exception as e:
+                db.session.rollback()
+                flash(f"Fehler beim Löschen des Sonderstatus: {e}", "danger")
+        return redirect(url_for("pricing.pricing_matrix", period_id=period_id))
 
     # -----------------------------------------------------
     # 1) Status-Codes aus dem Formular
@@ -801,6 +1143,10 @@ def save_prices():
     orga_is_locked = False
     locked_labels: List[str] = []
     seen_locked_labels: Set[str] = set()
+    used_special_price_keys = _used_special_status_price_keys(period_id)
+    duplicate_new_special_status: Optional[PricingSpecialStatus] = None
+    duplicate_new_status_id: Optional[int] = None
+    duplicate_new_status_is_active: Optional[bool] = None
 
     try:
         used_price_tokens = _used_price_key_tokens(period_id)
@@ -910,6 +1256,110 @@ def save_prices():
                         )
 
             # =================================================
+            # 4a) SONDERSTATUS UND PERIODENPREISE
+            # =================================================
+            for status_id_raw in request.form.getlist("special_status_id"):
+                special_status_id = _int(status_id_raw, default=0)
+                if not special_status_id:
+                    continue
+                special_status = PricingSpecialStatus.query.get(special_status_id)
+                if special_status is None:
+                    raise ValueError(f"Unbekannter Sonderstatus: {special_status_id}")
+
+                name = (request.form.get(f"special_status_name_{special_status.id}") or "").strip()
+                description = (
+                    request.form.get(f"special_status_description_{special_status.id}") or ""
+                ).strip()
+                if not name or len(name) > 100:
+                    raise ValueError("Sonderstatusnamen müssen 1 bis 100 Zeichen lang sein.")
+                if len(description) > 255:
+                    raise ValueError("Sonderstatusbeschreibungen dürfen höchstens 255 Zeichen lang sein.")
+                duplicate = (
+                    PricingSpecialStatus.query
+                    .filter(db.func.lower(PricingSpecialStatus.name) == name.lower())
+                    .filter(PricingSpecialStatus.id != special_status.id)
+                    .first()
+                )
+                if duplicate:
+                    raise ValueError(f"Der Sonderstatus „{name}“ existiert bereits.")
+
+                special_status.name = name
+                special_status.description = description or None
+                special_status.is_active = (
+                    request.form.get(f"special_status_active_{special_status.id}") == "1"
+                )
+
+                for height_m in VALID_HEIGHTS:
+                    raw_price = request.form.get(
+                        f"special_status_price_{special_status.id}_{height_m}"
+                    )
+                    if raw_price is None:
+                        continue
+                    price_value = _dec(raw_price, default=Decimal("0.00"))
+                    price_row = PricingSpecialStatusPrice.query.filter_by(
+                        period_id=period_id,
+                        special_status_id=special_status.id,
+                        height_m=int(height_m),
+                    ).first()
+                    old_price = (
+                        Decimal(str(price_row.price_eur))
+                        if price_row is not None and price_row.price_eur is not None
+                        else Decimal("0.00")
+                    )
+                    key = (special_status.id, int(height_m))
+                    if key in used_special_price_keys and (
+                        price_row is None or price_value != old_price
+                    ):
+                        _remember_locked(f"{special_status.name} ({height_m} m)")
+                        continue
+                    if price_row is None:
+                        db.session.add(PricingSpecialStatusPrice(
+                            period_id=period_id,
+                            special_status_id=special_status.id,
+                            height_m=int(height_m),
+                            price_eur=price_value,
+                        ))
+                    else:
+                        price_row.price_eur = price_value
+
+            new_special_name = (request.form.get("special_status_new_name") or "").strip()
+            if new_special_name:
+                if len(new_special_name) > 100:
+                    raise ValueError("Sonderstatusnamen dürfen höchstens 100 Zeichen lang sein.")
+                new_special_description = (
+                    request.form.get("special_status_new_description") or ""
+                ).strip()
+                if len(new_special_description) > 255:
+                    raise ValueError("Sonderstatusbeschreibungen dürfen höchstens 255 Zeichen lang sein.")
+                duplicate = (
+                    PricingSpecialStatus.query
+                    .filter(db.func.lower(PricingSpecialStatus.name) == new_special_name.lower())
+                    .first()
+                )
+                if duplicate:
+                    duplicate_new_special_status = duplicate
+                    duplicate_new_status_id = duplicate.id
+                    duplicate_new_status_is_active = bool(duplicate.is_active)
+                else:
+                    new_special_status = PricingSpecialStatus(
+                        name=new_special_name,
+                        description=new_special_description or None,
+                        is_active=request.form.get("special_status_new_active") == "1",
+                    )
+                    db.session.add(new_special_status)
+                    db.session.flush()
+                    for height_m in VALID_HEIGHTS:
+                        db.session.add(PricingSpecialStatusPrice(
+                            period_id=period_id,
+                            special_status_id=new_special_status.id,
+                            height_m=int(height_m),
+                            price_eur=_dec(
+                                request.form.get(f"special_status_new_price_{height_m}"),
+                                default=Decimal("0.00"),
+                            ),
+                        ))
+
+            # =================================================
             # 5) ORGA-CHECKBOXEN (BillingOrgaRule)
             # =================================================
             BillingOrgaRule.query.filter_by(
@@ -1014,7 +1464,33 @@ def save_prices():
                     + ", ".join(locked_labels),
                     "warning",
                 )
-            flash("Preismatrix gespeichert.", "success")
+            if duplicate_new_special_status is not None:
+                if duplicate_new_status_is_active:
+                    flash(
+                        "Der Sonderstatus existiert bereits und ist aktiv.",
+                        "info",
+                    )
+                else:
+                    flash(
+                        "Sonderstatus existiert bereits. Möchten Sie ihn reaktivieren?",
+                        "warning",
+                    )
+            else:
+                flash("Preismatrix gespeichert.", "success")
+
+        if duplicate_new_special_status is not None:
+            return redirect(url_for(
+                "pricing.pricing_matrix",
+                period_id=period_id,
+                show_inactive_special_statuses=(
+                    "1" if not duplicate_new_status_is_active else None
+                ),
+                special_status_candidate_id=(
+                    duplicate_new_status_id
+                    if not duplicate_new_status_is_active
+                    else None
+                ),
+            ))
 
     except Exception as e:
         db.session.rollback()
@@ -1124,6 +1600,11 @@ def copy_from_matrix():
                 .filter_by(period_id=source_period_id)
                 .all()
             )
+            src_special_prices = (
+                PricingSpecialStatusPrice.query
+                .filter_by(period_id=source_period_id)
+                .all()
+            )
 
             # Orga-Regeln aus der Vorlage-Periode
             src_rules = (
@@ -1144,6 +1625,14 @@ def copy_from_matrix():
                         price_eur=p.price_eur,
                     )
                 )
+
+            for p in src_special_prices:
+                db.session.add(PricingSpecialStatusPrice(
+                    period_id=new_period.id,
+                    special_status_id=p.special_status_id,
+                    height_m=int(p.height_m),
+                    price_eur=p.price_eur,
+                ))
 
             for r in src_rules:
                 db.session.add(
@@ -1297,8 +1786,27 @@ def period_delete():
 
     period = BillingPricePeriod.query.get_or_404(period_id)
 
+    special_history = (
+        LoadEntry.query
+        .join(Load, Load.id == LoadEntry.load_id)
+        .filter(
+            Load.pricing_model_id == period_id,
+            LoadEntry.pricing_special_status_id.is_not(None),
+        )
+        .first()
+    )
+    if special_history is not None:
+        flash(
+            "Diese Preismatrix wird von Load-Einträgen mit Sonderstatus verwendet und kann nicht gelöscht werden.",
+            "danger",
+        )
+        return redirect(url_for("pricing.pricing_matrix"))
+
     try:
         BillingPrice.query.filter_by(period_id=period_id).delete(synchronize_session=False)
+        PricingSpecialStatusPrice.query.filter_by(
+            period_id=period_id
+        ).delete(synchronize_session=False)
         BillingOrgaRule.query.filter_by(period_id=period_id).delete(synchronize_session=False)
         db.session.execute(text("DELETE FROM billing_orga_config WHERE period_id = :pid"), {"pid": period_id})
         db.session.delete(period)

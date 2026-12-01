@@ -41,6 +41,7 @@ from app.models.status_definition import StatusDefinition
 from app.models.billing_config import BillingConfig, BillingPrice, BillingPricePeriod
 from app.models.invoice import Invoice
 from app.models.invoice_item import InvoiceItem
+from app.models.pricing_special_status import PricingSpecialStatus
 from app.services.billing_service import BillingService, _image_to_data_uri, _invoice_payment_label
 from app.services.display_service import generate_qr_png_buffer, build_display_qr_url
 from app.services.pdf_service import generate_pdf_from_html
@@ -87,6 +88,7 @@ from app.constants import (
 )
 
 bp_load = Blueprint("load", __name__, url_prefix="/loads")
+PRICING_SPECIAL_STATUS_VALUE_PREFIX = "__pricing_special_status__:"
 
 
 # ============================================================
@@ -297,6 +299,9 @@ def _archive_entry_css_class(load: Load, entry: LoadEntry) -> str:
             continue
         if entry_id in (b.get("entry_ids") or []):
             return (b.get("css_class") or "").strip()
+
+    if getattr(entry, "pricing_special_status_id", None) is not None:
+        return ""
 
     status = (getattr(entry, "status_code", "") or "").strip()
     if status in {
@@ -1105,7 +1110,23 @@ def api_load_rule_validation(id: int):
             abort(400, description="Each entry requires a valid seat and person_id.")
         if seat < 1 or person_id < 1:
             abort(400, description="Seat and person_id values must be positive.")
-        rule_seats.append(RuleSeat(seat, person_id, item["status"]))
+        special_status_id = item.get("pricing_special_status_id")
+        special_status = None
+        if special_status_id is not None:
+            try:
+                special_status = PricingSpecialStatus.query.get(int(special_status_id))
+            except (TypeError, ValueError):
+                abort(400, description="Invalid pricing_special_status_id.")
+            if special_status is None or special_status.name != item["status"]:
+                abort(400, description="Status does not match pricing_special_status_id.")
+        rule_seats.append(
+            RuleSeat(
+                seat,
+                person_id,
+                item["status"],
+                is_special_status=special_status is not None,
+            )
+        )
 
     legacy = payload.get("legacy") is True
     validation_result = validate_complete_load(
@@ -1285,6 +1306,26 @@ def api_status_list():
             "sort_order": getattr(s, "sort_order", 100),
         }
         for s in filtered
+    ])
+
+
+@bp_load.route("/api/pricing-special-statuses")
+def api_pricing_special_statuses():
+    statuses = (
+        PricingSpecialStatus.query
+        .filter(
+            PricingSpecialStatus.is_active.is_(True),
+        )
+        .order_by(PricingSpecialStatus.name.asc())
+        .all()
+    )
+    return jsonify([
+        {
+            "id": status.id,
+            "name": status.name,
+            "description": status.description or "",
+        }
+        for status in statuses
     ])
 
 
@@ -1833,18 +1874,24 @@ def complete_load(id: int):
                 int(getattr(e, "seat", 0) or 0),
                 (getattr(e, "status_code", "") or "").strip(),
                 int(getattr(e, "height_m", 0) or 0),
+                getattr(e, "pricing_special_status_id", None) is not None,
             )
             for e in (load.entries or [])
             if getattr(e, "person_id", None)
         ]
         rule_seats = [
-            RuleSeat(int(e.seat or 0), int(e.person_id), e.status_code or "")
+            RuleSeat(
+                int(e.seat or 0),
+                int(e.person_id),
+                e.status_code or "",
+                is_special_status=e.pricing_special_status_id is not None,
+            )
             for e in (load.entries or []) if e.person_id
         ]
         validation_result = validate_complete_load(
             [
-                RuleSeat(seat, None, status)
-                for seat, status, _ in validation_entries
+                RuleSeat(seat, None, status, is_special_status=is_special_status)
+                for seat, status, _, is_special_status in validation_entries
             ],
             int(load.aircraft.seats or 0),
         )
@@ -1869,6 +1916,19 @@ def complete_load(id: int):
                 deduped.append(key)
             flash(" | ".join(deduped), "danger")
             return redirect(url_for("load.split_view", edit=load.id, show=show, period=period, **_range_params()))
+
+        for entry in load.entries or []:
+            if entry.pricing_special_status_id is None:
+                continue
+            entry.pricing_special_status_price_snapshot_eur = (
+                BillingService.calculate_price_for_entry(entry)
+            )
+            special_status = entry.pricing_special_status
+            if special_status and (
+                not entry.pricing_special_status_name_snapshot
+                or special_status.is_active
+            ):
+                entry.pricing_special_status_name_snapshot = special_status.name
 
         load.status = "completed"
         try:
@@ -2290,6 +2350,10 @@ def save_load(id):
     for seat in range(1, int(load.aircraft.seats or 0) + MAX_EXTRA_SEATS_PER_LOAD + 1):
         person_id = request.form.get(f"seat_{seat}_person")
         status_code = (request.form.get(f"seat_{seat}_status_code") or "").strip()
+        special_status_id = request.form.get(
+            f"seat_{seat}_pricing_special_status_id",
+            type=int,
+        )
         height_raw = (request.form.get(f"seat_{seat}_height_m") or "").strip()
 
         gear_rental = parse_bool(
@@ -2309,15 +2373,53 @@ def save_load(id):
         if not status_code:
             return fail(f"Sitz {seat}: Status fehlt.", "danger")
 
-        # Serverseitig hart absichern: Für Schüler/AFF-Schüler/Tandemgast
-        # darf niemals Schirmmiete gesetzt bleiben.
-        if _is_gear_rental_forbidden_status(status_code):
-            gear_rental = False
+        special_status = None
+        special_status_name_snapshot = None
+        if special_status_id:
+            special_status = PricingSpecialStatus.query.get(special_status_id)
+            if special_status is None:
+                return fail(f"Sitz {seat}: Unbekannter Sonderstatus.", "danger")
 
-        status_label = status_label_by_code.get(status_code, status_code)
-        slot_for_person = _slot_for_person(person)
-        if not _status_allowed_for_person_and_slot(status_code, status_label, person, slot_for_person):
-            return fail(f"Sitz {seat}: Status passt nicht zur Person.", "danger")
+            old_entry = existing_by_seat.get(seat)
+            unchanged_existing_special = bool(
+                old_entry
+                and int(old_entry.person_id) == int(person.id)
+                and old_entry.pricing_special_status_id == special_status.id
+            )
+            if not special_status.is_active:
+                if not unchanged_existing_special:
+                    return fail(
+                        f"Sitz {seat}: Nur aktive Sonderstatus können neu ausgewählt werden.",
+                        "danger",
+                    )
+                special_status_name_snapshot = (
+                    old_entry.pricing_special_status_name_snapshot
+                    or special_status.name
+                )
+            else:
+                special_status_name_snapshot = special_status.name
+
+        is_special_status_selection = bool(
+            special_status
+            and status_code
+            == f"{PRICING_SPECIAL_STATUS_VALUE_PREFIX}{special_status.id}"
+        )
+        if special_status_id and not is_special_status_selection:
+            return fail(f"Sitz {seat}: Status und Sonderstatus stimmen nicht überein.", "danger")
+        if is_special_status_selection:
+            status_code = special_status.name
+        else:
+            # Serverseitig hart absichern: Für Schüler/AFF-Schüler/Tandemgast
+            # darf niemals Schirmmiete gesetzt bleiben.
+            if _is_gear_rental_forbidden_status(status_code):
+                gear_rental = False
+
+            status_label = status_label_by_code.get(status_code, status_code)
+            slot_for_person = _slot_for_person(person)
+            if not _status_allowed_for_person_and_slot(
+                status_code, status_label, person, slot_for_person
+            ):
+                return fail(f"Sitz {seat}: Status passt nicht zur Person.", "danger")
 
         if not height_raw:
             return fail(f"Sitz {seat}: Absprunghöhe fehlt.", "danger")
@@ -2331,6 +2433,9 @@ def save_load(id):
         desired[seat] = {
             "person": person,
             "status": status_code,
+            "is_pricing_special_status_selection": is_special_status_selection,
+            "pricing_special_status": special_status,
+            "pricing_special_status_name_snapshot": special_status_name_snapshot,
             "height": height_m,
             "gear_rental": gear_rental,
         }
@@ -2352,12 +2457,15 @@ def save_load(id):
 
     existing_state = {
         int(entry.seat): (int(entry.person_id), normalize_status_code(entry.status_code),
-                          int(entry.height_m), bool(entry.gear_rental))
+                          int(entry.height_m), bool(entry.gear_rental),
+                          entry.pricing_special_status_id)
         for entry in load.entries if entry.seat is not None and entry.person_id
     }
     desired_state = {
         seat: (int(data["person"].id), normalize_status_code(data["status"]),
-               int(data["height"]), bool(data["gear_rental"]))
+               int(data["height"]), bool(data["gear_rental"]),
+               data["pricing_special_status"].id
+               if data["pricing_special_status"] else None)
         for seat, data in desired.items() if data is not None
     }
     changed = (
@@ -2365,14 +2473,25 @@ def save_load(id):
         or original_metadata != (requested_load_height, new_actual_time, bool(requested_fuel_required))
     )
     rule_seats = [
-        RuleSeat(seat, int(data["person"].id), data["status"])
+        RuleSeat(
+            seat,
+            int(data["person"].id),
+            data["status"],
+            is_special_status=data["is_pricing_special_status_selection"],
+        )
+        for seat, data in desired.items() if data is not None
+    ]
+    legacy_rule_seats = [
+        RuleSeat(
+            int(seat or 0),
+            None,
+            data["status"],
+            is_special_status=data["is_pricing_special_status_selection"],
+        )
         for seat, data in desired.items() if data is not None
     ]
     validation_result = validate_complete_load(
-        [
-            RuleSeat(int(seat or 0), None, status or "")
-            for seat, status, _ in validation_entries
-        ] if not changed else rule_seats,
+        legacy_rule_seats if not changed else rule_seats,
         base_capacity,
         capacity_override=effective_capacity,
         legacy=not changed,
@@ -2394,13 +2513,25 @@ def save_load(id):
             for seat, data in desired.items() if data is not None and seat not in paid_seats
         ]
         effective_rule_seats = [
-            RuleSeat(seat, int(data["person"].id), data["status"])
+            RuleSeat(
+                seat,
+                int(data["person"].id),
+                data["status"],
+                is_special_status=data["is_pricing_special_status_selection"],
+            )
             for seat, data in desired.items() if data is not None and seat not in paid_seats
         ]
         for seat in paid_seats:
             entry = existing_by_seat[seat]
             effective_entries.append((int(seat), entry.status_code, int(entry.height_m)))
-            effective_rule_seats.append(RuleSeat(int(seat), int(entry.person_id), entry.status_code))
+            effective_rule_seats.append(
+                RuleSeat(
+                    int(seat),
+                    int(entry.person_id),
+                    entry.status_code,
+                    is_special_status=entry.pricing_special_status_id is not None,
+                )
+            )
         validation_result = validate_complete_load(
             effective_rule_seats,
             base_capacity,
@@ -2443,9 +2574,22 @@ def save_load(id):
                     continue
                 old.person_id = new["person"].id
                 old.status_code = new["status"]
+                if new["is_pricing_special_status_selection"]:
+                    old.status_definition = None
                 old.height_m = new["height"]
                 if hasattr(old, "gear_rental"):
                     old.gear_rental = new["gear_rental"]
+                previous_special_status_id = old.pricing_special_status_id
+                old.pricing_special_status = new["pricing_special_status"]
+                old.pricing_special_status_name_snapshot = (
+                    new["pricing_special_status_name_snapshot"]
+                )
+                if previous_special_status_id != (
+                    new["pricing_special_status"].id
+                    if new["pricing_special_status"]
+                    else None
+                ):
+                    old.pricing_special_status_price_snapshot_eur = None
             else:
                 entry = LoadEntry(
                     load_id=load.id,
@@ -2453,6 +2597,10 @@ def save_load(id):
                     seat=seat,
                     status_code=new["status"],
                     height_m=new["height"],
+                    pricing_special_status=new["pricing_special_status"],
+                    pricing_special_status_name_snapshot=(
+                        new["pricing_special_status_name_snapshot"]
+                    ),
                 )
                 if hasattr(entry, "gear_rental"):
                     entry.gear_rental = new["gear_rental"]

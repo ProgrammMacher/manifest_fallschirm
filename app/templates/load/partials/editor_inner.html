@@ -302,6 +302,10 @@
                       data-gear-rental-initial="{{ 1 if (entry and entry.gear_rental) else 0 }}"
                       {% if load_locked %}disabled{% endif %}>
               </select>
+              <input type="hidden"
+                     id="seat_{{ seat }}_pricing_special_status_id"
+                     name="seat_{{ seat }}_pricing_special_status_id"
+                     value="{{ entry.pricing_special_status_id if entry and entry.pricing_special_status_id else '' }}">
             </td>
 
             <td>

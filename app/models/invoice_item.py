@@ -36,6 +36,15 @@ class InvoiceItem(db.Model):
         passive_deletes=False
     )
 
+    pricing_special_status_id = db.Column(
+        db.Integer,
+        db.ForeignKey("pricing_special_status.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
+    pricing_special_status = db.relationship("PricingSpecialStatus", lazy="selectin")
+    pricing_special_status_name_snapshot = db.Column(db.String(100), nullable=True)
+
     # Betrag dieses Postens (BRUTTO)
     amount = db.Column(
         db.Numeric(10, 2),

@@ -271,14 +271,16 @@
             {% endif %}
           {% endfor %}
 
-          {% if (not css_class) and e.status_code in ["Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler GK 6"] %}
+          {% if (not css_class) and (e.pricing_special_status_id is none) and e.status_code in ["Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler GK 6"] %}
             {% set css_class = "instruction-seat instruction-seat-1" %}
           {% endif %}
 
           <tr class="{{ css_class }}"
               data-block-entry="1"
               data-seat="{{ e.seat }}"
-              data-status="{{ e.status_code }}"
+              data-status="{{ '' if e.pricing_special_status_id else e.status_code }}"
+              data-block-status="{{ e.status_code }}"
+              data-special-status="{{ 1 if e.pricing_special_status_id else 0 }}"
               data-person-id="{{ e.person_id }}"
               data-person-name="{{ e.person.full_name }}"
               data-gear-rental="{{ 1 if e.gear_rental else 0 }}"

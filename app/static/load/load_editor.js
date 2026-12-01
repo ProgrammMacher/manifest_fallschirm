@@ -43,6 +43,7 @@
   // ---------------------------------------------------------------------------
   let currentLoadHeight = null;
   let statusList = [];
+  let pricingSpecialStatusList = [];
   const seatStatusListCache = Object.create(null);
   const personCache = Object.create(null);
   let instructionWarnTwoTeachers = false;
@@ -246,6 +247,7 @@
 function elPersonInput(seat) { return qs(`input.person-input[data-seat="${seat}"]`); }
 function elPersonId(seat) { return qs(`#seat_${seat}_person`); }
 function elStatus(seat) { return qs(`#seat_${seat}_status_code`); }
+function elPricingSpecialStatusId(seat) { return qs(`#seat_${seat}_pricing_special_status_id`); }
 function elHeight(seat) { return qs(`#seat_${seat}_height_m`); }
 function elLoadHeight() { return qs("#load_height_m"); }
 
@@ -518,6 +520,20 @@ function elValidityHints(seat) { return qs(`#seat_${seat}_validity_hints`); }
     }
   }
 
+  async function loadPricingSpecialStatusList() {
+    try {
+      const res = await fetch("/loads/api/pricing-special-statuses");
+      if (!res.ok) throw new Error("special status list http " + res.status);
+      const data = await res.json();
+      pricingSpecialStatusList = Array.isArray(data)
+        ? data.filter((item) => item && safeInt(item.id, 0) > 0 && safeStr(item.name))
+        : [];
+    } catch (err) {
+      console.error("Konnte Sonderstatusliste nicht laden:", err);
+      pricingSpecialStatusList = [];
+    }
+  }
+
   function statusLabelFor(s) {
     const code = safeStr(s?.code);
     const label = safeStr(s?.label);
@@ -575,11 +591,28 @@ function elValidityHints(seat) { return qs(`#seat_${seat}_validity_hints`); }
     selectEl.appendChild(opt);
   }
 
+  const PRICING_SPECIAL_STATUS_VALUE_PREFIX = "__pricing_special_status__:";
+
+  function pricingSpecialStatusValue(id) {
+    return `${PRICING_SPECIAL_STATUS_VALUE_PREFIX}${safeStr(id)}`;
+  }
+
+  function pricingSpecialStatusIdFromValue(value) {
+    const raw = safeStr(value);
+    if (!raw.startsWith(PRICING_SPECIAL_STATUS_VALUE_PREFIX)) return "";
+    return raw.slice(PRICING_SPECIAL_STATUS_VALUE_PREFIX.length);
+  }
+
   function populateStatusSelect(selectEl, allowedCodes = null, sourceStatuses = null) {
     if (!selectEl) return;
     const list = Array.isArray(sourceStatuses) ? sourceStatuses : statusList;
     const previous = safeStr(selectEl.value);
     const initial = safeStr(selectEl.dataset.initial);
+    const seat = seatFromId(selectEl.id, "status_code");
+    const specialStatusId = safeStr(elPricingSpecialStatusId(seat)?.value);
+    const activeSpecialStatusSelected = pricingSpecialStatusList.some(
+      (item) => String(item.id) === specialStatusId
+    );
 
     selectEl.innerHTML = "";
     const placeholder = document.createElement("option");
@@ -601,8 +634,28 @@ function elValidityHints(seat) { return qs(`#seat_${seat}_validity_hints`); }
     }
 
     // Legacy-/Kopierstatus erhalten, auch wenn er aktuell nicht in statusList enthalten ist.
-    if (previous) ensureStatusOption(selectEl, previous, previous);
-    if (initial) ensureStatusOption(selectEl, initial, initial);
+    if (
+      previous &&
+      !pricingSpecialStatusIdFromValue(previous) &&
+      (!activeSpecialStatusSelected || !allowedCodes || allowedCodes.includes(previous))
+    ) {
+      ensureStatusOption(selectEl, previous, previous);
+    }
+    if (
+      initial &&
+      !pricingSpecialStatusIdFromValue(initial) &&
+      (!activeSpecialStatusSelected || !allowedCodes || allowedCodes.includes(initial))
+    ) {
+      ensureStatusOption(selectEl, initial, initial);
+    }
+
+    pricingSpecialStatusList.forEach((item) => {
+      const option = document.createElement("option");
+      option.value = pricingSpecialStatusValue(item.id);
+      option.textContent = safeStr(item.name);
+      option.dataset.pricingSpecialStatusId = String(item.id);
+      selectEl.appendChild(option);
+    });
 
     if (selectEl.dataset.initial && selectEl.dataset.initialApplied !== "1") {
       selectEl.value = selectEl.dataset.initial;
@@ -610,6 +663,29 @@ function elValidityHints(seat) { return qs(`#seat_${seat}_validity_hints`); }
     } else {
       selectEl.value = previous;
     }
+
+    const selectedSpecialStatus = pricingSpecialStatusList.find(
+      (item) => String(item.id) === specialStatusId
+    );
+    if (selectedSpecialStatus) {
+      selectEl.value = pricingSpecialStatusValue(selectedSpecialStatus.id);
+    }
+  }
+
+  function setPricingSpecialStatusSelection(selectEl, specialStatusId) {
+    const seat = seatFromId(selectEl?.id, "status_code");
+    const idInput = elPricingSpecialStatusId(seat);
+    const id = safeStr(specialStatusId);
+    const exists = pricingSpecialStatusList.some((item) => String(item.id) === id);
+    const option = Array.from(selectEl?.options || []).find(
+      (candidate) => safeStr(candidate.dataset.pricingSpecialStatusId) === id
+    );
+    if (!seat || !idInput || !id || !exists || !option || option.disabled) {
+      return false;
+    }
+    idInput.value = id;
+    selectEl.selectedIndex = option.index;
+    return true;
   }
 
   // ---------------------------------------------------------------------------
@@ -1193,6 +1269,15 @@ async function applyStatusFilterForSeat(seat) {
   }
 
   populateStatusSelect(sel, allowed, sourceStatuses);
+
+  const selectedSpecialStatus = pricingSpecialStatusList.find(
+    (item) => String(item.id) === safeStr(elPricingSpecialStatusId(seat)?.value)
+  );
+  if (selectedSpecialStatus) {
+    sel.value = pricingSpecialStatusValue(selectedSpecialStatus.id);
+    sel.dataset.prevValue = safeStr(sel.value);
+    return;
+  }
 
   if (keepBefore) {
     ensureStatusOption(sel, before, before);
@@ -2052,6 +2137,8 @@ if (typeof window.bindClearButton !== "function") {
         sel.dataset.userSelected = "";
         sel.dataset.prevValue = "";
       }
+      const specialStatusId = elPricingSpecialStatusId(seat);
+      if (specialStatusId) specialStatusId.value = "";
 
       // Höhe zurücksetzen
       if (hsel && !hsel.disabled && currentLoadHeight) {
@@ -2290,6 +2377,8 @@ if (typeof window.bindAutocomplete !== "function") {
           stSel.dataset.prevValue = "";
           stSel.dataset.userSelected = "";
         }
+        const specialStatusId = elPricingSpecialStatusId(seat);
+        if (specialStatusId) specialStatusId.value = "";
 
         if (hSel && !hSel.disabled && currentLoadHeight) {
           hSel.value = String(currentLoadHeight);
@@ -2481,6 +2570,9 @@ function normalizeOneEntry(entry) {
   // Schirmmiete optional
   const gear = parseGearRentalFromPayload(entry);
   const gearRental = (gear === null) ? false : !!gear;
+  const pricingSpecialStatusId =
+    safeStr(entry.pricingSpecialStatusId) ||
+    safeStr(entry.pricing_special_status_id);
 
   if (!personId || !status) return null;
 
@@ -2488,6 +2580,7 @@ function normalizeOneEntry(entry) {
     personId,
     status,
     height: height || 0,
+    pricingSpecialStatusId,
     personName: personName || "",
     gearRental,
     gear_rental: gearRental
@@ -2531,6 +2624,7 @@ function collectEntriesForClipboardFromEditor() {
       personId,
       status,
       height,
+      pricingSpecialStatusId: safeStr(elPricingSpecialStatusId(seat)?.value),
       personName,
       gearRental: !!gear,
       gear_rental: !!gear
@@ -2605,6 +2699,14 @@ async function setSeatFromEntry(seat, entry) {
       ensureStatusOption(sel, status, status);
     }
     sel.value = status || "";
+    const specialStatusId = elPricingSpecialStatusId(seat);
+    const selectedSpecialStatus = pricingSpecialStatusList.find(
+      (item) => String(item.id) === safeStr(entry.pricingSpecialStatusId)
+    );
+    if (specialStatusId) {
+      specialStatusId.value = selectedSpecialStatus ? String(selectedSpecialStatus.id) : "";
+    }
+    populateStatusSelect(sel);
 
     // Statuswechsel -> Schirmmiete neu
     hardResetSeatOnStatusChange(seat);
@@ -2741,7 +2843,14 @@ function bindSeatDropTargets() {
     if (!personId || !status) return null;
 
     const gear = getGearRentalForSeatSerialize(seat);
-    return { personId, status, height, gear_rental: gear, gearRental: gear };
+    return {
+      personId,
+      status,
+      height,
+      pricingSpecialStatusId: safeStr(elPricingSpecialStatusId(seat)?.value),
+      gear_rental: gear,
+      gearRental: gear
+    };
   }
 
   function buildPayloadFromSeat(seat) {
@@ -3115,6 +3224,7 @@ function collectDraftSnapshot() {
       personId: pid,
       personName: pname,
       status: st,
+      pricingSpecialStatusId: safeStr(elPricingSpecialStatusId(seat)?.value),
       height: h,
       userModified: userMod,
       gearRental: gearRental ? "1" : "0",
@@ -3283,6 +3393,11 @@ async function restoreDraft(loadId, draftObj) {
       const want = safeStr(e.status);
       const exists = Array.from(stSel.options).some(o => o.value === want);
       stSel.value = exists ? want : "";
+      const specialStatusId = elPricingSpecialStatusId(seat);
+      if (specialStatusId) {
+        specialStatusId.value = safeStr(e.pricingSpecialStatusId);
+      }
+      populateStatusSelect(stSel);
       stSel.dataset.prevValue = safeStr(stSel.value);
     }
 
@@ -3341,6 +3456,7 @@ async function initEditor() {
     form.addEventListener("change", updateRuleValidationDirty, true);
   }
   await loadStatusList();
+  await loadPricingSpecialStatusList();
   bindExtraSeatButton();
 
   // ----------------------------
@@ -3387,10 +3503,33 @@ async function initEditor() {
       select.dataset.initialApplied = "1";
       try { delete select.dataset.initial; } catch (_) {}
 
-      hardResetSeatOnStatusChange(seat2);
-
       const pid = safeStr(elPersonId(seat2)?.value);
       const newVal = safeStr(select.value);
+      const previousValue = safeStr(select.dataset.prevValue);
+      const specialStatusIdInput = elPricingSpecialStatusId(seat2);
+      const previousSpecialStatusId = safeStr(specialStatusIdInput?.value);
+      const selectedOption = select.options[select.selectedIndex];
+      const selectedSpecialStatusId = safeStr(
+        selectedOption?.dataset.pricingSpecialStatusId
+      );
+
+      if (selectedSpecialStatusId) {
+        if (!setPricingSpecialStatusSelection(select, selectedSpecialStatusId)) {
+          select.value = previousValue;
+          if (previousSpecialStatusId) {
+            setPricingSpecialStatusSelection(select, previousSpecialStatusId);
+          }
+          return;
+        }
+        select.dataset.prevValue = newVal;
+        hardResetSeatOnStatusChange(seat2);
+        await afterSeatChange({ immediateStatusRefresh: true });
+        return;
+      }
+
+      if (specialStatusIdInput) specialStatusIdInput.value = "";
+
+      hardResetSeatOnStatusChange(seat2);
 
       // Status muss zur Person passen (Frontend-UX)
       if (pid) {
@@ -3402,7 +3541,10 @@ async function initEditor() {
             seatStatusList.length ? seatStatusList : statusList
           );
           if (newVal && !allowed.includes(newVal)) {
-            select.value = safeStr(select.dataset.prevValue);
+            select.value = previousValue;
+            if (previousSpecialStatusId) {
+              setPricingSpecialStatusSelection(select, previousSpecialStatusId);
+            }
             alert("Status passt nicht zur Person.");
             renderGearRentalUi(seat2);
             return;

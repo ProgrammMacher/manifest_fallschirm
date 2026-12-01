@@ -179,6 +179,146 @@
 		</button>
 	  </div>
 	</form>
+  {% if selected_period_id %}
+  <form method="get" class="mb-3">
+    <input type="hidden" name="period_id" value="{{ selected_period_id }}">
+    <label class="form-check">
+      <input class="form-check-input" type="checkbox"
+             name="show_inactive_special_statuses" value="1"
+             onchange="this.form.submit()"
+             {% if show_inactive_special_statuses %}checked{% endif %}>
+      <span class="form-check-label">Inaktive Sonderstatus anzeigen</span>
+    </label>
+    <button type="submit" class="btn btn-sm btn-outline-secondary mt-2">Anwenden</button>
+  </form>
+  {% endif %}
+
+  {% if not selected_period_id or no_active_matrix %}
+  <section class="mb-4" aria-labelledby="special-status-management-heading">
+    <div class="d-flex align-items-center justify-content-between gap-3 mb-2">
+      <div>
+        <h5 class="fw-bold mb-1" id="special-status-management-heading">Sonderstatusverwaltung</h5>
+        <p class="text-muted small mb-0">
+          Sonderstatus bleiben auch ohne ausgewählte Preismatrix sichtbar und verwaltbar.
+        </p>
+      </div>
+      <form method="get" class="mb-0">
+        <label class="form-check form-switch">
+          <input class="form-check-input" type="checkbox"
+                 name="show_inactive_special_statuses" value="1"
+                 onchange="this.form.submit()"
+                 {% if show_inactive_special_statuses %}checked{% endif %}>
+          <span class="form-check-label">Inaktive Sonderstatus anzeigen</span>
+        </label>
+      </form>
+    </div>
+
+    {% if special_matrix %}
+      {% for item in special_matrix %}
+      {% set special = item.status %}
+      <form method="post" action="{{ url_for('pricing.manage_special_status') }}"
+            class="border rounded p-3 mb-2{% if special_status_candidate_id == special.id %} border-warning{% endif %}">
+        {% if selected_period_id %}
+        <input type="hidden" name="period_id" value="{{ selected_period_id }}">
+        {% endif %}
+        {% if show_inactive_special_statuses %}
+        <input type="hidden" name="show_inactive_special_statuses" value="1">
+        {% endif %}
+        <input type="hidden" name="manage_special_status_id" value="{{ special.id }}">
+        {% if special_status_candidate_id == special.id %}
+        <div class="alert alert-warning py-2">
+          Sonderstatus existiert bereits. Möchten Sie ihn reaktivieren?
+        </div>
+        {% endif %}
+        <div class="row g-2 align-items-end">
+          <div class="col-md-4">
+            <label class="form-label" for="special-status-name-{{ special.id }}">Name</label>
+            <input id="special-status-name-{{ special.id }}"
+                   name="special_status_name_{{ special.id }}"
+                   class="form-control" value="{{ special.name }}" maxlength="100">
+          </div>
+          <div class="col-md-4">
+            <label class="form-label" for="special-status-description-{{ special.id }}">Beschreibung</label>
+            <input id="special-status-description-{{ special.id }}"
+                   name="special_status_description_{{ special.id }}"
+                   class="form-control" value="{{ special.description or '' }}" maxlength="255">
+          </div>
+          <div class="col-md-2">
+            <label class="form-label" for="special-status-active-{{ special.id }}">Zustand</label>
+            <select id="special-status-active-{{ special.id }}"
+                    name="special_status_active_{{ special.id }}" class="form-select">
+              <option value="1" {% if special.is_active %}selected{% endif %}>Aktiv</option>
+              <option value="0" {% if not special.is_active %}selected{% endif %}>Inaktiv</option>
+            </select>
+          </div>
+          <div class="col-md-2 d-flex flex-wrap gap-1">
+            <button type="submit" name="action" value="save"
+                    class="btn btn-sm btn-primary">Speichern</button>
+            {% if not special.is_active %}
+            <button type="submit" name="action" value="reactivate"
+                    class="btn btn-sm btn-outline-success">
+              Reaktivieren
+            </button>
+            {% endif %}
+            {% if item.use_reason %}
+            <span class="small text-muted">Verwendet: {{ item.use_reason }}</span>
+            {% else %}
+            <button type="submit" name="action" value="delete"
+                    class="btn btn-sm btn-outline-danger"
+                    onclick="return confirm('Unbenutzten Sonderstatus „{{ special.name }}“ endgültig löschen?');">
+              Löschen
+            </button>
+            {% endif %}
+          </div>
+        </div>
+      </form>
+      {% endfor %}
+    {% elif has_inactive_special_statuses and not show_inactive_special_statuses %}
+    <div class="alert alert-info d-flex align-items-center justify-content-between gap-2">
+      <span>Keine aktiven Sonderstatus. Inaktive Einträge sind vorhanden.</span>
+      <a class="btn btn-sm btn-outline-primary"
+         href="{{ url_for('pricing.pricing_matrix', period_id=selected_period_id, show_inactive_special_statuses=1) }}">
+        Inaktive anzeigen
+      </a>
+    </div>
+    {% else %}
+    <p class="text-muted">Noch keine Sonderstatus angelegt.</p>
+    {% endif %}
+
+    <form method="post" action="{{ url_for('pricing.manage_special_status') }}"
+          class="border rounded p-3 mt-3">
+      {% if selected_period_id %}
+      <input type="hidden" name="period_id" value="{{ selected_period_id }}">
+      {% endif %}
+      {% if show_inactive_special_statuses %}
+      <input type="hidden" name="show_inactive_special_statuses" value="1">
+      {% endif %}
+      <input type="hidden" name="action" value="create">
+      <div class="row g-2 align-items-end">
+        <div class="col-md-4">
+          <label class="form-label" for="special-status-fallback-new-name">Neuer Sonderstatus</label>
+          <input id="special-status-fallback-new-name" name="special_status_new_name"
+                 class="form-control" maxlength="100" required>
+        </div>
+        <div class="col-md-4">
+          <label class="form-label" for="special-status-fallback-new-description">Beschreibung</label>
+          <input id="special-status-fallback-new-description"
+                 name="special_status_new_description" class="form-control" maxlength="255">
+        </div>
+        <div class="col-md-2">
+          <label class="form-check">
+            <input class="form-check-input" type="checkbox"
+                   name="special_status_new_active" value="1" checked>
+            <span class="form-check-label">Aktiv</span>
+          </label>
+        </div>
+        <div class="col-md-2">
+          <button type="submit" class="btn btn-outline-primary">Hinzufügen</button>
+        </div>
+      </div>
+    </form>
+  </section>
+  {% endif %}
 
 	{# ===================================================== #}
 	{# Preismatrix aus bestehender Matrix kopieren #}
@@ -422,6 +562,157 @@
       </table>
     </div>
 
+    <!-- Sonderstatus: eigener Preis-Override, kein Personenstatus -->
+    <section class="mt-4" aria-labelledby="special-status-heading">
+      <div class="d-flex align-items-center justify-content-between mb-2">
+        <div>
+          <h5 class="fw-bold mb-1" id="special-status-heading">Sonderstatus</h5>
+          <div class="text-muted small">
+            Überschreibt nur den Sprungpreis. Personenstatus und Fachregeln bleiben unverändert.
+          </div>
+        </div>
+        <button type="button" class="btn btn-outline-primary"
+                id="add-special-status-button"
+                {% if not selected_period_id %}disabled{% endif %}>
+          + Sonderstatus hinzufügen
+        </button>
+      </div>
+
+      {% if special_matrix %}
+      <div class="table-responsive">
+        <table class="table table-bordered align-middle">
+          <thead class="table-light">
+            <tr>
+              <th>Name / Beschreibung</th>
+              <th>Status</th>
+              {% for h in heights %}<th class="text-end">{{ h }} m</th>{% endfor %}
+              <th>Aktion</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for item in special_matrix %}
+            {% set special = item.status %}
+            <tr>
+              <td>
+                <input type="hidden" name="special_status_id" value="{{ special.id }}">
+                <input name="special_status_name_{{ special.id }}"
+                       class="form-control form-control-sm mb-1"
+                       value="{{ special.name }}" maxlength="100"
+                       {% if not selected_period_id %}disabled{% endif %}>
+                <input name="special_status_description_{{ special.id }}"
+                       class="form-control form-control-sm"
+                       value="{{ special.description or '' }}"
+                       maxlength="255" placeholder="Beschreibung (optional)"
+                       {% if not selected_period_id %}disabled{% endif %}>
+              </td>
+              <td class="text-center">
+                <div class="d-flex justify-content-center gap-2">
+                  <label class="form-check">
+                    <input class="form-check-input" type="radio"
+                           name="special_status_active_{{ special.id }}" value="1"
+                           {% if special.is_active %}checked{% endif %}
+                           {% if not selected_period_id %}disabled{% endif %}>
+                    <span class="form-check-label">Aktiv</span>
+                  </label>
+                  <label class="form-check">
+                    <input class="form-check-input" type="radio"
+                           name="special_status_active_{{ special.id }}" value="0"
+                           {% if not special.is_active %}checked{% endif %}
+                           {% if not selected_period_id %}disabled{% endif %}>
+                    <span class="form-check-label">Inaktiv</span>
+                  </label>
+                </div>
+              </td>
+              {% for h in heights %}
+              {% set is_special_price_locked = h in item.locked_heights %}
+              <td class="text-end">
+                <input name="special_status_price_{{ special.id }}_{{ h }}"
+                       class="form-control form-control-sm text-end{% if is_special_price_locked %} pricing-locked-input{% endif %}"
+                       value="{{ "{:,.2f}".format(item.prices[h]).replace(',', 'X').replace('.', ',').replace('X', '.') }}"
+                       {% if is_special_price_locked %}readonly aria-readonly="true" title="Dieser Sonderpreis wird bereits von einem abgeschlossenen Load oder einer Rechnung verwendet."{% endif %}
+                       {% if not selected_period_id %}disabled{% endif %}>
+                {% if is_special_price_locked %}
+                <div class="pricing-locked-hint">Historisch verwendet</div>
+                {% endif %}
+              </td>
+              {% endfor %}
+              <td>
+                {% if not special.is_active %}
+                  <button type="submit" class="btn btn-sm btn-outline-success mb-1"
+                          name="reactivate_special_status_id" value="{{ special.id }}">
+                    Reaktivieren
+                  </button>
+                {% endif %}
+                {% if item.use_reason %}
+                  <span class="small text-muted">Verwendet: {{ item.use_reason }}</span>
+                {% else %}
+                  <button type="submit" class="btn btn-sm btn-outline-danger"
+                          name="delete_special_status_id" value="{{ special.id }}"
+                          {% if not selected_period_id %}disabled{% endif %}
+                          onclick="return confirm('Unbenutzten Sonderstatus „{{ special.name }}“ endgültig löschen?');">
+                    Löschen
+                  </button>
+                {% endif %}
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% elif has_inactive_special_statuses and not show_inactive_special_statuses %}
+      <div class="alert alert-info d-flex align-items-center justify-content-between gap-2">
+        <span>Keine aktiven Sonderstatus. Inaktive Einträge sind vorhanden.</span>
+        <a class="btn btn-sm btn-outline-primary"
+           href="{{ url_for('pricing.pricing_matrix', period_id=selected_period_id, show_inactive_special_statuses=1) }}">
+          Inaktive anzeigen
+        </a>
+      </div>
+      {% else %}
+      <p class="text-muted">Noch keine Sonderstatus angelegt.</p>
+      {% endif %}
+
+      <div id="new-special-status-fields" class="border rounded p-3 mb-3" hidden>
+        <h6 class="fw-bold">Neuen Sonderstatus</h6>
+        <div class="row g-2 mb-2">
+          <div class="col-md-4">
+            <label class="form-label" for="special-status-new-name">Name</label>
+            <input id="special-status-new-name" name="special_status_new_name"
+                   class="form-control" maxlength="100"
+                   {% if not selected_period_id %}disabled{% endif %}>
+          </div>
+          <div class="col-md-5">
+            <label class="form-label" for="special-status-new-description">Beschreibung</label>
+            <input id="special-status-new-description" name="special_status_new_description"
+                   class="form-control" maxlength="255"
+                   {% if not selected_period_id %}disabled{% endif %}>
+          </div>
+          <div class="col-md-3 d-flex align-items-end">
+            <label class="form-check">
+              <input class="form-check-input" type="checkbox"
+                     name="special_status_new_active" value="1" checked
+                     {% if not selected_period_id %}disabled{% endif %}>
+              <span class="form-check-label">Aktiv</span>
+            </label>
+          </div>
+        </div>
+        <div class="table-responsive">
+          <table class="table table-sm table-bordered">
+            <thead><tr>{% for h in heights %}<th>{{ h }} m</th>{% endfor %}</tr></thead>
+            <tbody>
+              <tr>
+                {% for h in heights %}
+                <td><input name="special_status_new_price_{{ h }}"
+                           class="form-control form-control-sm text-end"
+                           value="0,00" aria-label="Neuer Sonderstatus {{ h }} m"
+                           {% if not selected_period_id %}disabled{% endif %}></td>
+                {% endfor %}
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
     <!-- Schirmmiete -->
     <h5 class="fw-bold mt-4">Schirmmiete</h5>
     <div class="table-responsive">
@@ -534,6 +825,15 @@
       tooltipTriggerList.forEach(function (tooltipTriggerEl) {
         new bootstrap.Tooltip(tooltipTriggerEl);
       });
+      var addSpecialStatusButton = document.getElementById('add-special-status-button');
+      var newSpecialStatusFields = document.getElementById('new-special-status-fields');
+      if (addSpecialStatusButton && newSpecialStatusFields) {
+        addSpecialStatusButton.addEventListener('click', function () {
+          newSpecialStatusFields.hidden = false;
+          var nameInput = document.getElementById('special-status-new-name');
+          if (nameInput) nameInput.focus();
+        });
+      }
     });
   </script>
 {% endblock %}
