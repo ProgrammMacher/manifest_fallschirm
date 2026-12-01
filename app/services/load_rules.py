@@ -9,11 +9,21 @@ from typing import Optional, Sequence
 from app.helpers.status_code import normalize_status_code
 
 
+TEACHER_STATUS = "Lehrer"
+STUDENT_STATUSES = frozenset({"Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler GK 6"})
+
+
 @dataclass(frozen=True)
 class RuleSeat:
     seat: int
-    person_id: int
+    person_id: Optional[int]
     status: str
+
+
+@dataclass(frozen=True)
+class InstructionAssignment:
+    blocks: tuple[tuple[RuleSeat, ...], ...]
+    secondary_students: tuple[RuleSeat, ...]
 
 
 def assign_tandem_blocks(
@@ -101,7 +111,7 @@ def assign_aff_blocks(
 
     @lru_cache(maxsize=None)
     def assign(
-        index: int, used: int, assignments: tuple[tuple[int, int], ...],
+        index: int, used: int, assignments: tuple[tuple[Optional[int], Optional[int]], ...],
     ) -> tuple[tuple[RuleSeat, ...], ...]:
         if index == len(students):
             return ()
@@ -126,7 +136,16 @@ def assign_aff_blocks(
                 for teacher_index in selection:
                     next_used |= 1 << teacher_index
                     next_assignments[teachers[teacher_index].person_id] = student.person_id
-                rest = assign(index + 1, next_used, tuple(sorted(next_assignments.items())))
+                next_assignment_state = tuple(sorted(
+                    next_assignments.items(),
+                    key=lambda item: (
+                        item[0] is not None,
+                        item[0] if item[0] is not None else 0,
+                        item[1] is not None,
+                        item[1] if item[1] is not None else 0,
+                    ),
+                ))
+                rest = assign(index + 1, next_used, next_assignment_state)
                 result = ((student, *selected),) + rest
                 if len(result) > len(best):
                     best = result
@@ -139,6 +158,112 @@ def assign_aff_blocks(
     if complete and len(result) != len(students):
         return None
     return list(result)
+
+
+def assign_instruction_blocks(entries: Sequence[RuleSeat]) -> InstructionAssignment:
+    """Assign regular students to nearby teachers in the supplied seat order."""
+    teachers = [
+        entry for entry in entries
+        if entry.status.strip().upper() == TEACHER_STATUS.upper()
+    ]
+    students = [
+        entry for entry in entries
+        if entry.status in STUDENT_STATUSES
+    ]
+    if not teachers or not students:
+        return InstructionAssignment((), ())
+
+    teacher_seats = [teacher.seat for teacher in teachers]
+    student_to_teachers: dict[int, list[int]] = {index: [] for index in range(len(students))}
+    student_primary_teacher: dict[int, int] = {}
+    teacher_degree = {index: 0 for index in range(len(teachers))}
+
+    for student_index, student in enumerate(students):
+        best_teacher_index = None
+        best_distance = None
+        for teacher_index, teacher in enumerate(teachers):
+            if teacher.person_id == student.person_id:
+                continue
+            distance = abs(student.seat - teacher_seats[teacher_index])
+            if best_teacher_index is None or best_distance is None or distance < best_distance:
+                best_teacher_index = teacher_index
+                best_distance = distance
+        if best_teacher_index is not None:
+            student_to_teachers[student_index].append(best_teacher_index)
+            student_primary_teacher[student_index] = best_teacher_index
+            teacher_degree[best_teacher_index] += 1
+
+    orphan_teacher_indices = [
+        index for index in range(len(teachers))
+        if teacher_degree[index] == 0
+    ]
+    secondary_student_indices = []
+
+    for teacher_index in orphan_teacher_indices:
+        teacher = teachers[teacher_index]
+        best_student_index = None
+        best_distance = None
+
+        for student_index, student in enumerate(students):
+            primary_teacher_index = student_primary_teacher.get(student_index)
+            if primary_teacher_index is None:
+                continue
+            if teacher_degree[primary_teacher_index] <= 1:
+                continue
+            if student.person_id == teacher.person_id:
+                continue
+            distance = abs(student.seat - teacher.seat)
+            if best_student_index is None or best_distance is None or distance < best_distance:
+                best_student_index = student_index
+                best_distance = distance
+
+        if best_student_index is not None:
+            old_teacher_index = student_primary_teacher.get(best_student_index)
+            if old_teacher_index is not None:
+                teacher_degree[old_teacher_index] = max(0, teacher_degree[old_teacher_index] - 1)
+            student_primary_teacher[best_student_index] = teacher_index
+            student_to_teachers[best_student_index] = [teacher_index]
+            teacher_degree[teacher_index] += 1
+            continue
+
+        secondary_index = None
+        secondary_distance = None
+        for student_index, student in enumerate(students):
+            if student.person_id == teacher.person_id:
+                continue
+            if len(student_to_teachers[student_index]) >= 2:
+                continue
+            distance = abs(student.seat - teacher.seat)
+            if secondary_index is None or secondary_distance is None or distance < secondary_distance:
+                secondary_index = student_index
+                secondary_distance = distance
+
+        if secondary_index is not None:
+            student_to_teachers[secondary_index].append(teacher_index)
+            teacher_degree[teacher_index] += 1
+            secondary_student_indices.append(secondary_index)
+
+    teacher_to_students: dict[int, list[int]] = {
+        index: [] for index in range(len(teachers))
+    }
+    for student_index, assigned_teachers in student_to_teachers.items():
+        for teacher_index in assigned_teachers:
+            teacher_to_students[teacher_index].append(student_index)
+
+    blocks = []
+    for teacher_index, teacher in enumerate(teachers):
+        assigned_students = teacher_to_students[teacher_index]
+        if not assigned_students:
+            continue
+        blocks.append((
+            teacher,
+            *(students[index] for index in assigned_students),
+        ))
+
+    return InstructionAssignment(
+        blocks=tuple(blocks),
+        secondary_students=tuple(students[index] for index in secondary_student_indices),
+    )
 
 
 def validate_filler(entries: Sequence[RuleSeat], base_capacity: int) -> list[str]:
@@ -157,16 +282,15 @@ def validate_filler(entries: Sequence[RuleSeat], base_capacity: int) -> list[str
     if len(occupied) != base_capacity:
         errors.append("Auffüller ist nur erlaubt, wenn alle regulären Sitzplätze belegt sind.")
     allowed = {
-        "G-TD", "G-TD-Video", "TD", "TD-Vereins-Schirm", "Video", "Lehrer",
-        "Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler GK 6",
+        "G-TD", "G-TD-Video", "TD", "TD-Vereins-Schirm", "Video",
         "Aff-Lehrer", "Schueler-Aff-1", "Schueler-Aff-2", "Mitflieger",
         "Auffüller Verein", "Auffüller Gast", "Auffüller Partner-Verein",
-    }
+    } | STUDENT_STATUSES | {TEACHER_STATUS}
     incompatible = sorted({status for _, status in statuses if status not in allowed})
     if incompatible:
         errors.append("Nicht erlaubt mit Auffüller: " + ", ".join(incompatible) + ".")
-    if any(status == "Lehrer" for _, status in statuses) and not any(
-        status in {"Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler GK 6"}
+    if any(status == TEACHER_STATUS for _, status in statuses) and not any(
+        status in STUDENT_STATUSES
         for _, status in statuses
     ):
         errors.append("Auffüller erfordert für jeden Lehrer einen Schüler.")

@@ -1,4 +1,10 @@
-from app.services.load_rules import RuleSeat, assign_aff_blocks, match_tandem_blocks, validate_filler
+from app.services.load_rules import (
+    RuleSeat,
+    assign_aff_blocks,
+    assign_instruction_blocks,
+    match_tandem_blocks,
+    validate_filler,
+)
 from test_load_rule_reference import load_app, new_load, person, save_and_complete
 
 
@@ -43,6 +49,102 @@ def test_aff_teacher_cannot_be_assigned_to_multiple_students():
         RuleSeat(3, 2, "Schueler-Aff-1"), RuleSeat(4, 9, "AFF-Lehrer"),
     ]
     assert assign_aff_blocks(entries, complete=True) is None
+
+
+def test_instruction_blocks_choose_first_seat_on_nearest_teacher_tie():
+    entries = [
+        RuleSeat(1, 1, "Lehrer"),
+        RuleSeat(3, 3, "Schüler"),
+        RuleSeat(5, 5, "Lehrer"),
+    ]
+
+    assignment = assign_instruction_blocks(entries)
+
+    assert [
+        tuple(entry.seat for entry in block)
+        for block in assignment.blocks
+    ] == [(1, 3), (5, 3)]
+    assert assignment.secondary_students == (entries[1],)
+
+
+def test_instruction_blocks_reassign_orphan_without_emptying_primary_teacher():
+    entries = [
+        RuleSeat(1, 1, "Schüler"),
+        RuleSeat(2, 2, "Lehrer"),
+        RuleSeat(3, 3, "Schüler"),
+        RuleSeat(4, 4, "Lehrer"),
+    ]
+
+    assignment = assign_instruction_blocks(entries)
+
+    assert [
+        tuple(entry.seat for entry in block)
+        for block in assignment.blocks
+    ] == [(2, 1), (4, 3)]
+    assert assignment.secondary_students == ()
+
+
+def test_instruction_blocks_limit_secondary_teachers_and_exclude_same_person():
+    entries = [
+        RuleSeat(1, 1, "Lehrer"),
+        RuleSeat(5, 5, "Schüler"),
+        RuleSeat(9, 9, "Lehrer"),
+        RuleSeat(10, 10, "Lehrer"),
+    ]
+
+    assignment = assign_instruction_blocks(entries)
+
+    assert [
+        tuple(entry.seat for entry in block)
+        for block in assignment.blocks
+    ] == [(1, 5), (9, 5)]
+    assert assignment.secondary_students == (entries[1],)
+    assert assign_instruction_blocks([
+        RuleSeat(1, 7, "Lehrer"),
+        RuleSeat(2, 7, "Schüler"),
+    ]).blocks == ()
+
+
+def test_instruction_blocks_keep_null_person_identity_behavior():
+    assignment = assign_instruction_blocks([
+        RuleSeat(1, None, "Lehrer"),
+        RuleSeat(2, 5, "Schüler"),
+    ])
+    same_unknown_person = assign_instruction_blocks([
+        RuleSeat(1, None, "Lehrer"),
+        RuleSeat(2, None, "Schüler"),
+    ])
+
+    assert [tuple(entry.seat for entry in block) for block in assignment.blocks] == [(1, 2)]
+    assert same_unknown_person.blocks == ()
+
+
+def test_instruction_service_preserves_warning_colors_and_singles():
+    from types import SimpleNamespace
+    from app.services.tandem_block_service import build_tandem_blocks
+
+    entries = [
+        SimpleNamespace(id=1, seat=1, person_id=1, status_code="Lehrer"),
+        SimpleNamespace(id=5, seat=5, person_id=5, status_code="Schüler"),
+        SimpleNamespace(id=7, seat=7, person_id=7, status_code="Gast"),
+        SimpleNamespace(id=9, seat=9, person_id=9, status_code="Lehrer"),
+    ]
+
+    blocks = build_tandem_blocks(SimpleNamespace(entries=entries))
+
+    assert [
+        (
+            block["block_type"],
+            block["color_index"],
+            tuple(entry.seat for entry in block["entries"]),
+            block["warnings"],
+        )
+        for block in blocks if block["type"] == "block"
+    ] == [
+        ("instruction", 1, (1, 5), ["Achtung, zwei Lehrer für einen Schüler!"]),
+        ("instruction", 2, (5, 9), ["Achtung, zwei Lehrer für einen Schüler!"]),
+    ]
+    assert [(block["entry_id"], block["type"]) for block in blocks if block["type"] == "single"] == [(7, "single")]
 
 
 def test_aff_two_teachers_must_be_distinct_people():
