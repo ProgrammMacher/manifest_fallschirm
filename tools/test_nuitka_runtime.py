@@ -1,15 +1,19 @@
 from __future__ import annotations
 
 import base64
-import importlib.util
+import hashlib
+import importlib.machinery
 import json
 import os
 from pathlib import Path
+import py_compile
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+import zipfile
 
 
 @unittest.skipUnless(os.environ.get("MANIFEST_TEST_NATIVE_STAGE"), "requires a native installer staging directory")
@@ -18,10 +22,155 @@ class NativeRuntimeTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         stage = Path(os.environ["MANIFEST_TEST_NATIVE_STAGE"]).resolve(strict=True)
         sys.path.insert(0, str(stage))
-        for name in ("license", "hardware_fingerprint"):
-            spec = importlib.util.find_spec(f"app.security.{name}")
-            if spec is None or not spec.origin or not spec.origin.lower().endswith(".pyd"):
+        from harden_installer_stage import NATIVE_MODULES
+        for name in NATIVE_MODULES:
+            directory = stage.joinpath(*name.split(".")[:-1])
+            spec = importlib.machinery.PathFinder.find_spec(name, [str(directory)])
+            expected = directory / (name.rsplit(".", 1)[-1] + ".cp314-win_amd64.pyd")
+            if spec is None or not spec.origin or Path(spec.origin).resolve() != expected.resolve():
                 raise RuntimeError(f"Native extension not found: {name}")
+            importlib.import_module(name)
+
+    @unittest.skipUnless(os.environ.get("MANIFEST_TEST_BPLUS_ZIP"), "requires previous B+ package")
+    def test_downgrade_requires_removing_cplus_extensions(self) -> None:
+        from harden_installer_stage import NATIVE_MODULES
+
+        stage = Path(os.environ["MANIFEST_TEST_NATIVE_STAGE"])
+        with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(os.environ["MANIFEST_TEST_BPLUS_ZIP"]) as old:
+            entries = {name.replace("\\", "/"): name for name in old.namelist()}
+            for name in NATIVE_MODULES[2:]:
+                relative = name.replace(".", "/")
+                directory = Path(tmp).joinpath(*name.split(".")[:-1])
+                directory.mkdir(parents=True, exist_ok=True)
+                base = name.rsplit(".", 1)[-1]
+                bytecode = directory / f"{base}.pyc"
+                bytecode.write_bytes(old.read(entries[relative + ".pyc"]))
+                native = directory / f"{base}.cp314-win_amd64.pyd"
+                shutil.copy2(stage / (relative + ".cp314-win_amd64.pyd"), native)
+                importlib.invalidate_caches()
+                spec = importlib.machinery.PathFinder.find_spec(name, [str(directory)])
+                if spec is None or spec.origin is None:
+                    self.fail(f"Native extension not found: {name}")
+                self.assertEqual(Path(spec.origin), native)
+                native.unlink()
+                importlib.invalidate_caches()
+                spec = importlib.machinery.PathFinder.find_spec(name, [str(directory)])
+                if spec is None or spec.origin is None:
+                    self.fail(f"Fallback bytecode not found: {name}")
+                self.assertEqual(Path(spec.origin), bytecode)
+
+    def test_failed_real_native_import_keeps_all_bytecode(self) -> None:
+        from harden_installer_stage import NATIVE_BYTECODE, NATIVE_FILES, production_load_routes
+
+        stage = Path(os.environ["MANIFEST_TEST_NATIVE_STAGE"])
+        with tempfile.TemporaryDirectory() as tmp:
+            isolated = Path(tmp)
+            shutil.copytree(stage / "app", isolated / "app")
+            shutil.copy2(stage / "manifest_launcher.exe", isolated / "manifest_launcher.exe")
+            (isolated / "runtime").mkdir()
+            subprocess.run(
+                [os.environ["COMSPEC"], "/c", "mklink", "/J", str(isolated / "runtime" / "python"),
+                 str(stage / "runtime" / "python")], check=True, capture_output=True, text=True,
+            )
+            (isolated / NATIVE_FILES[-1]).write_bytes(b"invalid native extension")
+            for name in NATIVE_BYTECODE:
+                target = isolated / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(b"old bytecode")
+            source = isolated / "load-reference.py"
+            source.write_text(production_load_routes(
+                (Path(__file__).parent.parent / "app" / "routes" / "load.py").read_text(encoding="utf-8")
+            ), encoding="utf-8", newline="\n")
+            py_compile.compile(str(source), cfile=str(isolated / "app" / "routes" / "load.pyc"), doraise=True)
+            source.unlink()
+            bytecodes_before = {name: (isolated / name).read_bytes() for name in NATIVE_BYTECODE}
+            manifest = {"nuitka": "4.2", "files": {
+                name: hashlib.sha256((isolated / name).read_bytes()).hexdigest() for name in NATIVE_FILES
+            }}
+            (isolated / "native-build-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            builder = Path(__file__).with_name("build_nuitka_protected.py")
+            result = subprocess.run(
+                [sys.executable, "-B", str(builder), "--stage", str(isolated),
+                 "--project", str(builder.parent.parent), "--remove-bytecode"],
+                cwd=isolated, capture_output=True, text=True, timeout=120,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("ImportError", result.stderr)
+            self.assertTrue(all((isolated / name).read_bytes() == bytecodes_before[name] for name in NATIVE_BYTECODE))
+
+    def test_native_fresh_database_upgrade_and_invoice_pdf(self) -> None:
+        from decimal import Decimal
+        from flask import template_rendered
+        from app import create_app, db
+        from app.models.billing_config import BillingConfig
+        from app.models.invoice import Invoice
+        from app.models.person import Person
+        from app.services.billing_service import BillingService
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            settings = {
+                "MANIFEST_RUNTIME_HOME": str(home),
+                "MANIFEST_DB_PATH": str(home / "data" / "manifest.db"),
+                "MANIFEST_SECRETS_PATH": str(home / "secrets" / "auth_config.json"),
+                "MANIFEST_AUTO_CREATE_DB": "1",
+                "MANIFEST_AUTO_DB_UPGRADE": "0",
+                "MANIFEST_SECRET_KEY": "isolated-test-only",
+                "MANIFEST_ADMIN_PASSWORD_HASH": "test-hash",
+                "MANIFEST_DB_ADMIN_PASSWORD_HASH": "test-hash",
+            }
+            main = sys.modules["__main__"]
+            with patch.dict(os.environ, settings), patch.object(
+                main, "_MANIFEST_LICENSE_VALIDATED", True, create=True
+            ):
+                app = create_app()
+                app.config.update(TESTING=True)
+                with app.app_context():
+                    person = Person(first_name="Native", last_name="Sentinel", phone="123", weight_kg=80)
+                    config = BillingConfig(company_name="Native Test", street="Test 1",
+                                           zip_code="12345", city="Test", logo_filename="HU_Bleistift.png")
+                    db.session.add_all([person, config])
+                    db.session.flush()
+                    invoice = Invoice(person_id=person.id, stage="final", seq_number=1,
+                                      payment_state="open", total_amount=Decimal("100.00"))
+                    db.session.add(invoice)
+                    db.session.commit()
+                    person_id, invoice_id = person.id, invoice.id
+                    client = app.test_client()
+                    with client.session_transaction() as session:
+                        session["is_admin"] = True
+                    pricing_response = client.get("/pricing/")
+                    self.assertEqual(pricing_response.status_code, 200)
+                    invoice_response = client.get(f"/billing/invoice/{invoice_id}")
+                    self.assertEqual(invoice_response.status_code, 200)
+                    self.assertIn("Native Sentinel", invoice_response.get_data(as_text=True))
+                    rendered = {}
+
+                    def capture(sender, template, context, **extra):
+                        if template.name == "billing/invoice_detail.html":
+                            rendered.update(context)
+
+                    template_rendered.connect(capture, app, weak=False)
+                    try:
+                        with app.test_request_context(f"/billing/invoice/{invoice_id}"):
+                            pdf = BillingService.render_invoice_pdf(invoice, billing_config=config)
+                    finally:
+                        template_rendered.disconnect(capture, app)
+                    self.assertTrue(pdf.startswith(b"%PDF-"))
+                    self.assertTrue(rendered["logo_data_uri"].startswith("data:image/"))
+                    db.session.remove()
+                    db.engine.dispose(close=True)
+                os.environ["MANIFEST_AUTO_DB_UPGRADE"] = "1"
+                upgraded = create_app()
+                with upgraded.app_context():
+                    restored_person = db.session.get(Person, person_id)
+                    restored_invoice = db.session.get(Invoice, invoice_id)
+                    if restored_person is None or restored_invoice is None:
+                        self.fail("Testdaten fehlen nach dem Upgrade")
+                    self.assertEqual(restored_person.last_name, "Sentinel")
+                    self.assertEqual(restored_invoice.total_amount, Decimal("100.00"))
+                    db.session.remove()
+                    db.engine.dispose(close=True)
 
     def test_signed_license_and_machine_binding(self) -> None:
         from app.security import hardware_fingerprint, license

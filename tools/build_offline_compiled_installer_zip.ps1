@@ -257,12 +257,9 @@ foreach ($path in $pythonSourcePaths) {
 }
 
 if ($Nuitka) {
-    foreach ($relative in @('manifest_launcher.pyc', 'app\security\license.pyc', 'app\security\hardware_fingerprint.pyc')) {
-        $obsolete = Join-Path $stagingRoot $relative
-        if (-not (Test-Path -LiteralPath $obsolete -PathType Leaf)) {
-            throw "Erwarteter Bytecode fuer native Ersetzung fehlt: $relative"
-        }
-        Remove-Item -LiteralPath $obsolete -Force
+    & $stagingPython -B $nativeBuilder --stage $stagingRoot --project $ProjectRoot --remove-bytecode
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Nativ-Importtest, Load-Regressionstest oder Bytecode-Bereinigung fehlgeschlagen.'
     }
 }
 

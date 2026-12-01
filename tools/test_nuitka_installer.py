@@ -12,7 +12,7 @@ import zipfile
 
 import pytest
 
-from tools.harden_installer_stage import native_starter, native_vbs
+from tools.harden_installer_stage import NATIVE_FILES, native_starter, native_vbs
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,14 +44,14 @@ def test_native_inno_build_and_failed_rebuild_preserves_installer(tmp_path: Path
     project = fixtures._project(tmp_path)
     stage = project / "fixture-stage"
     (stage / "manifest_launcher.pyc").unlink()
+    (stage / "app" / "routes" / "load.pyc").unlink()
     (stage / "start_manifest_prod.bat").write_text(
         native_starter((project / "start_manifest_prod.bat").read_text(encoding="utf-8")), encoding="utf-8"
     )
     (stage / "start_manifest_prod.vbs").write_text(
         native_vbs((project / "start_manifest_prod.vbs").read_text(encoding="utf-8")), encoding="utf-8"
     )
-    names = ("manifest_launcher.exe", "app/security/license.cp314-win_amd64.pyd",
-             "app/security/hardware_fingerprint.cp314-win_amd64.pyd")
+    names = NATIVE_FILES
     for name in names:
         path = stage / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -82,7 +82,13 @@ def test_native_inno_build_and_failed_rebuild_preserves_installer(tmp_path: Path
         "-Destination (Join-Path $ProjectRoot \"build\\$PackageName.zip\")\n"
     )
     (project / "tools" / "build_offline_compiled_installer_zip.ps1").write_text(script, encoding="utf-8")
-    shutil.copy2(fixtures.BUILDER, project / "tools" / "build_inno_offline_setup.ps1")
+    builder_text = fixtures.BUILDER.read_text(encoding="utf-8")
+    marker = "        $issFile = $stagedIss"
+    assert builder_text.count(marker) == 1
+    builder_text = builder_text.replace(
+        marker, "        Copy-Item -LiteralPath $stagedIss -Destination (Join-Path $ProjectRoot 'generated.iss')\n" + marker
+    )
+    (project / "tools" / "build_inno_offline_setup.ps1").write_text(builder_text, encoding="utf-8")
     shutil.copy2(ROOT / "tools" / "Installer bauen.bat", project / "tools" / "Installer bauen.bat")
     env = os.environ.copy()
     env["PYTHONHOME"] = str(fixtures.RUNTIME)
@@ -120,6 +126,15 @@ def test_native_inno_build_and_failed_rebuild_preserves_installer(tmp_path: Path
     positions = [result.stdout.index(f"[{number}/8]") for number in range(1, 9)]
     assert positions == sorted(positions)
     assert re.search(r"Gesamtdauer: \d{2,}:\d{2}:\d{2}", result.stdout)
+    generated = (project / "generated.iss").read_text(encoding="utf-8")
+    calls = generated.split("procedure CurStepChanged(CurStep: TSetupStep);", 1)[1]
+    for name in NATIVE_FILES:
+        installed_name = name.replace("/", "\\")
+        bytecode = ("manifest_launcher.pyc" if name == "manifest_launcher.exe" else
+                    installed_name.replace(".cp314-win_amd64.pyd", ".pyc"))
+        assert f"VerifyNativeFile('{installed_name}'," in calls
+        assert f"DeleteObsoleteBytecode('{bytecode}');" in calls
+    assert calls.rindex("VerifyNativeFile(") < calls.index("DeleteObsoleteBytecode(")
     installer = project / "build" / "installer" / "manifest_ou_1_2.exe"
     previous = installer.read_bytes()
     assert previous.startswith(b"MZ")

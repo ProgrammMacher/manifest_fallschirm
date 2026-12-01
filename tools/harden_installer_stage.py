@@ -12,6 +12,32 @@ from pathlib import Path
 from typing import TypeVar
 
 
+NATIVE_MODULES = (
+    "app.security.license",
+    "app.security.hardware_fingerprint",
+    "app.services.billing_service",
+    "app.services.pricing_service",
+    "app.services.price_seed_service",
+    "app.services.invoice_state_service",
+    "app.helpers.status_code",
+    "app.services.load_service",
+    "app.services.tandem_block_service",
+    "app.services.payment_data_service",
+    "app.services.sepa_export_service",
+    "app.services.person_import_service",
+    "app.routes.pricing",
+    "app.routes.billing",
+    "app.routes.load",
+)
+NATIVE_FILES = (
+    "manifest_launcher.exe",
+    *(name.replace(".", "/") + ".cp314-win_amd64.pyd" for name in NATIVE_MODULES),
+)
+NATIVE_BYTECODE = (
+    "manifest_launcher.pyc",
+    *(name.replace(".", "/") + ".pyc" for name in NATIVE_MODULES),
+)
+
 PRIVATE_KEY = re.compile(
     rb"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----"
     rb"(?:\s|\\n|\\r)+"
@@ -293,14 +319,13 @@ def _check_private_file(name: str, data: bytes) -> None:
 def verify_stage(stage: Path, project: Path, installer: bool, native: bool = False) -> None:
     if native:
         manifest = json.loads((stage / "native-build-manifest.json").read_text(encoding="utf-8"))
-        names = {"manifest_launcher.exe", "app/security/license.cp314-win_amd64.pyd",
-                 "app/security/hardware_fingerprint.cp314-win_amd64.pyd"}
+        names = set(NATIVE_FILES)
         if manifest.get("nuitka") != "4.2" or set(manifest.get("files", {})) != names:
             raise ValueError("Invalid native build manifest")
         for name in names:
             if hashlib.sha256((stage / name).read_bytes()).hexdigest() != manifest["files"][name]:
                 raise ValueError(f"Native artifact differs from build manifest: {name}")
-        for name in ("manifest_launcher.pyc", "app/security/license.pyc", "app/security/hardware_fingerprint.pyc"):
+        for name in NATIVE_BYTECODE:
             if (stage / name).exists():
                 raise ValueError(f"Unprotected bytecode in native stage: {name}")
     else:
@@ -312,10 +337,11 @@ def verify_stage(stage: Path, project: Path, installer: bool, native: bool = Fal
         stage / "app/__init__.pyc",
         production_app((project / "app/__init__.py").read_text(encoding="utf-8")),
     )
-    _verify_bytecode(
-        stage / "app/routes/load.pyc",
-        production_load_routes((project / "app/routes/load.py").read_text(encoding="utf-8")),
-    )
+    if not native:
+        _verify_bytecode(
+            stage / "app/routes/load.pyc",
+            production_load_routes((project / "app/routes/load.py").read_text(encoding="utf-8")),
+        )
     starter = (stage / "start_manifest_prod.bat").read_text(encoding="utf-8")
     expected_starter = native_starter if native else production_starter
     if starter != expected_starter((project / "start_manifest_prod.bat").read_text(encoding="utf-8")):

@@ -80,7 +80,6 @@ function Assert-InstallerStageSafe {
         'app\version.pyc',
         'app\services\neutral_install_seed.pyc',
         'app\security\license_public_key.pem',
-        'app\routes\load.pyc',
         'app\static\img\manifest_ou.ico',
         'migrations\env.pyc',
         'runtime\python\python.exe',
@@ -98,6 +97,7 @@ function Assert-InstallerStageSafe {
         $requiredFiles += 'native-build-manifest.json'
     } else {
         $requiredFiles += 'manifest_launcher.pyc'
+        $requiredFiles += 'app\routes\load.pyc'
     }
 
     foreach ($relativePath in $requiredFiles) {
@@ -187,6 +187,12 @@ if ($LASTEXITCODE -ne 0 -or $appVersion -notmatch '^\d+\.\d+(?:\.\d+)?$') {
     throw "Ungueltige Anwendungsversion: $appVersion"
 }
 $installerBaseFilename = 'manifest_ou_' + $appVersion.Replace('.', '_')
+if (-not [string]::IsNullOrWhiteSpace($env:MANIFEST_INSTALLER_VARIANT)) {
+    if ($env:MANIFEST_INSTALLER_VARIANT -notmatch '^[A-Za-z0-9_]+$') {
+        throw 'Ungueltige Installer-Variante.'
+    }
+    $installerBaseFilename += '_' + $env:MANIFEST_INSTALLER_VARIANT
+}
 Write-Host "Version erkannt: $appVersion"
 Write-Host "Pruefe Voraussetzungen und baue Offline-Installer..."
 
@@ -294,7 +300,32 @@ try {
         if ($issText -match '(?im)^\s*procedure\s+CurStepChanged\s*\(') {
             throw 'Inno-CurStepChanged ist bereits definiert; Bereinigung muss integriert werden.'
         }
+        $nativeManifest = Get-Content -LiteralPath (Join-Path $stageDir 'native-build-manifest.json') -Raw | ConvertFrom-Json
+        $nativeEntries = @($nativeManifest.files.PSObject.Properties)
+        $checks = foreach ($entry in $nativeEntries) {
+            $name = $entry.Name.Replace('/', '\')
+            "    VerifyNativeFile('$name', '$($entry.Value)');"
+        }
+        $deletions = foreach ($entry in $nativeEntries) {
+            if ($entry.Name -eq 'manifest_launcher.exe') {
+                $name = 'manifest_launcher.pyc'
+            } else {
+                $name = $entry.Name.Replace('/', '\').Replace('.cp314-win_amd64.pyd', '.pyc')
+            }
+            "    DeleteObsoleteBytecode('$name');"
+        }
         $issText += @'
+
+procedure VerifyNativeFile(const Name, ExpectedHash: String);
+var
+  Path: String;
+begin
+  Path := ExpandConstant('{app}\' + Name);
+  if not FileExists(Path) then
+    RaiseException('Native Datei fehlt nach der Installation: ' + Path);
+  if CompareText(GetSHA256OfFile(Path), ExpectedHash) <> 0 then
+    RaiseException('Native Datei ist nach der Installation beschaedigt oder veraltet: ' + Path);
+end;
 
 procedure DeleteObsoleteBytecode(const Name: String);
 var
@@ -308,9 +339,9 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then begin
-    DeleteObsoleteBytecode('manifest_launcher.pyc');
-    DeleteObsoleteBytecode('app\security\license.pyc');
-    DeleteObsoleteBytecode('app\security\hardware_fingerprint.pyc');
+'@
+        $issText += "`r`n" + ($checks -join "`r`n") + "`r`n" + ($deletions -join "`r`n") + "`r`n"
+        $issText += @'
   end;
 end;
 '@
