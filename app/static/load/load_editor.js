@@ -1,7 +1,8 @@
 // === MANIFEST FILE START: app/static/load/load_editor.js ===
 // C:\manifest_fallschirm\app\static\load\load_editor.js
-(() => {
+(async () => {
   "use strict";
+  const blockAlgorithms = await import("./load_block_algorithms.js");
 
   // ---------------------------------------------------------------------------
   // 1) Konstanten
@@ -1022,177 +1023,6 @@ function elValidityHints(seat) { return qs(`#seat_${seat}_validity_hints`); }
     return entries;
   }
 
-  function computeTandemBlocks(entries) {
-    const guestsVideo = entries.filter((e) => e.status === "G-TD-Video").sort((a, b) => a.seat - b.seat);
-    const guests = entries.filter((e) => e.status === "G-TD").sort((a, b) => a.seat - b.seat);
-    const tds = entries.filter((e) => TD_STATUSES.includes(e.status)).sort((a, b) => a.seat - b.seat);
-    const vids = entries.filter((e) => VIDEO_STATUS_CODES.includes(e.status)).sort((a, b) => a.seat - b.seat);
-    const allGuests = [...guestsVideo, ...guests];
-    const memo = new Map();
-    function assign(index, usedTds, usedVids) {
-      if (index === allGuests.length) return [];
-      const key = `${index}:${[...usedTds].sort((a, b) => a - b)}:${[...usedVids].sort((a, b) => a - b)}`;
-      if (memo.has(key)) return memo.get(key);
-      const guest = allGuests[index];
-      const byDistance = (a, b) => Math.abs(a.seat - guest.seat) - Math.abs(b.seat - guest.seat) || a.seat - b.seat;
-      const availableTds = tds.filter((e) => !usedTds.has(e.seat) && String(e.personId) !== String(guest.personId)).sort(byDistance);
-      let best = [];
-      for (const td of availableTds) {
-        const availableVids = guest.status === "G-TD-Video"
-          ? vids.filter((e) => !usedVids.has(e.seat) && String(e.personId) !== String(guest.personId) && String(e.personId) !== String(td.personId)).sort(byDistance)
-          : [null];
-        for (const vid of availableVids) {
-          const nextTds = new Set(usedTds);
-          const nextVids = new Set(usedVids);
-          nextTds.add(td.seat);
-          if (vid) nextVids.add(vid.seat);
-          const block = vid ? [guest.seat, td.seat, vid.seat] : [guest.seat, td.seat];
-          const result = [block, ...assign(index + 1, nextTds, nextVids)];
-          if (result.length > best.length) best = result;
-          if (best.length === allGuests.length - index) {
-            memo.set(key, best);
-            return best;
-          }
-        }
-      }
-      const skipped = assign(index + 1, usedTds, usedVids);
-      if (skipped.length > best.length) best = skipped;
-      memo.set(key, best);
-      return best;
-    }
-    return assign(0, new Set(), new Set());
-  }
-
-  function computeInstructionBlocks(entries, tandemSeats) {
-    const teachers = entries
-      .filter((e) => safeStr(e.status) === "Lehrer" && !tandemSeats.has(e.seat))
-      .sort((a, b) => a.seat - b.seat);
-    const students = entries
-      .filter((e) => STUDENT_STATUSES.includes(safeStr(e.status)) && !tandemSeats.has(e.seat))
-      .sort((a, b) => a.seat - b.seat);
-
-    const blocks = [];
-    const affStudents = entries
-      .filter((e) => isAffStudentStatus(e.status) && !tandemSeats.has(e.seat))
-      .sort((a, b) => a.seat - b.seat);
-    let affTeachers = entries
-      .filter((e) => isAffTeacherStatus(e.status) && !tandemSeats.has(e.seat));
-    // Personenregeln wie in load_rules.assign_aff_blocks (zentrale Fachregel):
-    // - eine AFF-Lehrer-Person darf genau einem AFF-Schüler zugeordnet sein
-    // - die AFF-Lehrer eines Schülers müssen unterschiedliche Personen sein
-    const affTeacherOwner = Object.create(null); // personId -> Sitz des zugeordneten AFF-Schülers
-    for (const student of affStudents) {
-      const level = safeStr(student.status).toUpperCase().includes("AFF-2") ? 2 : 1;
-      const candidates = affTeachers.slice()
-        .sort((a, b) => Math.abs(a.seat - student.seat) - Math.abs(b.seat - student.seat) || a.seat - b.seat);
-      const selected = [];
-      const selectedPersons = new Set();
-      for (const teacher of candidates) {
-        if (selected.length >= level) break;
-        const pid = String(teacher.personId);
-        if (affTeacherOwner[pid] !== undefined) continue;
-        if (selectedPersons.has(pid)) continue;
-        selected.push(teacher);
-        selectedPersons.add(pid);
-      }
-      if (selected.length) {
-        blocks.push([student.seat, ...selected.map((e) => e.seat)]);
-        const selectedSeats = new Set(selected.map((e) => e.seat));
-        affTeachers = affTeachers.filter((e) => !selectedSeats.has(e.seat));
-        for (const teacher of selected) {
-          affTeacherOwner[String(teacher.personId)] = student.seat;
-        }
-      }
-    }
-    const studentSeats = [...students, ...affStudents].map((s) => s.seat);
-    if (!teachers.length || !students.length) {
-      return { blocks, studentSeats };
-    }
-
-    const studentPrimary = new Map();
-    const studentToTeachers = new Map();
-    const teacherToStudents = new Map();
-    teachers.forEach((t) => teacherToStudents.set(t.seat, []));
-    students.forEach((s) => studentToTeachers.set(s.seat, []));
-
-    for (const s of students) {
-      let bestT = null;
-      let bestD = null;
-      for (const t of teachers) {
-        if (String(t.personId) === String(s.personId)) continue;
-        const d = Math.abs(s.seat - t.seat);
-        if (bestT === null || d < bestD || (d === bestD && t.seat < bestT.seat)) {
-          bestT = t;
-          bestD = d;
-        }
-      }
-      if (bestT) {
-        studentPrimary.set(s.seat, bestT.seat);
-        studentToTeachers.set(s.seat, [bestT.seat]);
-        teacherToStudents.get(bestT.seat).push(s.seat);
-      }
-    }
-
-    for (const t of teachers) {
-      const assigned = (teacherToStudents.get(t.seat) || []);
-      if (assigned.length > 0) continue;
-
-      // Versuch 1: Reassign eines Schülers von Lehrer mit >1 Schülern.
-      let bestStudentSeat = null;
-      let bestD = null;
-      for (const s of students) {
-        const oldT = studentPrimary.get(s.seat);
-        if (oldT == null) continue;
-        const oldList = teacherToStudents.get(oldT) || [];
-        if (oldList.length <= 1) continue;
-        const d = Math.abs(s.seat - t.seat);
-        if (bestStudentSeat === null || d < bestD) {
-          bestStudentSeat = s.seat;
-          bestD = d;
-        }
-      }
-
-      if (bestStudentSeat !== null) {
-        const oldT = studentPrimary.get(bestStudentSeat);
-        if (oldT != null) {
-          teacherToStudents.set(oldT, (teacherToStudents.get(oldT) || []).filter((x) => x !== bestStudentSeat));
-        }
-        studentPrimary.set(bestStudentSeat, t.seat);
-        studentToTeachers.set(bestStudentSeat, [t.seat]);
-        teacherToStudents.get(t.seat).push(bestStudentSeat);
-        continue;
-      }
-
-      // Versuch 2: Secondary-Zuordnung (max. 2 Lehrer pro Schüler).
-      let secondarySeat = null;
-      let secondaryD = null;
-      for (const s of students) {
-        if (String(t.personId) === String(s.personId)) continue;
-        const assignedTeachers = studentToTeachers.get(s.seat) || [];
-        if (assignedTeachers.includes(t.seat)) continue;
-        if (assignedTeachers.length >= 2) continue;
-        const d = Math.abs(s.seat - t.seat);
-        if (secondarySeat === null || d < secondaryD) {
-          secondarySeat = s.seat;
-          secondaryD = d;
-        }
-      }
-      if (secondarySeat !== null) {
-        const assignedTeachers = studentToTeachers.get(secondarySeat) || [];
-        studentToTeachers.set(secondarySeat, [...assignedTeachers, t.seat]);
-        teacherToStudents.get(t.seat).push(secondarySeat);
-      }
-    }
-
-    for (const t of teachers) {
-      const sts = Array.from(new Set((teacherToStudents.get(t.seat) || []).slice().sort((a, b) => a - b)));
-      if (!sts.length) continue;
-      blocks.push([t.seat, ...sts]);
-    }
-
-    return { blocks, studentSeats };
-  }
-
   function clearSeatBlockClasses() {
     qsa(".seat-row").forEach((row) => {
       const remove = [];
@@ -1233,7 +1063,7 @@ function elValidityHints(seat) { return qs(`#seat_${seat}_validity_hints`); }
     const entriesNoAuff = entries.filter((e) => !isAuffuellerStatus(e.status));
     const bySeat = new Map(entriesNoAuff.map((e) => [e.seat, e.row]));
 
-    const tandemBlocks = computeTandemBlocks(entriesNoAuff);
+    const tandemBlocks = blockAlgorithms.computeTandemBlocks(entriesNoAuff);
     const tandemSeats = new Set();
     tandemBlocks.forEach((seats) => seats.forEach((seat) => tandemSeats.add(seat)));
     tandemBlocks.forEach((seats, i) => {
@@ -1241,7 +1071,7 @@ function elValidityHints(seat) { return qs(`#seat_${seat}_validity_hints`); }
       seats.forEach((seat) => addSeatBlockClass(bySeat.get(seat), "tandem-seat", idx));
     });
 
-    const instr = computeInstructionBlocks(entriesNoAuff, tandemSeats);
+    const instr = blockAlgorithms.computeInstructionBlocks(entriesNoAuff, tandemSeats);
     let blockNo = 0;
     (instr.blocks || []).forEach((seats) => {
       blockNo += 1;
@@ -1263,10 +1093,10 @@ function elValidityHints(seat) { return qs(`#seat_${seat}_validity_hints`); }
   function getBlockedSeatsForAuffueller() {
     const entriesAll = collectEntriesFromDom();
     const entries = entriesAll.filter((e) => !isAuffuellerStatus(e.status));
-    const tandemBlocks = computeTandemBlocks(entries);
+    const tandemBlocks = blockAlgorithms.computeTandemBlocks(entries);
     const tandemSeats = new Set();
     tandemBlocks.forEach((block) => block.forEach((seat) => tandemSeats.add(seat)));
-    const instr = computeInstructionBlocks(entries, tandemSeats);
+    const instr = blockAlgorithms.computeInstructionBlocks(entries, tandemSeats);
     const blocked = new Set(tandemSeats);
     (instr.blocks || []).forEach((block) => block.forEach((seat) => blocked.add(seat)));
     (instr.studentSeats || []).forEach((seat) => blocked.add(seat));
@@ -1614,7 +1444,7 @@ async function afterSeatChange({ refreshStatuses = true, immediateStatusRefresh 
     if (Object.values(pidCounts).some((v) => v > 1)
         && tandemPilots.length === tandemGuests.length
         && tandemVideos.length === videoGuests.length
-        && computeTandemBlocks(entries).length < tandemGuests.length) {
+        && blockAlgorithms.computeTandemBlocks(entries).length < tandemGuests.length) {
       warnings.push("Tandemrollen (Gast/TD/Video) müssen unterschiedliche Personen sein.");
     }
 
@@ -1849,7 +1679,7 @@ async function afterSeatChange({ refreshStatuses = true, immediateStatusRefresh 
     if (!teachers.length || !students.length) return;
 
     const tandemSeats = new Set();
-    computeTandemBlocks(entries).forEach((b) => b.forEach((s) => tandemSeats.add(s)));
+    blockAlgorithms.computeTandemBlocks(entries).forEach((b) => b.forEach((s) => tandemSeats.add(s)));
 
     const teachersAvail = teachers.filter((t) => !tandemSeats.has(t.seat));
     const studentsAvail = students.filter((s) => !tandemSeats.has(s.seat));

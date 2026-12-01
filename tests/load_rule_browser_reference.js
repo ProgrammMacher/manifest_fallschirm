@@ -1,4 +1,9 @@
 (async () => {
+  const readyDeadline = Date.now() + 10000;
+  while (!window.__loadReference && Date.now() < readyDeadline) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  if (!window.__loadReference) throw new Error("load_editor did not finish loading its block module");
   window.alert = () => {};
   const t = window.__loadReference;
   const results = {};
@@ -130,6 +135,34 @@
   t.applySeatBlockHighlights(blockEntries);
   results.interruptedColors = Object.fromEntries(
     blockEntries.map(({ seat, row }) => [seat, colorClasses(row)])
+  );
+
+  const viewScope = document.createElement("div");
+  viewScope.dataset.blockScope = "load";
+  const viewEntries = [
+    [1, "1", "SCHUELER-AFF-1"],
+    [2, "9", "AFF-LEHRER"],
+    [3, "2", "SCHUELER-AFF-1"],
+    [4, "9", "AFF-LEHRER"]
+  ].map(([seat, personId, status]) => {
+    const el = document.createElement("div");
+    el.dataset.blockEntry = "1";
+    el.dataset.seat = seat;
+    el.dataset.personId = personId;
+    el.dataset.status = status;
+    viewScope.appendChild(el);
+    return { seat, el };
+  });
+  document.body.appendChild(viewScope);
+  const viewScript = document.createElement("script");
+  viewScript.src = "load_blocks_view.js";
+  document.body.appendChild(viewScript);
+  const viewDeadline = Date.now() + 10000;
+  while (!viewEntries[0].el.classList.contains("instruction-seat-1") && Date.now() < viewDeadline) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  results.viewSharedAffColors = Object.fromEntries(
+    viewEntries.map(({ seat, el }) => [seat, colorClasses(el)])
   );
   document.querySelector("#result").textContent = JSON.stringify(results);
 })();

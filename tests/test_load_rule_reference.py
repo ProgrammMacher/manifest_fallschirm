@@ -24,7 +24,9 @@ def browser_results(tmp_path_factory):
     marker = "  window.initLoadEditor = initEditorOnce;"
     assert source.count(marker) == 1
     hook = """  window.__loadReference = {
-      computeTandemBlocks, computeInstructionBlocks, applySeatBlockHighlights, allowedStatusesForPerson,
+      computeTandemBlocks: blockAlgorithms.computeTandemBlocks,
+      computeInstructionBlocks: blockAlgorithms.computeInstructionBlocks,
+      applySeatBlockHighlights, allowedStatusesForPerson,
       personAllowedForStatus, isAffStudentStatus, isAuffuellerAllowedForSeat,
       getBaseSeatCount, setExtraSeatsUiCount, getExtraSeatsUiCount,
       setLoadHeightValue, populateStatusSelect, computeWarnings, loadSeatStatusList,
@@ -33,15 +35,27 @@ def browser_results(tmp_path_factory):
 """
     source = source.replace(marker, hook + marker)
     harness = (ROOT / "tests" / "load_rule_browser_reference.js").read_text(encoding="utf-8")
+    (root / "load_editor.js").write_text(source, encoding="utf-8")
+    (root / "load_block_algorithms.js").write_text(
+        (ROOT / "app" / "static" / "load" / "load_block_algorithms.js").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    (root / "load_blocks_view.js").write_text(
+        (ROOT / "app" / "static" / "load" / "load_blocks_view.js").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    (root / "harness.js").write_text(harness, encoding="utf-8")
     page = root / "reference.html"
     page.write_text(
         '<!doctype html><meta charset="utf-8"><pre id="result"></pre>'
-        f"<script>{source}</script><script>{harness}</script>",
+        '<script src="load_editor.js"></script><script src="harness.js"></script>',
         encoding="utf-8",
     )
     result = subprocess.run(
         [str(BROWSER), "--headless", "--disable-gpu", "--disable-background-networking",
-         "--no-first-run", f"--user-data-dir={root / 'profile'}", "--dump-dom", page.as_uri()],
+         "--allow-file-access-from-files",
+         "--no-first-run", "--virtual-time-budget=15000",
+         f"--user-data-dir={root / 'profile'}", "--dump-dom", page.as_uri()],
         capture_output=True, text=True, encoding="utf-8", timeout=60, check=True,
     )
     match = re.search(r'<pre id="result">(.*?)</pre>', result.stdout, re.DOTALL)
@@ -441,3 +455,9 @@ def test_aff_person_rules_browser_matches_server(browser_results):
     # AFF-2 benötigt zwei unterschiedliche AFF-Lehrer-Personen.
     assert server_same2 == [(1, 2)]
     assert browser_same2 == server_same2
+    assert browser_results["viewSharedAffColors"] == {
+        "1": ["instruction-seat-1"],
+        "2": ["instruction-seat-1"],
+        "3": ["instruction-seat-1"],
+        "4": [],
+    }

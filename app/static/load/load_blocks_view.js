@@ -3,38 +3,12 @@
 // - Keine Requests, keine Datenänderung, keine Form-Interaktion
 // - Setzt nur CSS-Klassen: tandem-seat(-n) und instruction-seat(-n)
 // - Nutzt vorhandene data-Attribute (wird von Templates gesetzt)
-(() => {
+(async () => {
   "use strict";
-  // Statuskonstanten (müssen zur App passen)
-  const STUDENT_STATUSES = ["Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler GK 6"];
-  const AFF_TEACHER_STATUS = "AFF-LEHRER";
-  const AFF_STUDENT_STATUSES = ["SCHUELER-AFF-1", "SCHUELER-AFF-2"];
-  const TD_STATUSES = ["TD", "TD-Vereins-Schirm"];
-  // Historisch kann Video als "Videomann" vorkommen – Anzeige bleibt "Video", Logik akzeptiert beides
-  const VIDEO_STATUS_CODES = ["Video", "Videomann"];
+  const blockAlgorithms = await import("./load_block_algorithms.js");
   const TANDEM_PALETTE_SIZE = 10;
   // ✅ Konsistent zum Backend: 5 Gelbtöne rotierend für Instruction-Blöcke
   const INSTRUCTION_PALETTE_SIZE = 5;
-
-  function safeStr(v) {
-    return String(v || "").trim();
-  }
-
-  function normalizeAffStatus(v) {
-    return safeStr(v)
-      .toUpperCase()
-      .replace(/Ü/g, "UE")
-      .replace(/Ä/g, "AE")
-      .replace(/Ö/g, "OE");
-  }
-
-  function isAffTeacherStatus(v) {
-    return normalizeAffStatus(v) === AFF_TEACHER_STATUS;
-  }
-
-  function isAffStudentStatus(v) {
-    return AFF_STUDENT_STATUSES.includes(normalizeAffStatus(v));
-  }
 
   function clearBlockClasses(el) {
     if (!el || !el.classList) return;
@@ -81,154 +55,6 @@
     return out;
   }
 
-  // ---------------- Tandem-Blocks (matching wie Editor, read-only) ----------------
-  function computeTandemBlocks(entries) {
-    const guestsVideo = entries.filter((e) => e.status === "G-TD-Video").sort((a, b) => a.seat - b.seat);
-    const guests = entries.filter((e) => e.status === "G-TD").sort((a, b) => a.seat - b.seat);
-    const tds = entries.filter((e) => TD_STATUSES.includes(e.status)).sort((a, b) => a.seat - b.seat);
-    const vids = entries.filter((e) => VIDEO_STATUS_CODES.includes(e.status)).sort((a, b) => a.seat - b.seat);
-    const usedSeats = new Set();
-    const blocks = [];
-
-    function nearestAvailable(target, pool, disallowPersonId = null) {
-      let best = null;
-      let bestD = null;
-      for (const c of pool) {
-        if (usedSeats.has(c.seat)) continue;
-        if (disallowPersonId && c.personId && String(c.personId) === String(disallowPersonId)) continue;
-        const d = Math.abs(target.seat - c.seat);
-        if (best === null || d < bestD || (d === bestD && c.seat < best.seat)) {
-          best = c;
-          bestD = d;
-        }
-      }
-      return best;
-    }
-
-    // 3er: G-TD-Video + TD + Video
-    for (const g of guestsVideo) {
-      if (usedSeats.has(g.seat)) continue;
-      const td = nearestAvailable(g, tds, g.personId);
-      const vid = nearestAvailable(g, vids, g.personId);
-      if (td && vid) {
-        usedSeats.add(g.seat);
-        usedSeats.add(td.seat);
-        usedSeats.add(vid.seat);
-        blocks.push([g.seat, td.seat, vid.seat]);
-      }
-    }
-
-    // 2er: G-TD + TD
-    for (const g of guests) {
-      if (usedSeats.has(g.seat)) continue;
-      const td = nearestAvailable(g, tds, g.personId);
-      if (td) {
-        usedSeats.add(g.seat);
-        usedSeats.add(td.seat);
-        blocks.push([g.seat, td.seat]);
-      }
-    }
-    return blocks;
-  }
-
-  // ---------------- Instruction Blocks: Schüler -> nächster Lehrer ----------------
-  function computeInstructionBlocks(entries, tandemSeats) {
-    const teachers = entries.filter((e) => (safeStr(e.status) === "Lehrer" || isAffTeacherStatus(e.status)) && !tandemSeats.has(e.seat));
-    const students = entries.filter((e) => (STUDENT_STATUSES.includes(safeStr(e.status)) || isAffStudentStatus(e.status)) && !tandemSeats.has(e.seat));
-    const blocks = [];
-    if (!teachers.length || !students.length) {
-      return { blocks, studentSeats: students.map(s => s.seat) };
-    }
-
-    const teacherSeatsSorted = [...teachers].sort((a, b) => a.seat - b.seat);
-
-    // Primary mapping: each student -> nearest teacher
-    const studentPrimary = new Map(); // studentSeat -> teacherSeat
-    const studentToTeachers = new Map(); // studentSeat -> [teacherSeat...]
-    const teacherToStudents = new Map(); // teacherSeat -> [studentSeat...]
-    teacherSeatsSorted.forEach(t => teacherToStudents.set(t.seat, []));
-    students.forEach(s => studentToTeachers.set(s.seat, []));
-
-    for (const s of students) {
-      let bestT = null;
-      let bestD = null;
-      for (const t of teacherSeatsSorted) {
-        if (t.personId && s.personId && String(t.personId) === String(s.personId)) continue;
-        const d = Math.abs(s.seat - t.seat);
-        if (bestT === null || d < bestD || (d === bestD && t.seat < bestT.seat)) {
-          bestT = t;
-          bestD = d;
-        }
-      }
-      if (bestT) {
-        studentPrimary.set(s.seat, bestT.seat);
-        studentToTeachers.set(s.seat, [bestT.seat]);
-        teacherToStudents.get(bestT.seat).push(s.seat);
-      }
-    }
-
-    // Ensure no teacher stays empty: reassign, otherwise add as secondary teacher.
-    for (const t of teacherSeatsSorted) {
-      const assigned = teacherToStudents.get(t.seat) || [];
-      if (assigned.length > 0) continue;
-
-      let bestStudentSeat = null;
-      let bestD = null;
-
-      for (const s of students) {
-        const currentTeacherSeat = studentPrimary.get(s.seat);
-        if (currentTeacherSeat == null) continue;
-        const currentList = teacherToStudents.get(currentTeacherSeat) || [];
-        if (currentList.length <= 1) continue; // don't orphan the other teacher
-
-        const d = Math.abs(s.seat - t.seat);
-        if (bestStudentSeat === null || d < bestD) {
-          bestStudentSeat = s.seat;
-          bestD = d;
-        }
-      }
-
-      if (bestStudentSeat !== null) {
-        const oldT = studentPrimary.get(bestStudentSeat);
-        if (oldT != null) {
-          teacherToStudents.set(oldT, (teacherToStudents.get(oldT) || []).filter(x => x !== bestStudentSeat));
-        }
-        studentPrimary.set(bestStudentSeat, t.seat);
-        studentToTeachers.set(bestStudentSeat, [t.seat]);
-        teacherToStudents.get(t.seat).push(bestStudentSeat);
-        continue;
-      }
-
-      let secondarySeat = null;
-      let secondaryD = null;
-      for (const s of students) {
-        if (s.personId && t.personId && String(s.personId) === String(t.personId)) continue;
-        const assignedTeachers = studentToTeachers.get(s.seat) || [];
-        if (assignedTeachers.includes(t.seat)) continue;
-        if (assignedTeachers.length >= 2) continue;
-        const d = Math.abs((s.seat || 0) - (t.seat || 0));
-        if (secondarySeat === null || d < secondaryD) {
-          secondarySeat = s.seat;
-          secondaryD = d;
-        }
-      }
-      if (secondarySeat !== null) {
-        const assignedTeachers = studentToTeachers.get(secondarySeat) || [];
-        studentToTeachers.set(secondarySeat, [...assignedTeachers, t.seat]);
-        teacherToStudents.get(t.seat).push(secondarySeat);
-      }
-    }
-
-    // Build blocks per teacher (teacher + all students assigned)
-    for (const t of teacherSeatsSorted) {
-      const sts = Array.from(new Set((teacherToStudents.get(t.seat) || []).slice().sort((a, b) => a - b)));
-      if (!sts.length) continue;
-      blocks.push([t.seat, ...sts]);
-    }
-
-    return { blocks, studentSeats: students.map(s => s.seat) };
-  }
-
   function applyForScope(scopeEl) {
     const entries = parseEntries(scopeEl);
     if (!entries.length) return;
@@ -238,7 +64,7 @@
     const bySeat = new Map(entries.map((e) => [e.seat, e.el]));
 
     // Tandem anwenden
-    const tandemBlocks = computeTandemBlocks(entries);
+    const tandemBlocks = blockAlgorithms.computeTandemBlocks(entries);
     const tandemSeats = new Set();
     tandemBlocks.forEach((b) => b.forEach((s) => tandemSeats.add(s)));
     tandemBlocks.forEach((seats, i) => {
@@ -247,7 +73,7 @@
     });
 
     // Instruction anwenden (Schüler->Lehrer)
-    const instr = computeInstructionBlocks(entries, tandemSeats);
+    const instr = blockAlgorithms.computeInstructionBlocks(entries, tandemSeats);
     let blockNo = 0;
 
     instr.blocks.forEach((seats) => {
