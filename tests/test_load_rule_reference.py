@@ -28,13 +28,17 @@ def browser_results(tmp_path_factory):
       computeInstructionBlocks: blockAlgorithms.computeInstructionBlocks,
       applySeatBlockHighlights, allowedStatusesForPerson,
       personAllowedForStatus, isAffStudentStatus, isAuffuellerAllowedForSeat,
+      normalizeEntryArray, setSeatFromEntry, pasteClipboardIntoEditor, bindSeatDropTargets,
       getBaseSeatCount, setExtraSeatsUiCount, getExtraSeatsUiCount,
       setLoadHeightValue, populateStatusSelect, computeWarnings, loadSeatStatusList,
       applyStatusFilterForSeat,
       resolveAffectedSeats: validationFeedback.resolveAffectedSeats,
       renderLoadValidationFeedback: validationFeedback.renderLoadValidationFeedback,
       setPayloadState: (total, max) => { lastPayloadTotal = total; lastMaxPayload = max; },
+      updatePayloadSum, refreshPayloadWeights, bindAircraftSeatVisibility, afterSeatChange,
+      setCachedPerson: (id, person) => { personCache[id] = person; },
       setPricingSpecialStatusList: (items) => { pricingSpecialStatusList = items; },
+      setTransferLoadHeight: (height) => { currentLoadHeight = height; },
       setPricingSpecialStatusSelection
     };
 """
@@ -54,6 +58,9 @@ def browser_results(tmp_path_factory):
         encoding="utf-8",
     )
     (root / "harness.js").write_text(harness, encoding="utf-8")
+    list_template = (ROOT / "app" / "templates" / "load" / "list_inner.html").read_text(encoding="utf-8")
+    list_script = list_template.split("<script>", 1)[1].split("</script>", 1)[0]
+    (root / "list_source.js").write_text(list_script, encoding="utf-8")
     page = root / "reference.html"
     page.write_text(
         '<!doctype html><meta charset="utf-8"><pre id="result"></pre>'
@@ -271,6 +278,37 @@ def test_special_status_options_bypass_person_status_filter(browser_results):
     }
 
 
+def test_transfer_selection_drag_and_target_values(browser_results):
+    assert browser_results["transferPayload"] == "Nutzlast: 190 kg / 1.200 kg"
+    entries = browser_results["transferClipboard"]
+    assert entries == [
+        {"personId": "101", "status": "Gast", "pricingSpecialStatusId": "", "personName": "Normal"},
+        {"personId": "102", "status": "__pricing_special_status__:17",
+         "pricingSpecialStatusId": "17", "personName": "Sonder"},
+    ]
+    assert browser_results["transferDrag"] == entries
+    assert browser_results["transferNormalOk"] is True
+    assert browser_results["transferSpecialOk"] is True
+    assert browser_results["transferSeats"] == [
+        {"person": "101", "status": "Gast", "special": "", "height": "4000", "gear": False},
+        {"person": "102", "status": "__pricing_special_status__:17",
+         "special": "17", "height": "4000", "gear": False},
+    ]
+    assert browser_results["transferInactiveOk"] is False
+    assert browser_results["transferInactiveSeat"] == ""
+    assert browser_results["transferSingleDrop"] == {
+        "person": "101", "status": "Gast", "height": "4000"
+    }
+    assert browser_results["transferPackageDrop"] == [
+        {"person": "101", "status": "Gast", "height": "4000"},
+        {"person": "102", "status": "__pricing_special_status__:17", "height": "4000"},
+    ]
+    assert browser_results["transferLegacyPayload"] == [
+        {"personId": "101", "status": "Gast", "pricingSpecialStatusId": "", "personName": ""}
+    ]
+    assert browser_results["transferCapacity"] == 3
+
+
 def test_interrupted_blocks_and_colors_reference(browser_results):
     from app.services.tandem_block_service import build_tandem_blocks
 
@@ -465,6 +503,31 @@ def test_payload_warning_does_not_block_save_or_completion(load_app, browser_res
     assert "Max. Nutzlast überschritten!" in browser_results["payloadWarnings"]
     assert load.payload_sum_kg == 95
     assert len(saved) == 1 and status == "completed"
+
+
+def test_payload_display_thresholds_and_live_changes(browser_results):
+    results = browser_results["payloadDisplay"]
+    assert results["normal"] == ["Nutzlast: 800 kg / 1.200 kg", "fw-bold payload-green"]
+    assert results["ninety"] == ["Nutzlast: 1.080 kg / 1.200 kg", "fw-bold payload-yellow"]
+    assert "Nutzlast nahe am Limit (ab 90%)." in results["ninetyWarnings"]
+    assert results["limit"][1] == "fw-bold payload-yellow"
+    assert results["overload"] == ["Nutzlast: 1.250 kg / 1.200 kg", "fw-bold payload-red"]
+    assert "Max. Nutzlast überschritten!" in results["overloadWarnings"]
+    assert results["missingWeight"][1] == "fw-bold payload-neutral"
+    assert "Gewicht nicht verfügbar" in results["missingWeight"][0]
+    assert results["missingLimit"] == ["Nutzlast: 800 kg / Grenze nicht hinterlegt", "fw-bold payload-neutral"]
+    assert results["extraSeat"] == ["Nutzlast: 890 kg / 1.200 kg", "fw-bold payload-green"]
+    assert results["removedSeat"] == results["normal"]
+    assert results["aircraftChanged"] == ["Nutzlast: 800 kg / 800 kg", "fw-bold payload-yellow"]
+    assert results["refreshedWeight"] == ["Nutzlast: 915 kg / 800 kg", "fw-bold payload-red"]
+    assert "Gewicht nicht verfügbar" in results["refreshFailure"][0]
+    assert results["refreshFailure"][1] == "fw-bold payload-neutral"
+    assert results["refreshRecovered"] == results["refreshedWeight"]
+    assert results["race"] == results["refreshedWeight"]
+    assert results["eightJumpers"] == results["normal"]
+    assert results["twelveJumpers"] == results["ninety"]
+    assert results["tenJumpers"] == results["overload"]
+    assert results["archive"] == ["Archiv-Snapshot", "fw-bold payload-yellow", 0]
 
 
 def test_paid_seat_is_not_overwritten(load_app):

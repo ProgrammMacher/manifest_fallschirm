@@ -18,6 +18,8 @@ class Aircraft(db.Model):
     # Anzahl Standardsitze
     seats = db.Column(db.Integer, nullable=False)
 
+    max_payload_kg = db.Column(db.Float, nullable=True)
+
     # Standard-Absprunghöhe (Load-Voreinstellung)
     default_height = db.Column(
         db.Integer,

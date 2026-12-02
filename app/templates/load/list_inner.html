@@ -297,7 +297,7 @@ th.resizable:hover::after {
       {% if is_split_view %}
         <!-- ✅ Split-View: Aktiv / Archiv bleibt im Split-View
              ✅ edit wird mitgenommen, damit der Editor rechts bestehen bleibt -->
-        <a href="{{ url_for('load.split_view', show='active', edit=edit) }}"
+        <a href="{{ url_for('load.split_view', show='active', edit=edit, period=archive_period, **{'from': archive_from, 'to': archive_to}) }}"
            class="btn btn-sm {% if show != 'archive' %}btn-primary{% else %}btn-outline-primary{% endif %}">
           Aktiv
         </a>
@@ -364,7 +364,10 @@ th.resizable:hover::after {
           class="d-inline">
 
       <input type="hidden" name="return_to" value="split">
-      <input type="hidden" name="show" value="active">
+      <input type="hidden" name="show" value="{{ show }}">
+      <input type="hidden" name="period" value="{{ archive_period }}">
+      <input type="hidden" name="from" value="{{ archive_from }}">
+      <input type="hidden" name="to" value="{{ archive_to }}">
 
       <!-- Pflicht-Defaults -->
       <input type="hidden" name="airfield_id" value="{{ default_airfield_id }}">
@@ -504,7 +507,6 @@ th.resizable:hover::after {
       <tbody>
       {% for l in loads %}
         {% set weekday_map = { 'Mon':'Mo','Tue':'Di','Wed':'Mi','Thu':'Do','Fri':'Fr','Sat':'Sa','Sun':'So' } %}
-        {% set weekday_de = weekday_map.get(l.created_at.strftime('%a')) %}
         {% set blocks = l.blocks %}
         {% set load_uid = 'load_' ~ l.id %}
         {% set dup = namespace(pid_counts={}) %}
@@ -535,11 +537,7 @@ th.resizable:hover::after {
 			</strong>
 			<br>
 
-		    {% set display_dt =
-			     l.actual_time
-			     or l.scheduled_time
-			     or l.created_at
-		    %}
+		    {% set display_dt = l.operation_datetime %}
 
 		    {{ weekday_map.get(display_dt.strftime('%a')) }},
 		    {{ display_dt.strftime("%d.%m.%Y") }}
@@ -603,6 +601,7 @@ th.resizable:hover::after {
 					 data-status="{{ '' if e.pricing_special_status_id else e.status_code }}"
 					 data-block-status="{{ e.status_code }}"
 					 data-special-status="{{ 1 if e.pricing_special_status_id else 0 }}"
+					 data-pricing-special-status-id="{{ e.pricing_special_status_id or '' }}"
 					 data-person-id="{{ e.person_id }}"
 					 data-person-name="{{ e.person.full_name }}"
 					 data-height="{{ e.height_m }}"
@@ -651,7 +650,7 @@ th.resizable:hover::after {
 
           <!-- Gesamtgewicht -->
           <td class="col-weight">
-            {{ "%.0f"|format(l.payload_sum_kg) }}
+            {% if l.payload_display_kg is none %}–{% else %}{{ "%.0f"|format(l.payload_display_kg) }}{% endif %}
           </td>
 
           <!-- ✅ AKTION – GENAU EINE SPALTE -->
@@ -867,24 +866,25 @@ function saveClipboard(payload) {
 
 function collectLoadEntriesFromDom(loadId) {
   const scope = document.querySelector(`.copy-load-btn[data-load-id="${loadId}"]`)?.closest("tr");
-  if (!scope) return [];
-  const persons = scope.querySelectorAll("[data-block-entry='1']");
-  const entries = [];
-  persons.forEach((el) => {
-    const personId = el.dataset.personId;
-    const status = el.dataset.status;
-    const height = parseInt(el.dataset.height || "0", 10);
-    const gearRental = __readGearRentalFromEl(el);
-    if (!personId || !status) return;
-    entries.push({
-      personId,
-      status,
-      height,
-      gear_rental: gearRental,
-      gearRental: gearRental,
+  return scope ? collectEntries(scope.querySelectorAll("[data-block-entry='1']")) : [];
+}
+
+function collectEntries(elements) {
+  const entries = Array.from(elements, (el) => {
+    const pricingSpecialStatusId = el.dataset.pricingSpecialStatusId || "";
+    return {
+      personId: el.dataset.personId,
+      status: pricingSpecialStatusId
+        ? `__pricing_special_status__:${pricingSpecialStatusId}`
+        : el.dataset.status,
+      pricingSpecialStatusId,
       personName: el.dataset.personName || ""
-    });
+    };
   });
+  if (entries.some((entry) => !entry.personId || !entry.status)) {
+    alert("Person oder Status konnte nicht gelesen werden. Bitte Auswahl prüfen.");
+    return [];
+  }
   return entries;
 }
 
@@ -919,14 +919,6 @@ document.querySelectorAll(".copy-load-btn").forEach((btn) => {
 // ✅ REPARATUR: Mehrfachauswahl immer aktiv
 let __multiSelectEnabled = true;
 document.body.classList.add("person-select-mode");
-
-function __readGearRentalFromEl(el) {
-  // dataset.gearRental kommt von data-gear-rental="0|1"
-  // robust: akzeptiere auch gear_rental (falls jemand so benannt hat)
-  const raw =
-    (el && el.dataset && (el.dataset.gearRental ?? el.dataset.gear_rental ?? el.dataset.gearRentalInitial)) ?? "0";
-  return String(raw) === "1" || String(raw).toLowerCase() === "true";
-}
 
 const __btnToggleSelect = document.getElementById("toggle_select_mode");
 if (__btnToggleSelect) {
@@ -971,24 +963,7 @@ document.querySelectorAll(".copy-selected-btn").forEach((btn) => {
       return;
     }
 
-    const entries = [];
-    selected.forEach((el) => {
-      const personId = el.dataset.personId;
-      const status = el.dataset.status;
-      const height = parseInt(el.dataset.height || "0", 10);
-      if (!personId || !status) return;
-
-      const gearRental = __readGearRentalFromEl(el);
-
-      entries.push({
-        personId,
-        status,
-        height,
-        gear_rental: gearRental,
-        gearRental: gearRental,
-        personName: el.dataset.personName || ""
-      });
-    });
+    const entries = collectEntries(selected);
 
     if (!entries.length) {
       alert("Markierte Personen konnten nicht gelesen werden.");
@@ -1011,45 +986,21 @@ document.querySelectorAll(".person-block[draggable='true']").forEach((el) => {
     if (__multiSelectEnabled) {
       const selected = document.querySelectorAll(".person-block.person-selected[data-block-entry='1']");
       if (selected.length) {
-        const entries = [];
-        selected.forEach((s) => {
-          const personId = s.dataset.personId;
-          const status = s.dataset.status;
-          const height = parseInt(s.dataset.height || "0", 10);
-          if (!personId || !status) return;
-
-          const gearRental = __readGearRentalFromEl(s);
-
-          entries.push({
-            personId,
-            status,
-            height,
-            gear_rental: gearRental,
-            gearRental: gearRental,
-            personName: s.dataset.personName || ""
-          });
-        });
+        const entries = collectEntries(selected);
 
         if (entries.length) {
           setDragPayload(ev, { source: "list-selected", entries });
-          return;
+        } else {
+          ev.preventDefault();
         }
+        return;
       }
     }
 
     // Single
-    const gearRental = __readGearRentalFromEl(el);
-
-    const payload = {
-      personId: el.dataset.personId,
-      status: el.dataset.status,
-      height: parseInt(el.dataset.height || "0", 10),
-      gear_rental: gearRental,
-      gearRental: gearRental,
-      personName: el.dataset.personName || ""
-    };
-
-    setDragPayload(ev, payload);
+    const entries = collectEntries([el]);
+    if (entries.length) setDragPayload(ev, entries[0]);
+    else ev.preventDefault();
   });
 });
 

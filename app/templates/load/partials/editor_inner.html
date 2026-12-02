@@ -7,7 +7,7 @@
     <div>
       <h1 class="fw-bold display-5 mb-0">Load {{ load.load_number }}</h1>
       <div class="text-muted small">
-        {{ (load.actual_time or load.created_at).strftime("%d.%m.%Y – %H:%M Uhr") }}
+        {{ load.operation_datetime.strftime("%d.%m.%Y – %H:%M Uhr") }}
       </div>
     </div>
 
@@ -78,7 +78,7 @@
 			  <input type="date"
 					 name="actual_date"
 					 class="form-control"
-					 value="{{ (load.actual_time or load.created_at).strftime('%Y-%m-%d') }}"
+					 value="{{ load.operation_datetime.strftime('%Y-%m-%d') }}"
 					 {% if load_locked %}disabled{% endif %}>
 			</div>
 
@@ -212,6 +212,8 @@
             <select name="aircraft_id" class="form-select" {% if load_locked %}disabled{% endif %}>
               {% for ac in aircrafts %}
                 <option value="{{ ac.id }}"
+                        data-seats="{{ ac.seats }}"
+                        data-max-payload="{{ ac.max_payload_kg if ac.max_payload_kg is not none else '' }}"
                         {% if ac.id == load.aircraft_id %}selected{% endif %}
                         {% if not ac.active and ac.id == load.aircraft_id %}disabled{% endif %}>
                   {{ ac.registration }} – {{ ac.type }} ({{ ac.seats }} Sitze)
@@ -232,7 +234,7 @@
     {% endfor %}
 
     {% set base_seat_count = load.aircraft.seats %}
-    {% set effective_seat_count = base_seat_count + 4 %}
+    {% set effective_seat_count = [base_seat_count + 4, entries_map.keys() | max if entries_map else 0] | max %}
     {% set occupied_extra_seats = namespace(count=0) %}
     {% for seat_no in entries_map.keys() %}
       {% if seat_no > base_seat_count and seat_no <= effective_seat_count %}
@@ -241,15 +243,36 @@
     {% endfor %}
 
     <input type="hidden" id="extra_seats_ui" name="extra_seats_ui" value="{{ occupied_extra_seats.count if occupied_extra_seats.count <= 4 else 4 }}">
+
+    <div class="mb-3">
+      {% if load.status == "completed" %}
+      <div id="payload_sum_display" data-payload-static="1" class="fw-bold payload-{{ load.payload_state }}" role="status">Nutzlast: {{ "%.0f"|format(load.payload_display_kg) }} kg / {% if load.effective_payload_limit_kg is none %}Grenze nicht hinterlegt{% else %}{{ "%.0f"|format(load.effective_payload_limit_kg) }} kg{% endif %}</div>
+      {% else %}
+      <div id="payload_sum_display" class="fw-bold payload-neutral" role="status" aria-live="polite">Nutzlast wird berechnet …</div>
+      {% endif %}
+      <div class="form-text">Nur Personen und 15 kg Ausrüstung je belegtem Sitz; weitere Lasten sind nicht enthalten.</div>
+    </div>
+
     {% if not load_locked %}
-      <button type="button"
-              id="add_extra_seat"
-              class="btn btn-sm btn-outline-secondary mb-2">
+    <div class="form-text mb-3">
+      Beim Übernehmen werden Person und Status kopiert; die Höhe stammt aus dem Ziel-Load.
+    </div>
+    {% endif %}
+    <div id="load_warnings" class="alert alert-warning d-none" role="alert" aria-live="polite"></div>
+
+    {% if not load_locked %}
+    <div class="d-flex flex-wrap flex-md-nowrap gap-2 mb-2" style="max-width: calc(100vw - 48px);">
+      <button type="button" id="add_extra_seat" class="btn btn-sm btn-outline-secondary">
         + Extrasitz hinzufügen
       </button>
+      <button type="button" id="paste_from_clipboard" class="btn btn-sm btn-outline-secondary">
+        <i class="bi bi-clipboard-plus"></i> Aus Clipboard einfügen
+      </button>
+      <button type="button" id="clear_clipboard" class="btn btn-sm btn-outline-secondary">
+        <i class="bi bi-clipboard-x"></i> Clipboard leeren
+      </button>
+    </div>
     {% endif %}
-
-    <div id="load_warnings" class="alert alert-warning d-none" role="alert" aria-live="polite"></div>
 
     <table class="table table-bordered table-sm align-middle resizable-table" id="load-editor-table">
       <thead class="table-light">
@@ -334,18 +357,6 @@
         {% endfor %}
       </tbody>
     </table>
-
-    <!-- ================= CLIPBOARD ================= -->
-    {% if not load_locked %}
-    <div class="d-flex justify-content-end gap-2 mb-3">
-      <button type="button" id="paste_from_clipboard" class="btn btn-sm btn-outline-secondary">
-        <i class="bi bi-clipboard-plus"></i> Aus Clipboard einfügen
-      </button>
-      <button type="button" id="clear_clipboard" class="btn btn-sm btn-outline-secondary">
-        <i class="bi bi-clipboard-x"></i> Clipboard leeren
-      </button>
-    </div>
-    {% endif %}
 
   </form>
 

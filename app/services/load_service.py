@@ -5,12 +5,13 @@ Keine Flask-Abhängigkeiten (kein request/session/url_for/current_app).
 """
 from __future__ import annotations
 
-from datetime import datetime, date, time as dtime
+from datetime import datetime, date, time as dtime, timedelta, timezone
 from decimal import Decimal
 from typing import Optional
 
-from sqlalchemy import or_
+from sqlalchemy import and_, or_
 
+import app
 from app import db
 from app.models.load import Load
 from app.models.billing_config import BillingPrice
@@ -23,6 +24,15 @@ from app.services.load_rules import _aff_student_level, _is_aff_teacher_status
 # Betriebstag-Logik
 # ============================================================
 
+def operation_datetime_from_times(
+    actual_time: Optional[datetime],
+    created_at: datetime,
+) -> datetime:
+    if actual_time is not None:
+        return actual_time
+    return created_at.replace(tzinfo=timezone.utc).astimezone(app.APP_TIMEZONE).replace(tzinfo=None)
+
+
 def operation_date_from_times(
     actual_time: Optional[datetime],
     scheduled_time: Optional[datetime],  # bleibt nur aus Kompatibilität in der Signatur
@@ -34,10 +44,31 @@ def operation_date_from_times(
     Fachregel: Es gibt nur EIN Zeitfeld.
     Priorität:
     1) actual_time
-    2) created_at (Fallback, falls actual_time fehlt)
+    2) created_at in lokaler Zeit (UTC-Fallback, falls actual_time fehlt)
     """
-    dt = actual_time or created_at
-    return dt.date()
+    return operation_datetime_from_times(actual_time, created_at).date()
+
+
+def operation_datetime_range_filter(start: Optional[datetime], end: Optional[datetime]):
+    actual_conditions = [Load.actual_time.isnot(None)]
+    created_conditions = [Load.actual_time.is_(None)]
+    if start is not None:
+        utc_start = start.replace(tzinfo=app.APP_TIMEZONE).astimezone(timezone.utc).replace(tzinfo=None)
+        actual_conditions.append(Load.actual_time >= start)
+        created_conditions.append(Load.created_at >= utc_start)
+    if end is not None:
+        utc_end = end.replace(tzinfo=app.APP_TIMEZONE).astimezone(timezone.utc).replace(tzinfo=None)
+        actual_conditions.append(Load.actual_time < end)
+        created_conditions.append(Load.created_at < utc_end)
+    return or_(and_(*actual_conditions), and_(*created_conditions))
+
+
+def loads_query_for_operation_day(airfield_id: int, op_date: date):
+    day_start = datetime.combine(op_date, dtime.min)
+    day_end = day_start + timedelta(days=1)
+    return Load.query.filter(
+        Load.airfield_id == airfield_id, operation_datetime_range_filter(day_start, day_end)
+    )
 
 
 def next_load_number_for_day(
@@ -51,19 +82,7 @@ def next_load_number_for_day(
     Fachregel: Betriebstag basiert NUR auf actual_time (Fallback: created_at).
     scheduled_time wird NICHT berücksichtigt.
     """
-    q = (
-        Load.query
-        .filter(Load.airfield_id == airfield_id)
-        .filter(
-            or_(
-                db.func.date(Load.actual_time) == op_date,
-                (
-                    Load.actual_time.is_(None) &
-                    (db.func.date(Load.created_at) == op_date)
-                ),
-            )
-        )
-    )
+    q = loads_query_for_operation_day(airfield_id, op_date)
 
     if exclude_load_id is not None:
         q = q.filter(Load.id != exclude_load_id)
@@ -156,14 +175,9 @@ def ensure_pricing_model_available_for_load(pricing_model_id: int) -> None:
 # Archiv-Datum-Helpers (pure, keine Flask-Abhängigkeit)
 # ============================================================
 
-def archive_effective_datetime_expr():
-    """SQLAlchemy-Ausdruck: COALESCE(actual_time, created_at)."""
-    return db.func.coalesce(Load.actual_time, Load.created_at)
-
-
 def archive_effective_datetime(load: Load) -> Optional[datetime]:
-    """Effektives Archiv-Datum eines Loads."""
-    return getattr(load, "actual_time", None) or getattr(load, "created_at", None)
+    """Effektives Archiv-Datum in lokaler Zeit."""
+    return load.operation_datetime
 
 
 # ============================================================

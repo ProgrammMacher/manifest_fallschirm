@@ -296,10 +296,10 @@
         const loadId = tr.getAttribute("data-load-id");
         if (!loadId) return;
 
-        const show = getShowParam();
-        const url = new URL(window.location.origin + "/loads/split");
-        url.searchParams.set("show", show);
+        const url = new URL(window.location.href);
+        url.searchParams.set("show", getShowParam());
         url.searchParams.set("edit", loadId);
+        url.searchParams.delete("new");
         window.location.href = url.toString();
       },
       { passive: true }

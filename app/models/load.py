@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
+from math import isfinite
 from typing import Any, List, Optional, cast
 
 from sqlalchemy.orm import object_session
@@ -169,21 +170,45 @@ class Load(db.Model):
         return float(total)
 
     @property
+    def payload_display_kg(self) -> Optional[float]:
+        if self.status == "completed":
+            return self.payload_sum_kg
+        total = 0.0
+        for entry in self._entries_list():
+            if not entry.person_id or entry.seat is None or entry.seat < 1:
+                continue
+            person = entry.person
+            weight = person.weight_kg if person and person.deleted_at is None else None
+            if weight is None or not isfinite(weight) or weight <= 0:
+                return None
+            total += weight + 15
+        return total
+
+    @property
+    def effective_payload_limit_kg(self) -> Optional[float]:
+        limit = self.max_payload_kg if self.status == "completed" else (
+            self.aircraft.max_payload_kg if self.aircraft else None
+        )
+        return float(limit) if limit is not None and isfinite(limit) and limit > 0 else None
+
+    @property
     def remaining_payload_kg(self) -> float:
         # Verhalten kompatibel: None -> 0.0
-        if self.max_payload_kg is None:
+        limit = self.effective_payload_limit_kg
+        total = self.payload_display_kg
+        if limit is None or total is None:
             return 0.0
-        return float(self.max_payload_kg - self.payload_sum_kg)
+        return float(limit - total)
 
     # ✅ INKREMENTELL: UI-Helfer
     @property
     def payload_ratio(self) -> Optional[float]:
         """payload_sum / max_payload (None wenn kein Limit)."""
-        if self.max_payload_kg is None:
+        limit = self.effective_payload_limit_kg
+        total = self.payload_display_kg
+        if limit is None or total is None:
             return None
-        if self.max_payload_kg <= 0:
-            return None
-        return float(self.payload_sum_kg / float(self.max_payload_kg))
+        return float(total / limit)
 
     @property
     def payload_state(self) -> str:
@@ -193,7 +218,7 @@ class Load(db.Model):
             return "neutral"
         if ratio > 1.0:
             return "red"
-        if ratio > 0.9:
+        if ratio >= 0.9:
             return "yellow"
         return "green"
 
@@ -260,11 +285,16 @@ class Load(db.Model):
     # ---------------------------------------------------------
     @property
     def operation_date(self) -> Optional[date]:
-        """Fachlicher Betriebstag ohne eigene DB-Spalte (actual_time -> created_at)."""
-        dt = self.actual_time or self.created_at
-        if not dt:
+        """Fachlicher Betriebstag ohne eigene DB-Spalte."""
+        dt = self.operation_datetime
+        return dt.date() if dt else None
+
+    @property
+    def operation_datetime(self) -> Optional[datetime]:
+        if self.actual_time is None and self.created_at is None:
             return None
-        return dt.date()
+        from app.services.load_service import operation_datetime_from_times
+        return operation_datetime_from_times(self.actual_time, self.created_at)
 
 
 # EOF

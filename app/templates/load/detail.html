@@ -167,8 +167,8 @@
       <div class="col-md-3">
         <strong>Max. Gewicht</strong>
         <div>
-          {% if load.max_payload_kg %}
-            {{ "%.0f"|format(load.max_payload_kg) }} kg
+          {% if load.effective_payload_limit_kg is not none %}
+            {{ "%.0f"|format(load.effective_payload_limit_kg) }} kg
           {% else %}
             <span class="text-muted">nicht definiert</span>
           {% endif %}
@@ -178,14 +178,11 @@
       <div class="col-md-3">
         <strong>Gesamtgewicht</strong>
         <div>
-          {% set total = load.payload_sum_kg %}
-          {% set maxp = load.max_payload_kg or 999999 %}
-          {% if total > maxp %}
-            <span class="badge bg-danger">{{ "%.0f"|format(total) }} kg</span>
-          {% elif total > maxp * 0.9 %}
-            <span class="badge bg-warning text-dark">{{ "%.0f"|format(total) }} kg</span>
+          {% set total = load.payload_display_kg %}
+          {% if total is none %}
+            <span class="text-muted">nicht berechenbar</span>
           {% else %}
-            <span class="badge bg-success">{{ "%.0f"|format(total) }} kg</span>
+            <span class="badge {{ {'red': 'bg-danger', 'yellow': 'bg-warning text-dark', 'green': 'bg-success', 'neutral': 'bg-secondary'}[load.payload_state] }}">{{ "%.0f"|format(total) }} kg</span>
           {% endif %}
         </div>
       </div>
@@ -218,7 +215,7 @@
           <input type="date"
                  name="actual_date"
                  class="form-control"
-                 value="{{ (load.actual_time or load.created_at).strftime('%Y-%m-%d') }}">
+                 value="{{ load.operation_datetime.strftime('%Y-%m-%d') }}">
         </div>
 
         <div class="col-md-3">

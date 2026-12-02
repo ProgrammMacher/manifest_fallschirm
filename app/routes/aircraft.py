@@ -3,6 +3,7 @@
 from flask import Blueprint, render_template, request, redirect, url_for, flash
 from sqlalchemy.exc import IntegrityError
 from datetime import datetime
+from math import isfinite
 
 from app import db, now_local
 from app.models.aircraft import Aircraft
@@ -10,6 +11,21 @@ from app.models.load import Load
 from app.routes.admin_auth import require_admin
 
 bp_aircraft = Blueprint("aircraft", __name__, url_prefix="/aircraft")
+
+
+def _aircraft_payload_from_form(current=None):
+    if "max_payload_kg" not in request.form:
+        return current
+    raw = request.form["max_payload_kg"].strip()
+    if not raw:
+        return None
+    try:
+        value = float(raw.replace(",", "."))
+    except ValueError:
+        raise ValueError("Die zulässige Nutzlast muss eine positive Zahl sein.")
+    if not isfinite(value) or value <= 0:
+        raise ValueError("Die zulässige Nutzlast muss eine positive Zahl sein.")
+    return value
 
 
 # ---------------------------------------------------------
@@ -84,12 +100,19 @@ def new_aircraft():
             flash("Typ und Kennung sind Pflichtfelder.", "danger")
             return render_template("aircraft_form.html")
 
+        try:
+            max_payload_kg = _aircraft_payload_from_form()
+        except ValueError as e:
+            flash(str(e), "danger")
+            return render_template("aircraft_form.html")
+
         aircraft = Aircraft(
             type=type_,
             registration=registration,
             seats=seats,
             active=active,
-            default_height=default_height
+            default_height=default_height,
+            max_payload_kg=max_payload_kg,
         )
 
         db.session.add(aircraft)
@@ -148,11 +171,18 @@ def edit_aircraft(aircraft_id):
             flash("Typ und Kennung sind Pflichtfelder.", "danger")
             return render_template("aircraft_form.html", aircraft=aircraft)
 
+        try:
+            max_payload_kg = _aircraft_payload_from_form(aircraft.max_payload_kg)
+        except ValueError as e:
+            flash(str(e), "danger")
+            return render_template("aircraft_form.html", aircraft=aircraft)
+
         aircraft.type = type_
         aircraft.registration = registration
         aircraft.seats = seats
         aircraft.active = active
         aircraft.default_height = default_height
+        aircraft.max_payload_kg = max_payload_kg
 
         try:
             db.session.commit()

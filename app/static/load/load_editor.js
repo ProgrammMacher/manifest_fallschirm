@@ -46,9 +46,13 @@
   let pricingSpecialStatusList = [];
   const seatStatusListCache = Object.create(null);
   const personCache = Object.create(null);
+  const payloadWeights = Object.create(null);
   let instructionWarnTwoTeachers = false;
-  let lastPayloadTotal = 0;
-  let lastMaxPayload = 0;
+  let lastPayloadTotal = null;
+  let lastMaxPayload = null;
+  let payloadCalculationId = 0;
+  let payloadRefreshRunning = false;
+  let payloadRefreshFailed = false;
   let __autoLoadHeightInProgress = false;
   let __ruleValidationDirty = false;
   let __ruleValidationBaseline = null;
@@ -63,7 +67,6 @@
 
   // Guard: doppelte Bindings vermeiden
   let __submitGuardBound = false;
-  let __maxPayloadBound = false;
   let __aircraftVisibilityBound = false;
 
   // ---------------------------------------------------------------------------
@@ -136,6 +139,8 @@
       return seats.length ? Math.max(...seats) : 0;
     }
     const opt = aircraftSelect.options[aircraftSelect.selectedIndex];
+    const configuredSeats = safeInt(opt?.dataset.seats, 0);
+    if (configuredSeats > 0) return configuredSeats;
     const txt = opt ? opt.textContent : "";
     const m = String(txt).match(/\((\d+)\s*Sitze\)/i);
     if (m) return safeInt(m[1], 0);
@@ -389,20 +394,6 @@ function elValidityHints(seat) { return qs(`#seat_${seat}_validity_hints`); }
         scheduleDraftSave();
       });
     }
-  }
-
-  function parseGearRentalFromPayload(entry) {
-    if (!entry) return null;
-    const raw =
-      (entry.gearRental !== undefined) ? entry.gearRental :
-      (entry.gear_rental !== undefined) ? entry.gear_rental :
-      (entry.gearRentalChecked !== undefined) ? entry.gearRentalChecked :
-      null;
-    if (raw === null) return null;
-    if (raw === true) return true;
-    if (raw === false) return false;
-    const s = String(raw).trim().toLowerCase();
-    return (s === "1" || s === "true" || s === "on" || s === "yes" || s === "ja");
   }
 
   function getGearRentalForSeatSerialize(seat) {
@@ -1546,10 +1537,10 @@ async function afterSeatChange({ refreshStatuses = true, immediateStatusRefresh 
           severity: "WARNING",
           message: "Max. Nutzlast überschritten!",
         });
-      } else if (lastPayloadTotal > lastMaxPayload * 0.9) {
+      } else if (lastPayloadTotal >= lastMaxPayload * 0.9) {
         warnings.push({
           severity: "WARNING",
-          message: "Nutzlast nahe am Limit (über 90%).",
+          message: "Nutzlast nahe am Limit (ab 90%).",
         });
       }
     }
@@ -1736,76 +1727,117 @@ async function afterSeatChange({ refreshStatuses = true, immediateStatusRefresh 
   // ---------------------------------------------------------------------------
   // 15) Payload Sum
   // ---------------------------------------------------------------------------
+  function payloadPersonIds() {
+    return qsa("tr.seat-row[data-seat]")
+      .map((row) => safeStr(elPersonId(safeInt(row.dataset.seat))?.value))
+      .filter(Boolean);
+  }
+
   async function updatePayloadSum() {
-    const entries = collectEntriesFromDom();
-    const ids = entries.map((e) => e.personId);
+    const display = qs("#payload_sum_display");
+    if (!display || display.dataset.payloadStatic === "1") return;
+
+    const calculationId = ++payloadCalculationId;
+    const ids = payloadPersonIds();
+    lastPayloadTotal = null;
+    lastMaxPayload = null;
+    display.className = "fw-bold payload-neutral";
+    display.textContent = "Nutzlast wird berechnet …";
     await preloadPersons(ids);
+    if (calculationId !== payloadCalculationId || !display.isConnected) return;
 
     let total = 0;
-    for (const e of entries) {
-      const p = personCache[safeStr(e.personId)];
-      if (!p) continue;
-      total += (safeInt(p.weight_kg, 0) + 15);
+    let missingWeight = false;
+    for (const id of ids) {
+      const rawWeight = Object.prototype.hasOwnProperty.call(payloadWeights, id)
+        ? payloadWeights[id]
+        : personCache[id]?.weight_kg;
+      const weight = rawWeight === null || rawWeight === undefined || safeStr(rawWeight) === ""
+        ? NaN : Number(rawWeight);
+      if (!Number.isFinite(weight) || weight <= 0) {
+        missingWeight = true;
+      } else {
+        total += weight + 15;
+      }
     }
 
-    const display = qs("#payload_sum_display");
-    if (!display) return;
+    const aircraft = qs('select[name="aircraft_id"]');
+    const maxPayloadRaw = safeStr(aircraft?.selectedOptions[0]?.dataset.maxPayload);
+    const maxPayload = Number(maxPayloadRaw);
+    lastMaxPayload = maxPayloadRaw && Number.isFinite(maxPayload) && maxPayload > 0 ? maxPayload : null;
+    const formatKg = (value) => value.toLocaleString("de-DE", { maximumFractionDigits: 20 });
+    const limitLabel = lastMaxPayload ? `${formatKg(lastMaxPayload)} kg` : "Grenze nicht hinterlegt";
 
-    lastPayloadTotal = total;
-    display.textContent = `${Math.round(total)} kg`;
-
-    const maxPayloadRaw = safeStr(display.dataset.maxPayload);
-    const maxPayload = maxPayloadRaw ? Number(maxPayloadRaw) : 0;
-    lastMaxPayload = Number.isFinite(maxPayload) ? maxPayload : 0;
-
-    if (!lastMaxPayload) {
-      display.className = "fw-bold payload-neutral";
+    if (missingWeight) {
+      display.textContent = `Nutzlast: nicht berechenbar (Gewicht nicht verfügbar) / ${limitLabel}`;
       return;
     }
 
+    lastPayloadTotal = total;
+    display.textContent = `Nutzlast: ${formatKg(total)} kg / ${limitLabel}`;
+    if (!lastMaxPayload) return;
+
     const ratio = total / lastMaxPayload;
     if (ratio > 1.0) display.className = "fw-bold payload-red";
-    else if (ratio > 0.9) display.className = "fw-bold payload-yellow";
+    else if (ratio >= 0.9) display.className = "fw-bold payload-yellow";
     else display.className = "fw-bold payload-green";
   }
 
-  function bindMaxPayloadInput() {
-    if (__maxPayloadBound) return;
-    __maxPayloadBound = true;
-
-    const input = qs('input[name="max_payload_kg"]');
+  async function refreshPayloadWeights() {
     const display = qs("#payload_sum_display");
-    if (!input || !display) return;
+    if (payloadRefreshRunning || !display || display.dataset.payloadStatic === "1") return;
+    const ids = Array.from(new Set(payloadPersonIds()));
+    if (!ids.length) return;
 
-    const sync = () => {
-      const raw = safeStr(input.value);
-      if (!raw) {
-        display.dataset.maxPayload = "";
-        lastMaxPayload = 0;
-        return;
-      }
-      const n = Number(raw.replace(",", "."));
-      if (Number.isFinite(n) && n > 0) {
-        display.dataset.maxPayload = String(n);
-        lastMaxPayload = n;
-      } else {
-        display.dataset.maxPayload = "";
-        lastMaxPayload = 0;
-      }
+    payloadRefreshRunning = true;
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 3000);
+    let changed = false;
+    const setWeight = (id, value) => {
+      const previous = Object.prototype.hasOwnProperty.call(payloadWeights, id)
+        ? payloadWeights[id] : personCache[id]?.weight_kg;
+      if (previous !== value) changed = true;
+      payloadWeights[id] = value;
     };
-
-    sync();
-
-    const onChange = async () => {
-      sync();
+    try {
+      const weights = new Map();
+      for (let offset = 0; offset < ids.length; offset += 500) {
+        const params = new URLSearchParams();
+        ids.slice(offset, offset + 500).forEach((id) => params.append("id", id));
+        const response = await fetch(`/loads/api/person/weights?${params}`, {
+          cache: "no-store", signal: controller.signal,
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const persons = await response.json();
+        if (!Array.isArray(persons)) throw new Error("Ungültige Gewichtsantwort");
+        persons.forEach((person) => weights.set(safeStr(person.id), person.weight_kg));
+      }
+      ids.forEach((id) => setWeight(id, weights.has(id) ? weights.get(id) : null));
+      payloadRefreshFailed = false;
+    } catch (error) {
+      ids.forEach((id) => setWeight(id, null));
+      if (!payloadRefreshFailed) console.error("[load_editor] Gewichte konnten nicht aktualisiert werden:", error);
+      payloadRefreshFailed = true;
+    } finally {
+      window.clearTimeout(timeout);
+      payloadRefreshRunning = false;
+    }
+    if (changed) {
       await updatePayloadSum();
-      updateLiveLogic();
-      scheduleDraftSave();
-    };
+      renderEditorFeedback(collectEntriesFromDom());
+    }
+  }
 
-    input.addEventListener("input", () => { sync(); scheduleDraftSave(); });
-    input.addEventListener("change", onChange);
-    input.addEventListener("blur", onChange);
+  function bindPayloadRefresh() {
+    const display = qs("#payload_sum_display");
+    if (!display || display.dataset.payloadStatic === "1") return;
+    window.setInterval(() => {
+      if (!document.hidden) refreshPayloadWeights();
+    }, 2000);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) refreshPayloadWeights();
+    });
+    refreshPayloadWeights();
   }
 
   // ---------------------------------------------------------------------------
@@ -2550,16 +2582,6 @@ function normalizeOneEntry(entry) {
     safeStr(entry.status_code) ||
     safeStr(entry.statusCode);
 
-  // Höhe (verschiedene Quellen)
-  const heightRaw =
-    entry.height !== undefined ? entry.height :
-    entry.height_m !== undefined ? entry.height_m :
-    entry.heightM !== undefined ? entry.heightM :
-    entry.heightMeter !== undefined ? entry.heightMeter :
-    null;
-
-  const height = safeInt(heightRaw, 0);
-
   // Name optional (nur für UX)
   const personName =
     safeStr(entry.personName) ||
@@ -2567,23 +2589,18 @@ function normalizeOneEntry(entry) {
     safeStr(entry.full_name) ||
     safeStr(entry.fullName);
 
-  // Schirmmiete optional
-  const gear = parseGearRentalFromPayload(entry);
-  const gearRental = (gear === null) ? false : !!gear;
   const pricingSpecialStatusId =
     safeStr(entry.pricingSpecialStatusId) ||
-    safeStr(entry.pricing_special_status_id);
+    safeStr(entry.pricing_special_status_id) ||
+    pricingSpecialStatusIdFromValue(status);
 
   if (!personId || !status) return null;
 
   return {
     personId,
     status,
-    height: height || 0,
     pricingSpecialStatusId,
-    personName: personName || "",
-    gearRental,
-    gear_rental: gearRental
+    personName: personName || ""
   };
 }
 
@@ -2598,12 +2615,16 @@ function normalizeEntryArray(payload) {
     []
   );
 
-  return arr.map(normalizeOneEntry).filter(Boolean);
+  const entries = arr.map(normalizeOneEntry);
+  if (entries.some((entry) => !entry)) {
+    alert("Person oder Status konnte nicht gelesen werden. Bitte Auswahl prüfen.");
+    return [];
+  }
+  return entries;
 }
 
 // ---------------------------------------------------------------------------
-// ✅ Clipboard: Copy aus dem Editor (inkl. Schirmmiete)
-// - Export bleibt kompatibel
+// Clipboard: Person und Status aus dem Editor
 // ---------------------------------------------------------------------------
 function collectEntriesForClipboardFromEditor() {
   const entries = [];
@@ -2614,20 +2635,15 @@ function collectEntriesForClipboardFromEditor() {
 
     const personId = safeStr(elPersonId(seat)?.value);
     const status = safeStr(elStatus(seat)?.value);
-    const height = safeInt(elHeight(seat)?.value, 0);
     const personName = safeStr(elPersonInput(seat)?.value);
 
     if (!personId || !status) continue;
 
-    const gear = getGearRentalForSeatSerialize(seat);
     entries.push({
       personId,
       status,
-      height,
       pricingSpecialStatusId: safeStr(elPricingSpecialStatusId(seat)?.value),
-      personName,
-      gearRental: !!gear,
-      gear_rental: !!gear
+      personName
     });
   }
 
@@ -2673,62 +2689,54 @@ async function setSeatFromEntry(seat, entry) {
 
   const pid = safeStr(entry?.personId);
   const status = safeStr(entry?.status);
-  const height = entry?.height;
+  const specialId = safeStr(entry?.pricingSpecialStatusId);
+  const specialStatus = specialId
+    ? pricingSpecialStatusList.find((item) => String(item.id) === specialId)
+    : null;
+  const hsel = elHeight(seat);
+  const sel = elStatus(seat);
+  const hid = elPersonId(seat);
+  const specialStatusId = elPricingSpecialStatusId(seat);
+  const targetHeight = normalizeHeightValue(currentLoadHeight || elLoadHeight()?.value);
 
   if (!pid || !status) return false;
+  if (!input || !hid || !sel || sel.disabled || !specialStatusId || !hsel || hsel.disabled || !targetHeight) return false;
+  if (specialId && (!specialStatus || status !== pricingSpecialStatusValue(specialId))) return false;
+  if (!specialId && pricingSpecialStatusIdFromValue(status)) return false;
 
   // Person laden + Zulässigkeit prüfen (Enthaftung/Lehrerlizenz/Status)
   const p = await getPerson(pid);
   if (!p) return false;
-  if (!personAllowedForStatus(p, status)) return false;
+  if (!specialId && !personAllowedForStatus(p, status)) return false;
 
   // Person setzen
   if (input) input.value = safeStr(p.name);
-  const hid = elPersonId(seat);
-  if (hid) hid.value = p.id;
+  hid.value = p.id;
 
   // Personwechsel -> Statusfilter neu
   hardResetSeatOnPersonChange(seat);
   await applyStatusFilterForSeat(seat);
 
   // Status setzen (wenn Option verfügbar)
-  const sel = elStatus(seat);
   if (sel && !sel.disabled) {
     const exists = Array.from(sel.options).some((o) => o.value === status);
     if (!exists && status) {
       ensureStatusOption(sel, status, status);
     }
     sel.value = status || "";
-    const specialStatusId = elPricingSpecialStatusId(seat);
-    const selectedSpecialStatus = pricingSpecialStatusList.find(
-      (item) => String(item.id) === safeStr(entry.pricingSpecialStatusId)
-    );
-    if (specialStatusId) {
-      specialStatusId.value = selectedSpecialStatus ? String(selectedSpecialStatus.id) : "";
-    }
+    specialStatusId.value = specialStatus ? String(specialStatus.id) : "";
     populateStatusSelect(sel);
 
     // Statuswechsel -> Schirmmiete neu
     hardResetSeatOnStatusChange(seat);
 
-    const wantGear = parseGearRentalFromPayload(entry);
-    if (wantGear !== null) renderGearRentalUi(seat, { checked: wantGear });
-    else renderGearRentalUi(seat);
+    renderGearRentalUi(seat, { checked: false });
 
     sel.dataset.prevValue = safeStr(sel.value);
   }
 
-  // Höhe setzen + clamp
-  const hsel = elHeight(seat);
-  if (hsel && !hsel.disabled) {
-    const h = normalizeHeightValue(height);
-    const loadH = normalizeHeightValue(currentLoadHeight || elLoadHeight()?.value);
-    if (!h) return false;
-    if (loadH && h > loadH) return false;
-    hsel.value = String(h);
-    enforceSeatHeightNotAboveLoad(hsel);
-    hsel.dataset.userModified = "1";
-  }
+  hsel.value = String(targetHeight);
+  hsel.dataset.userModified = "";
 
   // UI-Validierung zurücksetzen
   try { window.markInvalid(input, false); } catch (_) {}
@@ -2801,7 +2809,7 @@ async function pasteEntriesSequentially(entries, startSeat = null) {
   }
 
   if (failedCount > 0) {
-    alert(`${failedCount} Eintrag/Einträge konnten nicht gesetzt werden (Status/Höhe nicht zulässig oder Sitz gesperrt). Bitte korrigieren.`);
+    alert(`${failedCount} Eintrag/Einträge konnten nicht gesetzt werden (Person oder Status nicht zulässig, Sonderstatus inaktiv oder Sitz gesperrt). Bitte korrigieren.`);
   }
 
   // Nach Batch-Paste: Badges sauber nachziehen
@@ -2839,17 +2847,12 @@ function bindSeatDropTargets() {
   function buildEntryFromSeat(seat) {
     const personId = safeStr(elPersonId(seat)?.value);
     const status = safeStr(elStatus(seat)?.value);
-    const height = safeInt(elHeight(seat)?.value, 0);
     if (!personId || !status) return null;
 
-    const gear = getGearRentalForSeatSerialize(seat);
     return {
       personId,
       status,
-      height,
-      pricingSpecialStatusId: safeStr(elPricingSpecialStatusId(seat)?.value),
-      gear_rental: gear,
-      gearRental: gear
+      pricingSpecialStatusId: safeStr(elPricingSpecialStatusId(seat)?.value)
     };
   }
 
@@ -3067,7 +3070,7 @@ rows.forEach((row) => {
     const single = entries[0];
     const ok = await setSeatFromEntry(seat, single);
     if (!ok) {
-      alert("Eintrag konnte nicht gesetzt werden (Status/Person nicht zulässig oder Sitz gesperrt).");
+      alert("Eintrag konnte nicht gesetzt werden (Person oder Status nicht zulässig, Sonderstatus inaktiv oder Sitz gesperrt).");
       return;
     }
 
@@ -3162,8 +3165,10 @@ document.addEventListener("drop", () => __clearDropPreview(), true);
       updateLiveLogic();
     }
 
-    aircraftSelect.addEventListener("change", () => {
+    aircraftSelect.addEventListener("change", async () => {
       updateVisibility();
+      await updatePayloadSum();
+      updateLiveLogic();
       scheduleDraftSave();
     });
 
@@ -3197,7 +3202,6 @@ function collectDraftSnapshot() {
 
   const airfieldId = safeStr(qs('select[name="airfield_id"]')?.value);
   const aircraftId = safeStr(qs('select[name="aircraft_id"]')?.value);
-  const maxPayload = safeStr(qs('input[name="max_payload_kg"]')?.value);
   const actualDate = safeStr(qs('input[name="actual_date"]')?.value);
   const actualTime = safeStr(qs('input[name="actual_time_hm"]')?.value);
   const loadHeight = safeStr(elLoadHeight()?.value);
@@ -3237,7 +3241,6 @@ function collectDraftSnapshot() {
     savedAt: nowMs(),
     airfieldId,
     aircraftId,
-    maxPayload,
     actualDate,
     actualTime,
     loadHeight,
@@ -3340,10 +3343,6 @@ async function restoreDraft(loadId, draftObj) {
     const s = qs('select[name="aircraft_id"]');
     if (s) s.value = draftObj.aircraftId;
   }
-  if (draftObj.maxPayload != null) {
-    const i = qs('input[name="max_payload_kg"]');
-    if (i) i.value = draftObj.maxPayload;
-  }
   if (draftObj.actualDate != null) {
     const i = qs('input[name="actual_date"]');
     if (i) i.value = draftObj.actualDate;
@@ -3412,7 +3411,7 @@ async function restoreDraft(loadId, draftObj) {
   }
 
   // Sichtbarkeit & Recalc
-  bindAircraftSeatVisibility();
+  qs('select[name="aircraft_id"]')?.dispatchEvent(new Event("change", { bubbles: true }));
   await updatePayloadSum();
   updateLiveLogic();
 
@@ -3606,7 +3605,7 @@ async function initEditor() {
   // Guards & Styles
   window.bindSubmitGuard();
   window.ensureAutocompleteScrollbarStyles();
-  bindMaxPayloadInput();
+  bindPayloadRefresh();
 
   // Clipboard: Paste
   const pasteBtn = qs("#paste_from_clipboard");

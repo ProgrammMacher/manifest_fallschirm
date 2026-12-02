@@ -408,5 +408,233 @@
   results.navigationHighlightCleared = !feedbackRows[0].classList.contains("load-rule-navigation-highlight");
   results.feedbackBySeat = Array.from(feedbackResult.bySeat.keys());
 
+  document.body.innerHTML = `
+    <pre id="result"></pre>
+    <table><tbody><tr>
+      <td>
+        <div class="person-block" draggable="true" data-block-entry="1"
+          data-person-id="101" data-person-name="Normal" data-status="Gast"
+          data-height="1500" data-gear-rental="1"></div>
+        <div class="person-block" draggable="true" data-block-entry="1"
+          data-person-id="102" data-person-name="Sonder" data-status=""
+          data-pricing-special-status-id="17" data-height="1500"></div>
+      </td>
+      <td><button class="copy-load-btn" data-load-id="1"></button>
+        <button class="copy-selected-btn" data-load-id="1"></button></td>
+    </tr></tbody></table>
+    <select name="aircraft_id"><option data-seats="3" data-max-payload="1200" selected>Test</option></select>
+    <select id="load_height_m"><option value="4000" selected>4000</option></select>
+    <div id="payload_sum_display"></div>
+    <table id="load-editor-table"><tbody>
+      ${[1, 2, 3].map(seat => `
+        <tr class="seat-row" data-seat="${seat}">
+          <td><input class="person-input" data-seat="${seat}">
+            <input id="seat_${seat}_person"></td>
+          <td><select id="seat_${seat}_status_code" class="status-select"></select>
+            <input id="seat_${seat}_pricing_special_status_id"></td>
+          <td><select id="seat_${seat}_height_m" class="seat-height">
+            <option value="1500">1500</option><option value="4000">4000</option></select></td>
+        </tr>`).join("")}
+    </tbody></table>`;
+  const listScript = document.createElement("script");
+  listScript.src = "list_source.js";
+  await new Promise((resolve, reject) => {
+    listScript.onload = resolve;
+    listScript.onerror = reject;
+    document.body.appendChild(listScript);
+  });
+  const sourceRows = document.querySelectorAll(".person-block");
+  sourceRows.forEach(row => row.click());
+  document.querySelector(".copy-selected-btn").click();
+  const clipboard = JSON.parse(localStorage.getItem("manifest_load_clipboard_v1"));
+  results.transferClipboard = clipboard.entries;
+  const dragData = {};
+  const dragEvent = new Event("dragstart", { cancelable: true });
+  Object.defineProperty(dragEvent, "dataTransfer", {
+    value: { setData: (type, value) => { dragData[type] = value; } }
+  });
+  sourceRows[0].dispatchEvent(dragEvent);
+  results.transferDrag = JSON.parse(dragData["application/json"]).entries;
+
+  t.setTransferLoadHeight(4000);
+  t.setPricingSpecialStatusList([{ id: 17, name: "Ju-52" }]);
+  window.fetch = async (url) => {
+    if (url.startsWith("/loads/api/person/")) {
+      const id = Number(url.split("/").pop());
+      return { ok: true, json: async () => person({
+        id, name: id === 102 ? "Sonder" : "Normal", is_tandem_guest: id === 102, weight_kg: 80
+      }) };
+    }
+    if (url.startsWith("/loads/api/status/list")) {
+      return { ok: true, json: async () => [{ code: "Gast", label: "Gast" }] };
+    }
+    throw new Error(`Unexpected transfer fetch URL: ${url}`);
+  };
+  const entriesToPaste = t.normalizeEntryArray(clipboard);
+  await t.pasteClipboardIntoEditor();
+  results.transferPayload = document.querySelector("#payload_sum_display").textContent;
+  results.transferNormalOk = document.querySelector("#seat_1_person").value === entriesToPaste[0].personId;
+  results.transferSpecialOk = document.querySelector("#seat_2_person").value === entriesToPaste[1].personId;
+  results.transferSeats = [1, 2].map(seat => ({
+    person: document.querySelector(`#seat_${seat}_person`).value,
+    status: document.querySelector(`#seat_${seat}_status_code`).value,
+    special: document.querySelector(`#seat_${seat}_pricing_special_status_id`).value,
+    height: document.querySelector(`#seat_${seat}_height_m`).value,
+    gear: !!document.querySelector(`#seat_${seat}_gear_rental_cb`)?.checked
+  }));
+  results.transferInactiveOk = await t.setSeatFromEntry(3, {
+    personId: "101", status: "__pricing_special_status__:18", pricingSpecialStatusId: "18"
+  });
+  results.transferInactiveSeat = document.querySelector("#seat_3_person").value;
+  sourceRows.forEach(row => row.classList.remove("person-selected"));
+  const singleDragData = {};
+  const singleDrag = new Event("dragstart", { cancelable: true });
+  Object.defineProperty(singleDrag, "dataTransfer", {
+    value: { setData: (type, value) => { singleDragData[type] = value; } }
+  });
+  sourceRows[0].dispatchEvent(singleDrag);
+  t.bindSeatDropTargets();
+  const drop = new Event("drop", { cancelable: true });
+  Object.defineProperty(drop, "dataTransfer", {
+    value: { getData: type => singleDragData[type] || "" }
+  });
+  document.querySelector('tr.seat-row[data-seat="3"]').dispatchEvent(drop);
+  const dropDeadline = Date.now() + 5000;
+  while (document.querySelector("#seat_3_status_code").value !== "Gast" && Date.now() < dropDeadline) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  results.transferSingleDrop = {
+    person: document.querySelector("#seat_3_person").value,
+    status: document.querySelector("#seat_3_status_code").value,
+    height: document.querySelector("#seat_3_height_m").value
+  };
+  for (const seat of [1, 2]) {
+    document.querySelector(`#seat_${seat}_person`).value = "";
+    document.querySelector(`.person-input[data-seat="${seat}"]`).value = "";
+    document.querySelector(`#seat_${seat}_status_code`).value = "";
+    document.querySelector(`#seat_${seat}_pricing_special_status_id`).value = "";
+  }
+  const packageDrop = new Event("drop", { cancelable: true });
+  Object.defineProperty(packageDrop, "dataTransfer", {
+    value: { getData: type => dragData[type] || "" }
+  });
+  document.querySelector('tr.seat-row[data-seat="1"]').dispatchEvent(packageDrop);
+  const packageDeadline = Date.now() + 5000;
+  while (document.querySelector("#seat_2_status_code").value !== "__pricing_special_status__:17" &&
+         Date.now() < packageDeadline) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  results.transferPackageDrop = [1, 2].map(seat => ({
+    person: document.querySelector(`#seat_${seat}_person`).value,
+    status: document.querySelector(`#seat_${seat}_status_code`).value,
+    height: document.querySelector(`#seat_${seat}_height_m`).value
+  }));
+  results.transferLegacyPayload = t.normalizeEntryArray({
+    personId: "101", status: "Gast", height: 1500, gearRental: true
+  });
+  results.transferCapacity = t.getBaseSeatCount();
+
+  const aircraftSelect = document.querySelector('select[name="aircraft_id"]');
+  aircraftSelect.innerHTML = `
+    <option value="1" data-seats="3" data-max-payload="1200">Alt (3 Sitze)</option>
+    <option value="2" data-seats="3" data-max-payload="800">Neu (3 Sitze)</option>
+    <option value="3" data-seats="3" data-max-payload="">Unbekannt (3 Sitze)</option>`;
+  const display = document.querySelector("#payload_sum_display");
+  const payloadState = () => [display.textContent, display.className];
+  const seat1 = document.querySelector("#seat_1_person");
+  const seat2 = document.querySelector("#seat_2_person");
+  const seat3 = document.querySelector("#seat_3_person");
+  seat1.value = "1001";
+  seat2.value = "";
+  seat3.value = "";
+  document.querySelector("#seat_1_status_code").value = "";
+  t.setCachedPerson("1001", person({ id: 1001, weight_kg: 785 }));
+  const payload = results.payloadDisplay = {};
+  await t.updatePayloadSum();
+  payload.normal = payloadState();
+  t.setCachedPerson("1001", person({ id: 1001, weight_kg: 1065 }));
+  await t.updatePayloadSum();
+  payload.ninety = payloadState();
+  payload.ninetyWarnings = t.computeWarnings([]);
+  t.setCachedPerson("1001", person({ id: 1001, weight_kg: 1185 }));
+  await t.updatePayloadSum();
+  payload.limit = payloadState();
+  t.setCachedPerson("1001", person({ id: 1001, weight_kg: 1235 }));
+  await t.updatePayloadSum();
+  payload.overload = payloadState();
+  payload.overloadWarnings = t.computeWarnings([]);
+  t.setCachedPerson("1001", person({ id: 1001, weight_kg: null }));
+  await t.updatePayloadSum();
+  payload.missingWeight = payloadState();
+  t.setCachedPerson("1001", person({ id: 1001, weight_kg: 785 }));
+  aircraftSelect.value = "3";
+  await t.updatePayloadSum();
+  payload.missingLimit = payloadState();
+  aircraftSelect.value = "1";
+  seat3.value = "1002";
+  t.setCachedPerson("1002", person({ id: 1002, weight_kg: 75 }));
+  await t.afterSeatChange({ refreshStatuses: false });
+  payload.extraSeat = payloadState();
+  seat3.value = "";
+  await t.afterSeatChange({ refreshStatuses: false });
+  payload.removedSeat = payloadState();
+  t.bindAircraftSeatVisibility();
+  aircraftSelect.value = "2";
+  aircraftSelect.dispatchEvent(new Event("change"));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  payload.aircraftChanged = payloadState();
+  window.fetch = async () => ({ ok: true, json: async () => [{ id: 1001, weight_kg: 900 }] });
+  await t.refreshPayloadWeights();
+  payload.refreshedWeight = payloadState();
+  window.fetch = async () => ({ ok: false, status: 503 });
+  await t.refreshPayloadWeights();
+  payload.refreshFailure = payloadState();
+  window.fetch = async () => ({ ok: true, json: async () => [{ id: 1001, weight_kg: 900 }] });
+  await t.refreshPayloadWeights();
+  payload.refreshRecovered = payloadState();
+  let resolvePerson;
+  window.fetch = () => new Promise(resolve => { resolvePerson = resolve; });
+  seat1.value = "9999";
+  const staleCalculation = t.updatePayloadSum();
+  seat1.value = "1001";
+  await t.updatePayloadSum();
+  resolvePerson({ ok: true, json: async () => person({ id: 9999, weight_kg: 2000 }) });
+  await staleCalculation;
+  payload.race = payloadState();
+
+  const payloadRows = document.querySelector("#load-editor-table tbody");
+  for (let seat = 4; seat <= 12; seat++) {
+    payloadRows.insertAdjacentHTML("beforeend",
+      `<tr class="seat-row" data-seat="${seat}"><td><input id="seat_${seat}_person"></td></tr>`);
+  }
+  aircraftSelect.value = "1";
+  for (let seat = 1; seat <= 12; seat++) {
+    document.querySelector(`#seat_${seat}_person`).value = seat <= 8 ? String(2000 + seat) : "";
+    t.setCachedPerson(String(2000 + seat), person({ id: 2000 + seat, weight_kg: 85 }));
+  }
+  await t.updatePayloadSum();
+  payload.eightJumpers = payloadState();
+  for (let seat = 1; seat <= 12; seat++) {
+    document.querySelector(`#seat_${seat}_person`).value = String(2000 + seat);
+    t.setCachedPerson(String(2000 + seat), person({ id: 2000 + seat, weight_kg: 75 }));
+  }
+  await t.updatePayloadSum();
+  payload.twelveJumpers = payloadState();
+  for (let seat = 1; seat <= 12; seat++) {
+    document.querySelector(`#seat_${seat}_person`).value = seat <= 10 ? String(2000 + seat) : "";
+    t.setCachedPerson(String(2000 + seat), person({ id: 2000 + seat, weight_kg: 110 }));
+  }
+  await t.updatePayloadSum();
+  payload.tenJumpers = payloadState();
+
+  display.dataset.payloadStatic = "1";
+  display.textContent = "Archiv-Snapshot";
+  display.className = "fw-bold payload-yellow";
+  let archiveFetches = 0;
+  window.fetch = async () => { archiveFetches++; throw new Error("Archiv darf nicht aktualisiert werden"); };
+  await t.updatePayloadSum();
+  await t.refreshPayloadWeights();
+  payload.archive = [...payloadState(), archiveFetches];
+
   document.querySelector("#result").textContent = JSON.stringify(results);
 })();

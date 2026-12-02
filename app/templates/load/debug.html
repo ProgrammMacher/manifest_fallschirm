@@ -23,9 +23,6 @@ pre {
         <h3 class="fw-bold mb-0">
             <i class="bi bi-bug"></i> Diagnose‑Übersicht
         </h3>
-        <a href="{{ url_for('load.debug_export') }}" class="btn btn-outline-secondary btn-sm">
-            <i class="bi bi-download"></i> Fehler als TXT exportieren
-        </a>
     </div>
 
     <!-- Tabs -->
@@ -82,14 +79,18 @@ pre {
                     {% for load in loads %}
                         {% set load_errors = [] %}
 
-                        {% if load.max_payload_kg and load.payload_sum_kg > load.max_payload_kg %}
-                            {% set _ = load_errors.append("Gewicht überschreitet Maximalgewicht") %}
-                        {% elif load.max_payload_kg and load.payload_sum_kg > load.max_payload_kg * 0.9 %}
-                            {% set _ = load_errors.append("Gewicht über 90% des Maximalgewichts") %}
+                        {% if load.payload_state in ("red", "yellow") %}
+                            <div class="mb-3">
+                                <strong>Load {{ load.load_number }}</strong>
+                                <div class="small"><span class="debug-warn">⚠</span>
+                                    {% if load.payload_state == "red" %}Max. Nutzlast überschritten!
+                                    {% else %}Nutzlast nahe am Limit (ab 90%).{% endif %}
+                                </div>
+                            </div>
                         {% endif %}
 
                         {% set seats = load.entries|map(attribute='seat')|list %}
-                        {% if seats|length != seats|unique|length %}
+                        {% if seats|length != seats|unique|list|length %}
                             {% set _ = load_errors.append("Doppelte Sitzbelegung") %}
                         {% endif %}
 
@@ -188,7 +189,8 @@ pre {
                         <strong>Load {{ load.load_number }}</strong><br>
                         Flugzeug: {{ load.aircraft.registration }}<br>
                         Höhe: {{ load.height_m }} m<br>
-                        Gesamtgewicht: {{ "%.0f"|format(load.payload_sum_kg) }} kg<br>
+                        Nutzlast: {% if load.payload_display_kg is none %}nicht berechenbar{% else %}{{ "%.0f"|format(load.payload_display_kg) }} kg{% endif %}
+                        / {% if load.effective_payload_limit_kg is none %}Grenze nicht hinterlegt{% else %}{{ "%.0f"|format(load.effective_payload_limit_kg) }} kg{% endif %}<br>
                         Status: {{ load.status }}
 
                         <details class="mt-2">

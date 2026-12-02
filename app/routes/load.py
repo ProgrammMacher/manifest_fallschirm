@@ -55,11 +55,13 @@ from app.services.load_rules import (
 )
 from app.services.load_service import (
     operation_date_from_times,
+    operation_datetime_from_times,
+    operation_datetime_range_filter,
+    loads_query_for_operation_day,
     next_load_number_for_day,
     apply_follow_load_warnings,
     apply_follow_load_warning_single,
     ensure_pricing_model_available_for_load,
-    archive_effective_datetime_expr as _archive_effective_datetime_expr,
     archive_effective_datetime as _archive_effective_datetime,
     _status_text_parts,
     _is_student_specific_status,
@@ -76,7 +78,7 @@ from app.services.load_service import (
 )
 from app.helpers.network_utils import get_wifi_qr_string
 from app.helpers.status_code import normalize_status_code, status_display_label
-from app.utils import parse_int, parse_float, parse_bool
+from app.utils import parse_int, parse_bool
 from app.constants import VALID_HEIGHTS, STUDENT_STATUSES, TANDEM_GUEST_STATUSES
 from app.constants import (
     INVOICE_PAYMENT_STATE_OPEN,
@@ -254,12 +256,7 @@ def _apply_archive_period_filter(q, archive_period: dict):
     if start_dt is None and end_dt is None:
         return q
 
-    eff = _archive_effective_datetime_expr()
-    if start_dt is not None:
-        q = q.filter(eff >= start_dt)
-    if end_dt is not None:
-        q = q.filter(eff < end_dt)
-    return q
+    return q.filter(operation_datetime_range_filter(start_dt, end_dt))
 
 
 def _build_archive_load_query(args):
@@ -454,7 +451,9 @@ def split_view():
     # -------------------------------
     edit_id = request.args.get("edit")
     if edit_id and request.args.get("new") == "1":
-        return redirect(url_for("load.split_view", edit=edit_id, show=show))
+        target = url_for("load.split_view", edit=edit_id, show=show, period=archive_period["period"])
+        bounds = [(key, request.args[key]) for key in ("from", "to") if request.args.get(key)]
+        return redirect(f"{target}&{urlencode(bounds)}" if bounds else target)
 
     # -------------------------------
     # Linke Liste (gefiltert)
@@ -471,19 +470,8 @@ def split_view():
     # -------------------------------
     # Rechter Editor (optional)
     # -------------------------------
-    load = None
-    if edit_id:
-        try:
-            edit_id_int = int(edit_id)
-            candidate = Load.query.get(edit_id_int)
-            # Editor-Load nur anzeigen, wenn er zum aktuellen Listenfilter passt.
-            if candidate and (
-                (show == "archive" and candidate.status == "completed")
-                or (show != "archive" and candidate.status != "completed")
-            ):
-                load = candidate
-        except Exception:
-            load = None
+    edit_id_int = request.args.get("edit", type=int)
+    load = db.session.get(Load, edit_id_int) if edit_id_int else None
 
     # -------------------------------
     # ✅ Aktive Flugplätze
@@ -1149,6 +1137,21 @@ def api_load_rule_validation(id: int):
 # ============================================================
 # BLOCK 2b — API: PERSON BY ID
 # ============================================================
+@bp_load.route("/api/person/weights")
+def api_person_weights():
+    raw_ids = request.args.getlist("id")
+    if len(raw_ids) > 500 or any(
+        not value.isdecimal() or len(value) > 19 or not 0 < int(value) <= 9223372036854775807
+        for value in raw_ids
+    ):
+        return jsonify({"error": "Ungültige Personen-IDs."}), 400
+    ids = {int(value) for value in raw_ids}
+    persons = Person.query.filter(Person.id.in_(ids), Person.deleted_at.is_(None)).all() if ids else []
+    response = jsonify([{"id": person.id, "weight_kg": person.weight_kg} for person in persons])
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @bp_load.route("/api/person/<int:person_id>")
 def api_person_by_id(person_id: int):
     p = Person.query.get_or_404(person_id)
@@ -1339,6 +1342,14 @@ def api_pricing_special_statuses():
 # ============================================================
 @bp_load.route("/new", methods=["GET", "POST"])
 def new_load():
+    def redirect_to_split(load_id, args):
+        target = url_for(
+            "load.split_view", edit=load_id,
+            show=args.get("show", "active"), period=args.get("period", "all"),
+        )
+        bounds = [(key, args[key]) for key in ("from", "to") if args.get(key)]
+        return redirect(f"{target}&{urlencode(bounds)}" if bounds else target)
+
     # ✅ NUR aktive (nicht archivierte) Flugplätze für die Neuanlage anbieten
     airfields = (
         Flugplatz.query
@@ -1378,17 +1389,6 @@ def new_load():
         default_airfield_id = airfields[0].id
 
     default_aircraft_id = aircrafts[0].id
-
-    # ✅ Default Max Payload vom letzten Load am Flugplatz übernehmen (falls vorhanden)
-    default_max_payload = None
-    last_load_for_airfield = (
-        Load.query
-        .filter_by(airfield_id=default_airfield_id)
-        .order_by(Load.created_at.desc())
-        .first()
-    )
-    if last_load_for_airfield and last_load_for_airfield.max_payload_kg:
-        default_max_payload = last_load_for_airfield.max_payload_kg
 
     # ✅ UX: Default-Zeit = jetzt + 20 Minuten
     fallback_dt = now_local().replace(tzinfo=None) + timedelta(minutes=20)
@@ -1495,7 +1495,6 @@ def new_load():
             load_number=next_number,
             height_m=default_height_m,
             actual_time=planned_dt,  # ✅ EIN Zeitfeld
-            max_payload_kg=default_max_payload,
             status="open",
             pricing_model_id=pricing_model_id,  # ✅ NEU: Freeze Preismodell
         )
@@ -1504,9 +1503,7 @@ def new_load():
 
         flash(f"Neuer Load {load.load_number} angelegt.", "success")
         if request.args.get("return_to") == "split":
-            requested_show = request.args.get("show", "active")
-            target_show = "active" if requested_show == "archive" else requested_show
-            return redirect(url_for("load.split_view", edit=load.id, show=target_show, period="all"))
+            return redirect_to_split(load.id, request.args)
         return redirect(url_for("load.edit_load", id=load.id))
 
     # ------------------------------------------------------------
@@ -1536,10 +1533,6 @@ def new_load():
             height_m = int(getattr(ac, "default_height", 3000) or 3000)
         if height_m not in VALID_HEIGHTS:
             height_m = int(getattr(ac, "default_height", 3000) or 3000)
-
-        # Max Payload
-        max_payload_raw = request.form.get("max_payload_kg")
-        max_payload_kg = parse_float(max_payload_raw)
 
         planned_date_raw = (request.form.get("planned_date") or "").strip()
         planned_start_time_raw = (request.form.get("planned_start_time") or "").strip()
@@ -1625,7 +1618,6 @@ def new_load():
             load_number=next_number,
             height_m=height_m,
             actual_time=planned_dt,          # ✅ EIN Zeitfeld
-            max_payload_kg=max_payload_kg,
             status="open",
             pricing_model_id=pricing_model_id,   # ✅ NEU: Freeze Preismodell
         )
@@ -1635,9 +1627,7 @@ def new_load():
         flash(f"Neuer Load {load.load_number} angelegt.", "success")
 
         if request.form.get("return_to") == "split":
-            requested_show = request.form.get("show", "active")
-            target_show = "active" if requested_show == "archive" else requested_show
-            return redirect(url_for("load.split_view", edit=load.id, show=target_show, period="all"))
+            return redirect_to_split(load.id, request.form)
         return redirect(url_for("load.edit_load", id=load.id))
 
     # ------------------------------------------------------------
@@ -1657,7 +1647,6 @@ def new_load():
         default_aircraft_id=default_aircraft_id,
         default_planned_date=default_planned_date,
         default_planned_start_time=default_planned_start_time,
-        default_max_payload=default_max_payload,
         next_number=preview_next,
     )
 
@@ -1671,62 +1660,44 @@ def new_load():
 # - scheduled_time wird NICHT berücksichtigt
 # ============================================================
 
-def loads_query_for_operation_day(airfield_id: int, op_date: date):
-    """
-    Robust: Filter per Zeitbereich [day_start, day_end)
-    Tageszuordnung:
-    - actual_time bestimmt den Tag
-    - Fallback nur, wenn actual_time None: created_at
-    """
-    day_start = datetime.combine(op_date, dtime.min)
-    day_end = day_start + timedelta(days=1)
-
-    return (
-        Load.query
-        .filter(Load.airfield_id == airfield_id)
-        .filter(
-            or_(
-                # actual_time bestimmt den Tag
-                (
-                    Load.actual_time.isnot(None) &
-                    (Load.actual_time >= day_start) &
-                    (Load.actual_time < day_end)
-                ),
-                # Fallback: created_at nur wenn actual_time fehlt
-                (
-                    Load.actual_time.is_(None) &
-                    (Load.created_at >= day_start) &
-                    (Load.created_at < day_end)
-                )
-            )
-        )
-    )
-
 def resequence_load_numbers_for_day(airfield_id: int, op_date: date) -> None:
     """
-    Vergibt Load-Nummern für op_date neu: 1..N
-    Sortierung:
-    - actual_time (wenn vorhanden)
-    - sonst created_at
-    - None ans Ende
+    Nummeriert veränderbare Loads nach lokaler Zeit; geschützte Nummern bleiben bestehen.
     """
     loads = loads_query_for_operation_day(airfield_id, op_date).all()
     if not loads:
         return
 
-    def effective_time(l: Load) -> datetime:
-        return l.actual_time or l.created_at or datetime.max
+    loads_sorted = sorted(
+        loads,
+        key=lambda load: (operation_datetime_from_times(load.actual_time, load.created_at), load.id),
+    )
+    protected = {
+        load.id for load in loads_sorted
+        if load.status == "completed" or load.has_paid_entries or load.has_billed_entries
+        or load.has_linked_invoice_items
+    }
+    reserved_numbers = {load.load_number for load in loads_sorted if load.id in protected}
+    changes = []
+    number = 1
+    for load in loads_sorted:
+        if load.id in protected:
+            continue
+        while number in reserved_numbers:
+            number += 1
+        if load.load_number != number:
+            changes.append((load, number))
+        number += 1
 
-    loads_sorted = sorted(loads, key=lambda l: (effective_time(l), l.id or 0))
-
-    # Zwei-Phasen-Update zur Kollisionsvermeidung
-    tmp_base = 1000
-    for i, l in enumerate(loads_sorted, start=1):
-        l.load_number = tmp_base + i
+    if not changes:
+        return
+    tmp_base = max(load.load_number for load in loads_sorted) + len(loads_sorted)
+    for i, (load, _) in enumerate(changes, start=1):
+        load.load_number = tmp_base + i
     db.session.flush()
 
-    for i, l in enumerate(loads_sorted, start=1):
-        l.load_number = i
+    for load, new_number in changes:
+        load.load_number = new_number
         
 # ============================================================
 # BLOCK 5 — LOAD EDITOR
@@ -1786,7 +1757,7 @@ def time_now_action(id: int):
     now = now_local().replace(tzinfo=None)
 
     # Alter Tag (NUR actual_time, Fallback created_at)
-    old_day = (load.actual_time or load.created_at).date()
+    old_day = operation_date_from_times(load.actual_time, load.scheduled_time, load.created_at)
 
     try:
         load.actual_time = now
@@ -1930,8 +1901,9 @@ def complete_load(id: int):
             ):
                 entry.pricing_special_status_name_snapshot = special_status.name
 
-        load.status = "completed"
         try:
+            load.max_payload_kg = load.aircraft.max_payload_kg
+            load.status = "completed"
             db.session.commit()
             flash("Load als durchgeführt markiert.", "success")
         except Exception as e:
@@ -1978,7 +1950,7 @@ def delete_load(id: int):
             flash("Dieser Load darf nur vom Admin gelöscht werden.", "warning")
             return redirect_back()
 
-    op_day = (load.actual_time or load.created_at).date()
+    op_day = operation_date_from_times(load.actual_time, load.scheduled_time, load.created_at)
     airfield_id = load.airfield_id
 
     try:
@@ -1986,10 +1958,9 @@ def delete_load(id: int):
             db.session.delete(e)
 
         db.session.delete(load)
-        db.session.commit()
-
-        # ✅ Nach Löschen neu nummerieren (nur actual_time)
+        db.session.flush()
         resequence_load_numbers_for_day(airfield_id, op_day)
+        db.session.commit()
 
         flash("Load gelöscht.", "success")
     except Exception as e:
@@ -2212,7 +2183,7 @@ def validate_load_business_rules(
 # BLOCK 7 — LOAD SPEICHERN (ROBUST, KEIN DATENVERLUST, KEIN begin())
 # Fachregel: ES GIBT NUR EIN ZEITFELD -> actual_time
 # Nummerierung/Betriebstag basiert NUR auf actual_time.date()
-# (Fallback: created_at.date() nur wenn actual_time None)
+# (Fallback: created_at in lokaler Zeit, nur wenn actual_time None)
 # ============================================================
 @bp_load.route("/<int:id>/save", methods=["POST"])
 def save_load(id):
@@ -2251,7 +2222,22 @@ def save_load(id):
     # --------------------------------------------------------
     new_airfield_id = load.airfield_id
     new_aircraft_id = load.aircraft_id
-    new_max_payload = load.max_payload_kg
+    new_aircraft = load.aircraft
+    if "aircraft_id" in request.form:
+        requested_aircraft_id = parse_int(request.form.get("aircraft_id"))
+        if requested_aircraft_id is None:
+            return fail("Flugzeug ist ungültig.")
+        new_aircraft = db.session.get(Aircraft, requested_aircraft_id)
+        if not new_aircraft or (requested_aircraft_id != load.aircraft_id and (
+            not new_aircraft.active or new_aircraft.deleted_at is not None
+        )):
+            return fail("Flugzeug ist ungültig oder nicht aktiv.")
+        new_aircraft_id = new_aircraft.id
+        if new_aircraft_id != load.aircraft_id and (
+            load.status == "completed" or load.has_paid_entries
+            or load.has_billed_entries or load.has_linked_invoice_items
+        ):
+            return fail("Das Flugzeug eines abgeschlossenen, bezahlten oder abgerechneten Loads kann nicht geändert werden.")
 
     requested_load_height = parse_int(request.form.get("height_m"))
     if requested_load_height is None:
@@ -2273,14 +2259,14 @@ def save_load(id):
     time_str = (request.form.get("actual_time_hm") or "").strip()
     date_str = (request.form.get("actual_date") or "").strip()
 
-    old_day = (load.actual_time or load.created_at).date()
+    old_day = operation_date_from_times(load.actual_time, load.scheduled_time, load.created_at)
     old_airfield_id = int(load.airfield_id)
 
     new_actual_time = load.actual_time
 
     if date_str or time_str:
         try:
-            base_dt = load.actual_time or load.created_at
+            base_dt = operation_datetime_from_times(load.actual_time, load.created_at)
 
             d = (
                 datetime.strptime(date_str, "%Y-%m-%d").date()
@@ -2295,7 +2281,7 @@ def save_load(id):
         except Exception:
             return fail("Datum/Uhrzeit im Editor ist ungültig.", "danger")
 
-    new_day = (new_actual_time or load.created_at).date()
+    new_day = operation_date_from_times(new_actual_time, load.scheduled_time, load.created_at)
     day_or_airfield_changed = (
         new_day != old_day or int(new_airfield_id) != old_airfield_id
     )
@@ -2347,8 +2333,20 @@ def save_load(id):
 
     desired = {}
 
-    for seat in range(1, int(load.aircraft.seats or 0) + MAX_EXTRA_SEATS_PER_LOAD + 1):
+    old_seat_limit = int(load.aircraft.seats or 0) + MAX_EXTRA_SEATS_PER_LOAD
+    new_seat_limit = int(new_aircraft.seats or 0) + MAX_EXTRA_SEATS_PER_LOAD
+    if new_aircraft_id != load.aircraft_id:
+        old_seat_limit = max(old_seat_limit, max(existing_by_seat, default=0))
+        for seat, entry in existing_by_seat.items():
+            if seat > new_seat_limit and (
+                seat in paid_seats or request.form.get(f"seat_{seat}_person", str(entry.person_id))
+            ):
+                return fail(f"Sitz {seat} passt nicht in das gewählte Flugzeug. Bitte den Sitz vor dem Wechsel freimachen.")
+
+    for seat in range(1, max(old_seat_limit, new_seat_limit) + 1):
         person_id = request.form.get(f"seat_{seat}_person")
+        if seat > new_seat_limit and person_id:
+            return fail(f"Sitz {seat} passt nicht in das gewählte Flugzeug. Bitte den Sitz vor dem Wechsel freimachen.")
         status_code = (request.form.get(f"seat_{seat}_status_code") or "").strip()
         special_status_id = request.form.get(
             f"seat_{seat}_pricing_special_status_id",
@@ -2450,7 +2448,7 @@ def save_load(id):
         for seat, data in desired.items()
         if data is not None
     ]
-    base_capacity = int(load.aircraft.seats or 0)
+    base_capacity = int(new_aircraft.seats or 0)
     highest_desired_seat = max((seat for seat, _, _ in validation_entries), default=0)
     desired_extra_seats = max(0, min(MAX_EXTRA_SEATS_PER_LOAD, highest_desired_seat - base_capacity))
     effective_capacity = base_capacity + max(requested_extra_seats, desired_extra_seats)
@@ -2471,6 +2469,7 @@ def save_load(id):
     changed = (
         existing_state != desired_state
         or original_metadata != (requested_load_height, new_actual_time, bool(requested_fuel_required))
+        or new_aircraft_id != load.aircraft_id
     )
     rule_seats = [
         RuleSeat(
@@ -2557,6 +2556,7 @@ def save_load(id):
     # --------------------------------------------------------
     try:
         load.height_m = requested_load_height
+        load.aircraft_id = new_aircraft_id
         
         # ✅ Tankpause speichern (reine Information)
         load.fuel_required = bool(requested_fuel_required)
@@ -2621,7 +2621,7 @@ def save_load(id):
 # ============================================================
 @bp_load.route("/debug")
 def debug_loads():
-    persons = Person.query.order_by(Person.full_name.asc()).all()
+    persons = Person.query.order_by(Person.first_name.asc(), Person.last_name.asc()).all()
     loads = Load.query.order_by(Load.id.desc()).all()
     aircrafts = Aircraft.query.order_by(Aircraft.registration.asc()).all()
     airfields = Flugplatz.query.order_by(Flugplatz.name.asc()).all()

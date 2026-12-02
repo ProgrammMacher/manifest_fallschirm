@@ -23,6 +23,21 @@ Die Statusklassifikation unterstützt die Fachregeln, ersetzt aber nicht die
 kontextspezifische Prüfung, ob eine Person einen Status in einem bestimmten
 Eingabefeld verwenden darf.
 
+### Load-Nummern und Betriebstag
+
+Die Nummerierung gilt je Flugplatz und lokalem Betriebstag. Maßgeblich ist
+`actual_time` als lokale Zeit, andernfalls wird das UTC-Zeitfeld `created_at`
+in die lokale Systemzeitzone umgerechnet. Neue Loads erhalten die höchste
+vorhandene Nummer des Tages plus eins; die vorgeschlagene Startzeit liegt
+weiterhin 20 Minuten in der Zukunft und kann deshalb am nächsten Tag liegen.
+
+Nach einer Löschung oder einem Betriebstagswechsel werden veränderbare Loads
+der betroffenen Flugplätze und Tage in einer Transaktion neu nummeriert.
+Nummern abgeschlossener Loads sowie von
+Loads mit bezahlten, abgerechneten oder mit Rechnungen verknüpften Einträgen
+bleiben unverändert; dadurch können Lücken bestehen bleiben. Bestehende Daten
+werden beim Update nicht automatisch neu nummeriert.
+
 ## 2. Statussystem
 
 Für alle offiziellen Codes gilt: **Code = offizielle Anzeige**. Die offizielle
