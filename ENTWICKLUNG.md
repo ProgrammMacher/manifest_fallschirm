@@ -79,6 +79,10 @@ MANIFeST OU: Entwicklungs-, Test- und Migrationsleitfaden
 
 ## 3. Datenbank und Migrationen
 
+Die verbindliche Richtlinie für den Schutz bestehender Datenbanken und
+zukünftige Upgrades steht in der
+[Migration-First-Architektur](Notizen/Migration_First_Architektur.md#abschluss-und-verbindliche-entwicklungsrichtlinie).
+
 ### 3.1 Migrationsmechanismen
 
 ✅ **Drei verschiedene Systeme** vorhanden:
