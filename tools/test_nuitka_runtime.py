@@ -38,8 +38,12 @@ class NativeRuntimeTests(unittest.TestCase):
         stage = Path(os.environ["MANIFEST_TEST_NATIVE_STAGE"])
         with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(os.environ["MANIFEST_TEST_BPLUS_ZIP"]) as old:
             entries = {name.replace("\\", "/"): name for name in old.namelist()}
+            checked = 0
             for name in NATIVE_MODULES[2:]:
                 relative = name.replace(".", "/")
+                if relative + ".pyc" not in entries:
+                    continue
+                checked += 1
                 directory = Path(tmp).joinpath(*name.split(".")[:-1])
                 directory.mkdir(parents=True, exist_ok=True)
                 base = name.rsplit(".", 1)[-1]
@@ -58,6 +62,7 @@ class NativeRuntimeTests(unittest.TestCase):
                 if spec is None or spec.origin is None:
                     self.fail(f"Fallback bytecode not found: {name}")
                 self.assertEqual(Path(spec.origin), bytecode)
+            self.assertGreater(checked, 0)
 
     def test_failed_real_native_import_keeps_all_bytecode(self) -> None:
         from harden_installer_stage import NATIVE_BYTECODE, NATIVE_FILES, production_load_routes
@@ -198,6 +203,61 @@ class NativeRuntimeTests(unittest.TestCase):
                 self.assertFalse(license.validate_license_key(signed + "x", fingerprint)[0])
             finally:
                 license._PUBLIC_KEY_PATH = previous
+
+    def test_native_payload_snapshot_and_archive_editor(self) -> None:
+        from app import create_app, db
+        from app.models.aircraft import Aircraft
+        from app.models.flugplatz import Flugplatz
+        from app.models.load import Load
+        from app.models.load_entry import LoadEntry
+        from app.models.person import Person
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            settings = {
+                "MANIFEST_RUNTIME_HOME": str(home),
+                "MANIFEST_DB_PATH": str(home / "data" / "manifest.db"),
+                "MANIFEST_SECRETS_PATH": str(home / "secrets" / "auth_config.json"),
+                "MANIFEST_AUTO_CREATE_DB": "1",
+                "MANIFEST_AUTO_DB_UPGRADE": "0",
+                "MANIFEST_SECRET_KEY": "isolated-test-only",
+                "MANIFEST_ADMIN_PASSWORD_HASH": "test-hash",
+                "MANIFEST_DB_ADMIN_PASSWORD_HASH": "test-hash",
+            }
+            with patch.dict(os.environ, settings), patch.object(
+                sys.modules["__main__"], "_MANIFEST_LICENSE_VALIDATED", True, create=True
+            ):
+                app = create_app()
+                app.config.update(TESTING=True)
+                client = app.test_client()
+                with client.session_transaction() as session:
+                    session["is_admin"] = True
+                with app.app_context():
+                    field = Flugplatz(name="Testplatz", color="#123456", active=True)
+                    aircraft = Aircraft(type="Test", registration="D-NATIVE", seats=4, max_payload_kg=50)
+                    person = Person(first_name="Native", last_name="Payload", phone="123", weight_kg=80)
+                    load = Load(load_number=1, status="open", height_m=3000,
+                                airfield=field, aircraft=aircraft)
+                    db.session.add_all([field, aircraft, person, load])
+                    db.session.flush()
+                    db.session.add(LoadEntry(load=load, person=person, seat=1,
+                                             status_code="Gast", height_m=3000))
+                    db.session.commit()
+                    self.assertEqual(load.payload_display_kg, 95)
+                    self.assertEqual(load.payload_state, "red")
+                    load_id = load.id
+                    client.post(f"/loads/{load_id}/complete")
+                    db.session.expire_all()
+                    load = db.session.get(Load, load_id)
+                    self.assertEqual(load.status, "completed")
+                    self.assertEqual(load.max_payload_kg, 50)
+                    aircraft.max_payload_kg = 200
+                    db.session.commit()
+                    html = client.get(f"/loads/{load_id}/edit").get_data(as_text=True)
+                    self.assertIn("Nutzlast: 95 kg / 50 kg", html)
+                    self.assertIn('data-payload-static="1"', html)
+                    db.session.remove()
+                    db.engine.dispose(close=True)
 
     def test_native_launcher_enforces_license_in_dev_environment(self) -> None:
         from app.security import hardware_fingerprint

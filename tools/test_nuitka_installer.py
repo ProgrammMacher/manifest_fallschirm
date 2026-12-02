@@ -119,9 +119,11 @@ def test_native_inno_build_and_failed_rebuild_preserves_installer(tmp_path: Path
     batch = project / "tools" / "Installer bauen.bat"
     result = subprocess.run(
         f'call "{batch}"', shell=True, cwd=tmp_path, env=env,
-        capture_output=True, text=True, timeout=120,
+        input="\n", capture_output=True, text=True, timeout=120,
     )
     assert result.returncode == 0, result.stdout[-12000:] + result.stderr
+    assert "Installer erfolgreich erstellt." in result.stdout
+    assert "Beliebige Taste druecken zum Schliessen" in result.stdout
     assert "Buildausgabe dauert lang. Vorgang nicht unterbrechen." in result.stdout
     positions = [result.stdout.index(f"[{number}/8]") for number in range(1, 9)]
     assert positions == sorted(positions)
@@ -145,6 +147,25 @@ def test_native_inno_build_and_failed_rebuild_preserves_installer(tmp_path: Path
     assert "[8/8] Fertig" not in result.stdout
     assert re.search(r"Gesamtdauer: \d{2,}:\d{2}:\d{2}", result.stdout)
     assert installer.read_bytes() == previous
+
+
+def test_batch_failure_reports_error_and_waits(tmp_path: Path) -> None:
+    project = fixtures._project(tmp_path)
+    batch = project / "tools" / "Installer bauen.bat"
+    shutil.copy2(ROOT / "tools" / "Installer bauen.bat", batch)
+    (project / "tools" / "build_inno_offline_setup.ps1").write_text("exit 7\n", encoding="utf-8")
+    process = subprocess.Popen(
+        f'call "{batch}"', shell=True, cwd=tmp_path,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            process.wait(timeout=3)
+    finally:
+        stdout, stderr = process.communicate(input="\n", timeout=30)
+    assert process.returncode == 7, stderr
+    assert "Installer-Erstellung fehlgeschlagen." in stdout
+    assert "Beliebige Taste druecken zum Schliessen" in stdout
 
 
 @pytest.mark.skipif(not os.environ.get("MANIFEST_TEST_NATIVE_ZIP"), reason="requires an actual native package")

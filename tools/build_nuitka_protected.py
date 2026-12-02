@@ -127,26 +127,32 @@ def build(stage: Path, project: Path) -> None:
         env["NUITKA_CACHE_DIR"] = str(out / "cache")
         flags = ["--zig"] if compiler == "zig" else ["--msvc=latest"]
         common = [str(compiler_python), "-B", "-m", "nuitka", *flags, "--nofollow-imports",
-                  "--update-check=never", f"--output-dir={out}"]
+                  "--update-check=never"]
         print("[2/8] Launcher kompilieren", flush=True)
-        _run([*common, "--mode=accelerated", "--windows-console-mode=disable", str(launcher)], env=env, cwd=stage)
+        _run([*common, f"--output-dir={out}", "--mode=accelerated",
+              "--windows-console-mode=disable", str(launcher)], env=env, cwd=stage)
+        launcher_output = out / "manifest_launcher.exe"
+        if not launcher_output.is_file():
+            raise FileNotFoundError(f"Nuitka-Artefakt fehlt: {launcher_output}")
+        shutil.copy2(launcher_output, stage / "manifest_launcher.exe")
         for index, module in enumerate(MODULES):
             message = ("[3/8] Lizenzmodul kompilieren" if index == 0 else
                        "[4/8] Hardware-Fingerprint und Fachmodule kompilieren" if index == 1 else
                        f"  Fachmodul {index - 1}/{len(MODULES) - 2}: {module}")
             print(message, flush=True)
             source = stage / Path(*module.split(".")).with_suffix(".py")
-            _run([*common, "--mode=module", str(source)], env=env, cwd=stage)
-        names = NATIVE_FILES
-        for name in names:
-            source = out / Path(name).name
-            if not source.is_file():
-                raise FileNotFoundError(f"Nuitka-Artefakt fehlt: {source}")
-            shutil.copy2(source, stage / name)
+            module_out = out / str(index)
+            module_out.mkdir()
+            _run([*common, f"--output-dir={module_out}", "--mode=module", str(source)], env=env, cwd=stage)
+            name = module.replace(".", "/") + ".cp314-win_amd64.pyd"
+            artifact = module_out / Path(name).name
+            if not artifact.is_file():
+                raise FileNotFoundError(f"Nuitka-Artefakt fehlt: {artifact}")
+            shutil.copy2(artifact, stage / name)
 
     check_imports(stage)
     manifest = {"nuitka": VERSION, "files": {
-        name: hashlib.sha256((stage / name).read_bytes()).hexdigest() for name in names
+        name: hashlib.sha256((stage / name).read_bytes()).hexdigest() for name in NATIVE_FILES
     }}
     (stage / "native-build-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 

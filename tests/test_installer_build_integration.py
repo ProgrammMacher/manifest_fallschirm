@@ -190,14 +190,19 @@ def test_batch_entry_point_runs_from_another_directory(tmp_path):
     project = _project(tmp_path)
     batch = project / "tools" / "Installer bauen.bat"
     shutil.copy2(ROOT / "tools" / "Installer bauen.bat", batch)
-    shutil.copy2(BUILDER, project / "tools" / "build_inno_offline_setup.ps1")
+    shutil.copy2(BUILDER, project / "tools" / "build_inno_non_native.ps1")
+    _write(project, r"tools\build_inno_offline_setup.ps1", (
+        "param([switch]$Nuitka)\n"
+        "if (-not $Nuitka) { exit 1 }\n"
+        "& (Join-Path $PSScriptRoot 'build_inno_non_native.ps1')\n"
+    ).encode())
     env = os.environ.copy()
     env["PYTHONHOME"] = str(RUNTIME)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env.pop("PYTHONPATH", None)
     result = subprocess.run(
         f'call "{batch}"', shell=True, cwd=tmp_path, env=env,
-        capture_output=True, text=True, timeout=90,
+        input="\n", capture_output=True, text=True, timeout=90,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Version erkannt: 1.2" in result.stdout

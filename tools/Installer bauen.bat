@@ -4,7 +4,8 @@ setlocal
 cd /d "%~dp0.."
 if errorlevel 1 (
   echo [FEHLER] Projektordner konnte nicht geoeffnet werden.
-  exit /b 1
+  set EXIT_CODE=1
+  goto :failed
 )
 
 echo ====================================
@@ -27,11 +28,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "tools\build_inno_offline_se
 set EXIT_CODE=%ERRORLEVEL%
 
 if not "%EXIT_CODE%"=="0" (
-  echo.
   echo [FEHLER] Inno Setup Build fehlgeschlagen. Exit-Code: %EXIT_CODE%
-  exit /b %EXIT_CODE%
+  goto :failed
 )
 
 echo.
-echo [OK] Build erfolgreich. Installer-Pfad siehe oben.
-exit /b 0
+echo Installer erfolgreich erstellt.
+goto :finish
+
+:failed
+echo.
+echo Installer-Erstellung fehlgeschlagen.
+
+:finish
+echo Beliebige Taste druecken zum Schliessen ...
+pause >nul
+exit /b %EXIT_CODE%

@@ -16,11 +16,21 @@ Migrationshilfe noch die Python-Scripts-Werkzeuge. Alembic-Revisionen und die
 automatische Datenbankmigration bleiben enthalten. Die Lizenzpruefung und die
 Maschinenbindung werden nicht geaendert.
 
-Die Build-Pruefung kontrolliert die erzeugten Launcher-, App- und Routen-Bytecodes
-gegen die erwartete Produktionsfassung, die Starter, Paketpfade und bekannte
+Nuitka kompiliert den Launcher sowie die in NATIVE_MODULES aufgefuehrten
+Lizenz-, Fingerprint-, Fach-, Routen- und Modellmodule nativ. Dazu gehoeren
+auch die zentralen Load-Regeln und die wichtigsten Load-, Personen- und
+Abrechnungsmodelle. Die zugehoerigen Bytecodes werden erst nach erfolgreichem
+Import- und Load-Regressionstest entfernt. Beim Upgrade entfernt das Setup
+deren alte Bytecodes nach Pruefung der neuen nativen Dateien. Andere Module
+und Migrationen bleiben als dekompilierbarer Bytecode enthalten; HTML, CSS
+und JavaScript bleiben lesbar. Dateinamen und Symbole sind nicht geheim.
+
+Die Build-Pruefung kontrolliert native Dateien, verbliebenen App-Bytecode,
+Produktionsstarter, Paketpfade und bekannte
 private Schluesselformate, auch in Wheels. Bei Abweichungen bricht der Build ab.
 Wird die Struktur der Entwicklungsstarter geaendert, muss gegebenenfalls die
 Build-Haertung bewusst angepasst und erneut getestet werden.
+Nach Erfolg oder Fehler wartet die Build-Batchdatei auf einen Tastendruck.
 
 Alte ZIP- und Installer-Dateien unter build werden nicht nachtraeglich
 gehaertet. Beim Update entfernt das Setup bekannte alte Entwicklerskripte

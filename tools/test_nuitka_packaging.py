@@ -49,7 +49,7 @@ class NativePackagingTests(unittest.TestCase):
                 source = Path(args[-1])
                 name = ("manifest_launcher.exe" if source.stem == "manifest_launcher"
                         else f"{source.stem}.cp314-win_amd64.pyd")
-                (out / name).write_bytes(b"native")
+                (out / name).write_bytes(str(source).encode())
 
             with (patch.dict(os.environ, {"MANIFEST_NUITKA_PYTHON": str(python), "MANIFEST_NUITKA_COMPILER": "msvc"}),
                   patch.object(build_nuitka_protected.subprocess, "run", return_value=SimpleNamespace(stdout="4.2\n")),
@@ -61,7 +61,12 @@ class NativePackagingTests(unittest.TestCase):
             self.assertEqual(seen[:3], ["[2/8] Launcher kompilieren", "[3/8] Lizenzmodul kompilieren",
                                        "[4/8] Hardware-Fingerprint und Fachmodule kompilieren"])
             self.assertEqual(len(seen), 1 + len(build_nuitka_protected.MODULES))
-            self.assertIn("Fachmodul 13/13: app.routes.load", seen[-1])
+            self.assertIn(f"Fachmodul {len(build_nuitka_protected.MODULES) - 2}/"
+                          f"{len(build_nuitka_protected.MODULES) - 2}: app.routes.load", seen[-1])
+            self.assertEqual((stage / "app/models/load.cp314-win_amd64.pyd").read_bytes(),
+                             str(stage / "app/models/load.py").encode())
+            self.assertEqual((stage / "app/routes/load.cp314-win_amd64.pyd").read_bytes(),
+                             str(stage / "app/routes/load.py").encode())
 
             (stage / "app" / "routes" / "load.py").write_bytes((ROOT / "app" / "routes" / "load.py").read_bytes())
             with (patch.dict(os.environ, {"MANIFEST_NUITKA_PYTHON": str(python), "MANIFEST_NUITKA_COMPILER": "msvc"}),
@@ -71,7 +76,11 @@ class NativePackagingTests(unittest.TestCase):
                 build_nuitka_protected.build(stage, ROOT)
 
     def test_native_routes_replace_their_bytecode(self) -> None:
-        for module in ("app.routes.pricing", "app.routes.billing", "app.routes.load"):
+        for module in ("app.routes.pricing", "app.routes.billing", "app.routes.load",
+                       "app.services.load_rules", "app.models.aircraft", "app.models.billing_config",
+                       "app.models.invoice", "app.models.invoice_item", "app.models.load",
+                       "app.models.load_entry", "app.models.person", "app.models.pricing_special_status",
+                       "app.models.status_definition"):
             relative = module.replace(".", "/")
             self.assertIn(relative + ".cp314-win_amd64.pyd", NATIVE_FILES)
             self.assertIn(relative + ".pyc", NATIVE_BYTECODE)
