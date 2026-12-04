@@ -1,16 +1,12 @@
-﻿from app import create_app, db
-from flask_migrate import upgrade, Migrate
 import os
+import sys
 
-app = create_app()
-# Sicherstellen, dass Migrate initialisiert ist, falls app.extensions['migrate'] fehlt
-if 'migrate' not in app.extensions:
-    Migrate(app, db)
+from app import create_app
 
-with app.app_context():
-    try:
-        # Multi-head-safe: in diesem Projekt koennen parallel mehrere Heads existieren.
-        upgrade(directory='migrations', revision='heads')
-        print('MIGRATION_OK')
-    except Exception as e:
-        print(f'MIGRATION_ERROR: {e}')
+os.environ["MANIFEST_AUTO_DB_UPGRADE"] = "1"
+try:
+    create_app()
+except Exception as exc:
+    print(f"MIGRATION_ERROR: {exc}", file=sys.stderr)
+    raise SystemExit(1) from exc
+print("MIGRATION_OK")

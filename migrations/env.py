@@ -90,13 +90,15 @@ def run_migrations_online():
                 directives[:] = []
                 logger.info('No changes in schema detected.')
 
-    conf_args = current_app.extensions['migrate'].configure_args
+    conf_args = dict(current_app.extensions['migrate'].configure_args)
     if conf_args.get("process_revision_directives") is None:
         conf_args["process_revision_directives"] = process_revision_directives
+    if config.attributes.get("on_version_apply") is not None:
+        conf_args["on_version_apply"] = config.attributes["on_version_apply"]
 
     connectable = get_engine()
 
-    with connectable.connect() as connection:
+    def run_with_connection(connection):
         context.configure(
             connection=connection,
             target_metadata=get_metadata(),
@@ -105,6 +107,13 @@ def run_migrations_online():
 
         with context.begin_transaction():
             context.run_migrations()
+
+    supplied_connection = config.attributes.get("connection")
+    if supplied_connection is not None:
+        run_with_connection(supplied_connection)
+    else:
+        with connectable.connect() as connection:
+            run_with_connection(connection)
 
 
 if context.is_offline_mode():

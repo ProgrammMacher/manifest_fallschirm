@@ -107,7 +107,7 @@ def _ensure_writable_dir(primary_dir: str, fallback_dir: str) -> str:
         raise last_error
     raise RuntimeError("Kein schreibbares Verzeichnis gefunden")
 
-def create_app():
+def create_app(*, selected_database: str | None = None, project_development: bool = False):
     _ensure_windows_gtk_runtime()
     if os.name == "nt":
         # Startup bleibt absichtlich "lazy": kein aktiver DLL-Preflight,
@@ -174,20 +174,20 @@ def create_app():
         PROJECT_DATA_DIR,
     )
 
-    old_db_path = os.path.join(PROJECT_ROOT, "manifest.db")
-    new_db_path = os.path.join(DATA_DIR, "manifest.db")
-
     env_db_path = os.environ.get("MANIFEST_DB_PATH", "").strip()
-    if env_db_path:
-        db_path = env_db_path
-    else:
-        # Automatische Migration alter DB-Struktur
-        if DATA_DIR == PROJECT_DATA_DIR and os.path.exists(old_db_path) and not os.path.exists(new_db_path):
-            db_path = old_db_path
-        else:
-            db_path = new_db_path
+    if env_db_path and not os.path.isabs(env_db_path) and env_db_path != ":memory:":
+        env_db_path = os.path.join(app.instance_path, env_db_path)
 
-    database_was_missing = not os.path.exists(db_path)
+    from app.helpers.upgrade_review import select_database_path
+
+    if project_development:
+        os.makedirs(PROJECT_DATA_DIR, exist_ok=True)
+    db_path = select_database_path(
+        PROJECT_ROOT, RUNTIME_HOME_ROOT, DATA_DIR, env_db_path or None, selected_database,
+        project_development=project_development,
+    )
+
+    database_was_missing = db_path == ":memory:" or not os.path.exists(db_path)
 
     # ---------------------------------------------------------
     # Netzwerk / Mobile-IP (aus Start-Skript)
@@ -373,32 +373,6 @@ def create_app():
     mail.init_app(app)
 
     # ---------------------------------------------------------
-    # STARTUP-DB-MIGRATIONEN
-    # ---------------------------------------------------------
-    with app.app_context():
-        if not database_was_missing:
-            # Bestehende Datenbanken bleiben im regulären Update-Pfad.
-            if os.environ.get("MANIFEST_AUTO_DB_UPGRADE", "1").lower() in ("1", "true", "yes", "on"):
-                try:
-                    from flask_migrate import Migrate, upgrade
-
-                    if "migrate" not in app.extensions:
-                        Migrate(app, db)
-                    upgrade(directory="migrations", revision="heads")
-                except BaseException as e:
-                    # flask_migrate wraps alembic CommandError via its
-                    # @catch_errors decorator, which calls sys.exit(1)
-                    # (SystemExit is not an Exception subclass) -- without
-                    # catching BaseException here, a failed upgrade would
-                    # silently kill the entire application instead of just
-                    # degrading to "schema not auto-upgraded this run".
-                    print("[WARNUNG] Alembic-Startup-Upgrade fehlgeschlagen:", e)
-
-            # Fallback: idempotente SQL-Migrationen für Alt-Datenbanken.
-            from app.helpers.db_migrations import run_startup_migrations
-            run_startup_migrations()
-
-    # ---------------------------------------------------------
     # Migrationen (optional)
     # ---------------------------------------------------------
     if os.environ.get("MANIFEST_ENABLE_MIGRATIONS", "0").lower() in ("1", "true", "yes"):
@@ -436,8 +410,18 @@ def create_app():
     # Tabellen erzeugen (DEV)
     # ---------------------------------------------------------
     auto_create_db = os.environ.get("MANIFEST_AUTO_CREATE_DB", "1").lower() not in ("0", "false", "no")
-    if auto_create_db or database_was_missing:
-        with app.app_context():
+    with app.app_context():
+        if not database_was_missing:
+            from app.helpers.db_migrations import run_safe_startup_migrations
+
+            run_safe_startup_migrations(
+                db_path,
+                os.path.join(PROJECT_ROOT, "migrations"),
+                auto_upgrade=os.environ.get("MANIFEST_AUTO_DB_UPGRADE", "1").lower()
+                in ("1", "true", "yes", "on"),
+                auto_create=auto_create_db,
+            )
+        elif auto_create_db or database_was_missing:
             db.create_all()
             if database_was_missing:
                 # The current models define the complete schema for a new DB.

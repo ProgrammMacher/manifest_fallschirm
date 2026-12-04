@@ -410,7 +410,71 @@ signal.signal(signal.SIGTERM, shutdown)
 # ------------------------------------------------------------
 from app import create_app
 from app.helpers.runtime_control import should_shutdown
-app = create_app()
+from app.helpers.upgrade_review import DatabaseChoiceRequired, review_candidate
+
+
+def _choose_customer_database(candidates):
+    if os.name != "nt":
+        raise RuntimeError(
+            "Eine interaktive Datenbankauswahl ist auf diesem System nicht verfügbar:\n"
+            + "\n".join(str(path) for path in candidates)
+        )
+    import ctypes
+
+    classifications = [(path, *review_candidate(path)) for path in candidates]
+    listing = "\n".join(
+        f"{index}. {path}\n   {classification}"
+        for index, (path, classification, _) in enumerate(classifications, start=1)
+    )
+    for index, (path, classification, warnings) in enumerate(classifications, start=1):
+        details = "\n".join(warnings[:5])
+        if len(warnings) > 5:
+            details += f"\n... und {len(warnings) - 5} weitere Hinweise."
+        message = (
+            f"Gefundene Datenbanken:\n{listing}\n\n"
+            f"Datenbank {index} auswählen?\n{path}\n{classification}"
+        )
+        if details:
+            message += "\n\n" + details
+        message += "\n\nJa: auswählen. Nein: nächste Datenbank. Abbrechen: Start beenden."
+        result = ctypes.windll.user32.MessageBoxW(0, message, "MANIFeST OU - Datenbankauswahl", 0x23)
+        if result == 6:
+            return str(path)
+        if result != 7:
+            break
+    raise RuntimeError("Keine Datenbank ausgewählt. Der Start wurde abgebrochen.")
+
+
+try:
+    try:
+        app = create_app()
+    except DatabaseChoiceRequired as choice:
+        _close_startup_notice()
+        app = create_app(selected_database=_choose_customer_database(choice.candidates))
+except Exception as exc:
+    log.exception("Anwendungsstart fehlgeschlagen")
+    _close_startup_notice()
+    _show_native_error(f"MANIFeST OU konnte nicht gestartet werden.\n\n{exc}\n\nLogdatei: {LOG_FILE}")
+    raise SystemExit(1) from exc
+
+if app.config.get("DATABASE_UPGRADE_CLASSIFICATION") in (
+    "Upgradefähig mit Warnung", "Manuelle Prüfung erforderlich"
+):
+    warnings = app.config.get("DATABASE_UPGRADE_WARNINGS", [])
+    details = "\n".join(f"- {warning}" for warning in warnings[:8])
+    if len(warnings) > 8:
+        details += f"\n... und {len(warnings) - 8} weitere Hinweise."
+    _close_startup_notice()
+    if os.name == "nt":
+        import ctypes
+
+        ctypes.windll.user32.MessageBoxW(
+            0,
+            f"{app.config['DATABASE_UPGRADE_CLASSIFICATION']}\n\n{details}\n\n"
+            f"Vollständiger Bericht:\n{app.config['DATABASE_UPGRADE_REPORT']}",
+            "MANIFeST OU - Datenbankprüfung",
+            0x30,
+        )
 
 
 def watchdog_loop():

@@ -5,6 +5,176 @@ Arbeitsbaum, einschließlich noch nicht eingecheckter Änderungen. Sie ist
 ein Vorschlag; sie schaltet keine Funktionen um und verändert keine Datenbank.
 Laut Auftrag existieren noch keine breit ausgelieferten Kundendatenbanken.
 
+## Mitgliedsbeiträge: Schritt 1 – Datenmodell und Migration
+
+Die Revision `20261206_membership_data` ergänzt Mitgliedstyp und Eintrittsdatum
+bei Personen, zwei optionale Beitragspreise je Preisperiode sowie Belegart,
+Beitragsjahr und Beitrags-Snapshots bei Rechnungen. Nur bei bestehenden
+Mitgliedern werden leere Felder mit `normal` und `2027-01-01` vorbelegt;
+vorhandene Werte bleiben erhalten. Beitragspreise werden nicht automatisch
+gesetzt. Beim Downgrade bleiben die neuen Spalten und ihre Daten erhalten.
+
+Die gezielte Prüfung ergab 14 bestandene Tests mit gesperrtem Netzwerk und
+SMTP: Upgrades dreier synthetischer Bestands-Schemata, Werterhalt, normale
+Rechnungserstellung, Sicherung und Rollback bei erzwungenem Migrationsfehler,
+Neuanlage sowie kompilierte Migrationen. Die reale Entwicklungsdatenbank wurde
+nicht migriert. Die Neuanlage nutzt den bestehenden `create_all()`- und
+Head-Stempel-Pfad; sie beweist kein reines Alembic-Upgrade einer leeren
+Datenbank. Die bekannten historischen Einschränkungen bleiben bestehen.
+
+Die Prüfung auf höchstens einen aktiven Beitragsbeleg pro Person und Jahr
+ist noch nicht implementiert und gehört zu Schritt 5.
+
+### Schritt 2 – Personenmaske
+
+Bei Mitgliedern zeigt das Formular Beitragstyp und Eintrittsdatum an und
+validiert beide serverseitig. Neue Mitglieder müssen das Datum eingeben;
+bestehende Werte können geändert werden und bleiben beim Wechsel zu
+Nichtmitglied erhalten. Der Schülerstatus beeinflusst die Auswahl nicht.
+Vier gezielte Formular- und Regressionstests bestanden bei gesperrtem
+Netzwerk und SMTP. Die Beitragsabrechnung ist noch nicht implementiert.
+
+### Schritt 3 – Preismatrix
+
+Jahresbeiträge können je Preisperiode gepflegt und beim Kopieren übernommen
+werden. Ungültige, einseitig fehlende oder nichtpositive Beträge werden
+abgelehnt; leere Felder verändern vorhandene Werte nicht und erzeugen einen
+Hinweis. Die Beispielbeträge sind Platzhalter und werden nicht ungefragt
+gespeichert. Acht gezielte Tests bestanden bei gesperrtem Netzwerk und SMTP.
+Kostenlose Beiträge bleiben fachlich offen und sind derzeit nicht einstellbar.
+
+### Schritt 4 – Beitragsberechnung
+
+Die Berechnung verwendet ausschließlich den Beitragstyp, den Tarif der am
+1. Januar gültigen Preisperiode und das Eintrittsdatum. Der Eintrittsmonat
+zählt voll; der Endbetrag wird einmal auf Cent gerundet. Bei Eintritt nach
+dem Beitragsjahr ergeben sich null Monate. 13 gezielte Tests bestanden bei
+gesperrtem Netzwerk und SMTP. Die Ermittlung einer eindeutig passenden
+Preisperiode und die Rechnungserstellung folgen in Schritt 5.
+Die Regeln und der technische Ablauf sind in der
+[Berechnungsdokumentation](./DOKUMENTATION_MITGLIEDSBEITRAG_BERECHNUNG.md)
+ausführlich beschrieben.
+
+### Schritt 5 – Mitgliedsabrechnung
+
+Die Abrechnungsübersicht bietet Jahresauswahl, Vorschau, Einzel- und
+Mehrfachauswahl. Vor Erstellung muss der fachlich geprüfte Steuersatz
+eingegeben werden; eine steuerliche Einordnung wird nicht vorgegeben.
+Die bestehende manuelle Rechnungsfunktion und Nummernvergabe werden genutzt.
+Fremde Entwürfe bleiben erhalten; Beitragsentwürfe sind vor der
+DEV-Neuberechnung geschützt. Die Erstellung prüft unter SQLite-Schreibsperre
+erneut auf einen aktiven Beleg. Drei Integrationstests einschließlich
+gleichzeitiger Anfragen, Storno und DEV-Hard-Delete bestanden ohne Netzwerk
+oder SMTP. Eine datenbankweite Eindeutigkeitsgarantie außerhalb dieses
+Erstellungspfads besteht nicht; der vorgezogene Index wurde nicht genehmigt.
+
+### Schritt 6 – PDF
+
+Die bestehende Rechnungsvorlage unterscheidet Beitragsbelege bei Empfänger,
+Rechnungsnummer und Zahlungsbedingungen. Ein tatsächliches PDF wurde erzeugt
+und die gerenderten Inhalte sowie die unveränderte Beschriftung normaler
+Rechnungen geprüft: ein Test bestanden, Netzwerk und SMTP gesperrt. Der
+Zahlungszweck des QR-Codes wurde anschließend in Schritt 7 angepasst.
+
+### Schritt 7 – QR-Code
+
+Der bestehende Zahlungsdaten-Service erzeugt den Beitragsverwendungszweck
+aus Rechnungsjahr, Beitragsjahr, Nummer und Mitglied. Steuerzeichen werden
+für die EPC-Zeile entfernt; bei mehr als 140 Zeichen wird die Erstellung
+mit Hinweis abgebrochen. Zwei Tests für EPC-Inhalt, PNG-Erzeugung und
+Überlänge bestanden ohne Netzwerk, SMTP oder Zahlung.
+
+### Schritt 8 – E-Mail
+
+Beitragsbelege verwenden die bestehende PDF- und Rechnungs-Mailpipeline mit
+eigenem Betreff, Text und Dateinamen. Die Beitragsübersicht ermöglicht den
+ausgewählten Einzel- und Sammelversand mit Status je Beleg; bereits
+versendete oder laufende Belege werden im Sammelpfad nicht erneut versendet.
+Zwei Tests mit simuliertem Mailer prüften Einzelversand, Sammelversand,
+PDF-Anhänge, Fehler und Wiederholung; Netzwerk und SMTP waren gesperrt.
+Bei einem unklaren SMTP-Abbruch kann die tatsächliche Zustellung vor einer
+Wiederholung nicht garantiert werden.
+
+### Schritt 9 – Endprüfung
+
+79 gezielte Mitglieds-, Migrations-, Schema-, Preis- und Rechnungs-
+Regressionstests bestanden gemeinsam. Netzwerk, DNS und SMTP waren dabei
+gesperrt; Datenbanksuchen waren auf temporäre Testverzeichnisse begrenzt.
+Pylance meldete für die geprüften neuen und geänderten Python-Dateien keine
+Syntaxfehler. Beitragsentwürfe sind nun auch vor der manuellen
+Entwurfsbereinigung und manuellen Positionsbearbeitung geschützt.
+
+Die echte Entwicklungsdatenbank wurde nicht verändert; ihre Migration und ein
+Installer-Upgrade wurden in dieser Endprüfung nicht mit ihr durchgeführt.
+Vor dem Einsatz müssen beide Beitragstarife und der zutreffende Steuersatz
+fachlich gepflegt beziehungsweise geprüft werden. Der Zahlungs-QR setzt
+gültige Zahlungsdaten voraus; die bestehende Rechnungslogik kann bei fehlender
+IBAN oder einem QR-Fehler ein Dokument ohne QR erzeugen.
+
+Die Eindeutigkeit aktiver Beitragsbelege wird nur beim vorgesehenen
+SQLite-Erstellungspfad durch Sperre und Prüfung geschützt, nicht durch einen
+datenbankweiten Index. Der Sammelversand verhindert parallele Wiederholung
+in diesem Pfad; bestehende Einzelversandpfade koordinieren sich damit nicht
+vollständig. Ein unterbrochener Versand kann außerdem im Status „läuft“
+verbleiben oder hinsichtlich tatsächlicher Zustellung unklar sein.
+Diese Grenzen müssen vor produktivem Einsatz berücksichtigt werden.
+
+### Prüfung vor Übernahme – Entwicklungsdatenbank und Dublettenschutz
+
+Stand der Prüfung: 03.12.2026. Die Entwicklungsdatenbank
+`data\manifest.db` wurde lesend geprüft. Ihre Alembic-Revision war
+`20261205_legacy_archive_payload`. Eine ausschließlich im Arbeitsspeicher
+erstellte Kopie wurde mit Alembic erfolgreich auf
+`20261206_membership_data` migriert; `quick_check` war vor und nach der
+Migration erfolgreich. Die Originaldatenbank wurde nicht migriert oder
+verändert. Ein vollständiger Installer-Upgrade-Test wurde nicht durchgeführt.
+
+Die folgenden Felder fehlten zum Prüfzeitpunkt und wurden in der
+Arbeitsspeicherkopie ergänzt:
+
+| Tabelle | Neue Felder | Ergebnis für den geprüften Datenbestand |
+|---|---|---|
+| `person` | `membership_type`, `membership_since` | 25 Mitglieder: `normal` und `2027-01-01`; 110 Nichtmitglieder: beide Felder leer. |
+| `billing_price_period` | `membership_fee_normal`, `membership_fee_reduced` | Drei Preisperioden: beide Felder leer; Tarife müssen eingerichtet werden. |
+| `invoice` | `document_type`, `membership_year`, `membership_type_snapshot`, `membership_months` | 198 Rechnungen: `document_type = invoice`; die übrigen Felder bleiben leer. |
+
+Die Anzahlen sind eine Momentaufnahme. Die Migration belegt Mitgliedstyp
+und Eintrittsdatum nur bei Mitgliedern und nur, wenn das jeweilige Feld
+leer ist; vorhandene Werte werden nicht überschrieben.
+
+#### Migrationsgraph
+
+```text
+20261126_add_payment_reminders ─┐
+                               ├─ 20261201_pricing_special
+20260504_add_fuel_required_to_load ┘
+    → 20261202_invoice_special
+    → 20261203_special_status_active_only
+    → 20261204_aircraft_payload
+    → 20261205_legacy_archive_payload   ← geprüfte Entwicklungsdatenbank
+    → 20261206_membership_data         ← neuer Head
+```
+
+Die [Mitgliedsrevision](../migrations/versions/20261206_membership_data.py)
+hat die [Archiv-/Payload-Revision](../migrations/versions/20261205_legacy_archive_payload_fields.py)
+als unmittelbaren Vorgänger. Beide Dateien waren bei der Prüfung noch nicht
+versioniert und müssen vor einer Freigabe übernommen und ausgeliefert werden.
+Auch bei einer bereits auf `20261205` stehenden Datenbank benötigt Alembic
+die Vorgängerrevision zur Auflösung des Graphen.
+
+#### Bewertung des Dublettenschutzes
+
+Der vorgesehene Erstellungspfad prüft unter SQLite-Schreibsperre, ob bereits
+ein aktiver Beitragsbeleg für dieselbe Person und dasselbe Beitragsjahr
+existiert. Wiederholte und parallele Anfragen über diesen Pfad wurden getestet;
+nach Storno ist eine Neuerstellung möglich.
+
+Es gibt keinen datenbankweiten eindeutigen Index für Person und Beitragsjahr.
+Direkte Datenbankschreibzugriffe oder andere zukünftige Erstellungspfade
+können daher Dubletten erzeugen. Früher anders erfasste Beitragsrechnungen
+werden nicht automatisch als solche erkannt und müssen vor einer erneuten
+Abrechnung fachlich geprüft werden.
+
 ## Abschluss und verbindliche Entwicklungsrichtlinie
 
 Die vorhandene Entwicklungsdatenbank gilt als funktionsfähig und wurde

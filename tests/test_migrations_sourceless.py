@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import importlib.util
 import os
 import py_compile
 import shutil
+import sqlite3
+from contextlib import contextmanager
+from types import SimpleNamespace
 
 import pytest
 
@@ -11,7 +15,7 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 REAL_MIGRATIONS_DIR = os.path.join(PROJECT_ROOT, "migrations")
 
 
-def _make_app(tmp_path, name: str):
+def _make_app(tmp_path, name: str, monkeypatch):
     runtime_home = tmp_path / name
     runtime_home.mkdir(parents=True, exist_ok=True)
     os.environ["MANIFEST_RUNTIME_HOME"] = str(runtime_home)
@@ -19,7 +23,13 @@ def _make_app(tmp_path, name: str):
     os.environ["MANIFEST_ENV"] = "dev"
 
     from app import create_app
+    from app.helpers import upgrade_review
 
+    path = runtime_home / "manifest.db"
+    monkeypatch.setattr(
+        upgrade_review, "database_candidates",
+        lambda *_: [path.resolve()] if path.exists() else [],
+    )
     app = create_app()
     app.config.update(TESTING=True)
     return app
@@ -51,18 +61,7 @@ def test_alembic_ini_declares_sourceless():
     assert "sourceless = true" in ini_text
 
 
-def test_app_init_catches_systemexit_from_failed_upgrade():
-    """flask_migrate's upgrade()/stamp() wrap alembic errors with sys.exit(1)
-    (SystemExit, not an Exception subclass). Catching only Exception silently
-    kills the whole app on any upgrade failure instead of degrading gracefully."""
-    init_text = open(
-        os.path.join(PROJECT_ROOT, "app", "__init__.py"), encoding="utf-8"
-    ).read()
-    assert "except BaseException as e:" in init_text
-    assert "Alembic-Startup-Upgrade fehlgeschlagen" in init_text
-
-
-def test_compiled_only_migrations_are_discoverable_by_alembic(tmp_path):
+def test_compiled_only_migrations_are_discoverable_by_alembic(tmp_path, monkeypatch):
     """Core regression test for Fehler 4: simulate the exact real installer
     packaging (migrations shipped as bare .pyc, .py removed) and verify the
     full revision chain -- including 20260504_add_fuel_required_to_load --
@@ -76,7 +75,7 @@ def test_compiled_only_migrations_are_discoverable_by_alembic(tmp_path):
         for f in fs
     )
 
-    app = _make_app(tmp_path, "fresh_compiled")
+    app = _make_app(tmp_path, "fresh_compiled", monkeypatch)
     with app.app_context():
         from flask_migrate import Migrate, upgrade
         from app import db
@@ -92,12 +91,12 @@ def test_compiled_only_migrations_are_discoverable_by_alembic(tmp_path):
         assert row[0]
 
 
-def test_existing_db_second_start_upgrades_cleanly(tmp_path):
+def test_existing_db_second_start_upgrades_cleanly(tmp_path, monkeypatch):
     """'zweiter Produktionsstart nach DB-Uebernahme': a DB already stamped at
     the historical revision from the real-world bug report must upgrade to
     heads via the compiled-only migrations without error."""
     compiled_dir = _compile_only_copy(tmp_path)
-    app = _make_app(tmp_path, "existing_db")
+    app = _make_app(tmp_path, "existing_db", monkeypatch)
 
     with app.app_context():
         from flask_migrate import Migrate, upgrade, stamp
@@ -115,3 +114,266 @@ def test_existing_db_second_start_upgrades_cleanly(tmp_path):
         row = db.session.execute(db.text("SELECT version_num FROM alembic_version")).fetchone()
         assert row is not None
         assert row[0] != "20260504_add_fuel_required_to_load"
+
+
+def test_transactional_upgrade_with_compiled_only_migrations(tmp_path, monkeypatch):
+    from app import db
+    from app.helpers.db_migrations import run_safe_startup_migrations
+    from flask_migrate import downgrade
+
+    compiled_dir = _compile_only_copy(tmp_path)
+    app = _make_app(tmp_path, "compiled_upgrade", monkeypatch)
+    path = os.environ["MANIFEST_DB_PATH"]
+    with app.app_context():
+        downgrade(directory=str(compiled_dir), revision="20261201_pricing_special")
+        db.session.remove()
+        run_safe_startup_migrations(
+            path, str(compiled_dir), auto_upgrade=True, auto_create=True
+        )
+        assert db.session.execute(db.text("SELECT version_num FROM alembic_version")).scalar() == (
+            "20261206_membership_data"
+        )
+        db.session.remove()
+        db.engine.dispose()
+    assert len(list((tmp_path / "compiled_upgrade" / "backup").glob("*.db"))) == 1
+
+
+@pytest.mark.parametrize("failure_point", ["alembic", "legacy"])
+def test_failed_startup_migration_rolls_back_ddl_and_preserves_backup(
+    tmp_path, monkeypatch, failure_point
+):
+    from app import create_app, db
+    from app.helpers import db_migrations
+    from alembic import command
+    from sqlalchemy import text
+
+    home = tmp_path / "customer"
+    home.mkdir()
+    path = home / "manifest.db"
+    monkeypatch.setenv("MANIFEST_RUNTIME_HOME", str(home))
+    monkeypatch.setenv("MANIFEST_DB_PATH", str(path))
+    monkeypatch.setenv("MANIFEST_AUTO_DB_UPGRADE", "1")
+    app = create_app()
+    with app.app_context():
+        db.session.remove()
+        db.engine.dispose()
+
+    def dump(db_path):
+        with sqlite3.connect(str(db_path)) as connection:
+            return list(connection.iterdump())
+
+    before = dump(path)
+
+    if failure_point == "alembic":
+        def fail_upgrade(config, revision):
+            config.attributes["connection"].exec_driver_sql("CREATE TABLE failed_upgrade (id INTEGER)")
+            raise RuntimeError("injected migration failure")
+        monkeypatch.setattr(command, "upgrade", fail_upgrade)
+    else:
+        def fail_legacy():
+            db.session.execute(text("CREATE TABLE failed_upgrade (id INTEGER)"))
+            db.session.flush()
+            raise RuntimeError("injected migration failure")
+        monkeypatch.setattr(db_migrations, "run_startup_migrations", fail_legacy)
+
+    with pytest.raises(RuntimeError, match="injected migration failure"):
+        create_app()
+
+    backups = list((home / "backup").glob("manifest_*.db"))
+    assert len(backups) == 1
+    assert dump(backups[0]) == before
+    assert dump(path) == before
+
+
+@pytest.mark.parametrize("revision", [
+    "20261201_pricing_special",
+    "20261203_special_status_active_only",
+])
+def test_historical_schema_startup_migrates_with_backup(tmp_path, monkeypatch, revision):
+    from app import create_app, db
+    from app.models.aircraft import Aircraft
+    from flask_migrate import downgrade
+    from sqlalchemy import inspect
+
+    home = tmp_path / "customer"
+    home.mkdir()
+    path = home / "manifest.db"
+    monkeypatch.setenv("MANIFEST_RUNTIME_HOME", str(home))
+    monkeypatch.setenv("MANIFEST_DB_PATH", str(path))
+    monkeypatch.setenv("MANIFEST_AUTO_DB_UPGRADE", "1")
+    app = create_app()
+    with app.app_context():
+        aircraft = Aircraft.query.first()
+        aircraft.registration = "TEST-CUSTOMER"
+        db.session.commit()
+        downgrade(directory=REAL_MIGRATIONS_DIR, revision=revision)
+        db.session.remove()
+        db.engine.dispose()
+
+    updated = create_app()
+    with updated.app_context():
+        assert Aircraft.query.filter_by(registration="TEST-CUSTOMER").one()
+        inspector = inspect(db.engine)
+        assert "max_payload_kg" in {c["name"] for c in inspector.get_columns("aircraft")}
+        assert "pricing_special_status" in inspector.get_table_names()
+        assert "pricing_special_status_id" in {
+            c["name"] for c in inspector.get_columns("invoice_item")
+        }
+        db.session.remove()
+        db.engine.dispose()
+    backups = list((home / "backup").glob("manifest_*.db"))
+    assert len(backups) == 1
+    with sqlite3.connect(str(backups[0])) as connection:
+        assert connection.execute(
+            "SELECT registration FROM aircraft WHERE registration = 'TEST-CUSTOMER'"
+        ).fetchone()
+
+
+def test_backup_includes_committed_wal_data(tmp_path, monkeypatch):
+    from app import create_app, db
+
+    home = tmp_path / "customer"
+    home.mkdir()
+    path = home / "manifest.db"
+    monkeypatch.setenv("MANIFEST_RUNTIME_HOME", str(home))
+    monkeypatch.setenv("MANIFEST_DB_PATH", str(path))
+    app = create_app()
+    with app.app_context():
+        db.session.remove()
+        db.engine.dispose()
+
+    connection = sqlite3.connect(str(path))
+    try:
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute(
+            "UPDATE aircraft SET registration = 'WAL-CUSTOMER' WHERE id = 1"
+        )
+        connection.commit()
+        updated = create_app()
+        with updated.app_context():
+            db.session.remove()
+            db.engine.dispose()
+        backup = next((home / "backup").glob("manifest_*.db"))
+        with sqlite3.connect(str(backup)) as saved:
+            assert saved.execute(
+                "SELECT registration FROM aircraft WHERE id = 1"
+            ).fetchone() == ("WAL-CUSTOMER",)
+    finally:
+        connection.close()
+
+
+def test_missing_legacy_archive_and_payload_columns_are_added(tmp_path, monkeypatch):
+    from app import create_app, db
+    from sqlalchemy import inspect
+
+    home = tmp_path / "customer"
+    home.mkdir()
+    path = home / "manifest.db"
+    monkeypatch.setenv("MANIFEST_RUNTIME_HOME", str(home))
+    monkeypatch.setenv("MANIFEST_DB_PATH", str(path))
+    app = create_app()
+    with app.app_context():
+        db.session.remove()
+        db.engine.dispose()
+    with sqlite3.connect(str(path)) as connection:
+        for table, column in (
+            ("aircraft", "deleted_at"), ("aircraft", "deleted_reason"),
+            ("flugplatz", "deleted_at"), ("flugplatz", "deleted_reason"),
+            ("load", "max_payload_kg"), ("load_entry", "payload_kg"),
+        ):
+            connection.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+        connection.execute(
+            "UPDATE alembic_version SET version_num = '20261204_aircraft_payload'"
+        )
+
+    updated = create_app()
+    with updated.app_context():
+        inspector = inspect(db.engine)
+        for table, column in (
+            ("aircraft", "deleted_at"), ("aircraft", "deleted_reason"),
+            ("flugplatz", "deleted_at"), ("flugplatz", "deleted_reason"),
+            ("load", "max_payload_kg"), ("load_entry", "payload_kg"),
+        ):
+            assert column in {item["name"] for item in inspector.get_columns(table)}
+        assert db.session.execute(db.text("SELECT COUNT(*) FROM aircraft")).scalar() == 9
+        db.session.remove()
+        db.engine.dispose()
+
+
+def test_legacy_pricing_table_is_not_dropped_when_it_contains_data():
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import create_engine
+
+    path = os.path.join(
+        REAL_MIGRATIONS_DIR, "versions", "71bde9ba21f0_add_default_height_to_aircraft.py"
+    )
+    spec = importlib.util.spec_from_file_location("legacy_aircraft_migration", path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    engine = create_engine("sqlite:///:memory:")
+    with engine.begin() as connection:
+        connection.exec_driver_sql("CREATE TABLE pricing (id INTEGER, price NUMERIC)")
+        connection.exec_driver_sql("INSERT INTO pricing VALUES (1, 42)")
+        with Operations.context(MigrationContext.configure(connection)):
+            with pytest.raises(RuntimeError, match="alte Tabelle pricing"):
+                migration.upgrade()
+        assert connection.exec_driver_sql("SELECT price FROM pricing").scalar_one() == 42
+
+
+@contextmanager
+def _isolated_alembic(migrations_dir):
+    from alembic.config import Config
+    from flask import Flask
+    from sqlalchemy import MetaData, create_engine
+
+    config = Config(os.path.join(migrations_dir, "alembic.ini"))
+    config.set_main_option("script_location", str(migrations_dir))
+    engine = create_engine("sqlite:///:memory:")
+    app = Flask("alembic_graph_probe")
+    app.extensions["migrate"] = SimpleNamespace(
+        db=SimpleNamespace(engine=engine, metadata=MetaData()), configure_args={}
+    )
+    try:
+        with app.app_context(), engine.connect() as connection:
+            config.attributes["connection"] = connection
+            yield config, connection
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize("compiled", [False, True])
+def test_vat_branch_runs_after_invoice_creation(tmp_path, compiled):
+    from alembic import command
+    from sqlalchemy import inspect
+
+    migrations_dir = _compile_only_copy(tmp_path) if compiled else REAL_MIGRATIONS_DIR
+    with _isolated_alembic(migrations_dir) as (config, connection):
+        applied = []
+
+        def record(ctx, step, heads, run_args):
+            applied.extend(revision.revision for revision in step.up_revisions)
+
+        config.attributes["on_version_apply"] = record
+        with pytest.raises(KeyError, match="is_active"):
+            command.upgrade(config, "heads")
+
+        assert applied.index("0f44ab004d0d") < applied.index("9c3a1b2d4e5f")
+        columns = {column["name"] for column in inspect(connection).get_columns("invoice_item")}
+        assert {"vat_rate", "net_amount", "vat_amount"} <= columns
+
+
+@pytest.mark.parametrize("compiled", [False, True])
+def test_vat_branch_downgrades_before_invoice_table(tmp_path, compiled):
+    from alembic import command
+    from sqlalchemy import inspect
+
+    migrations_dir = _compile_only_copy(tmp_path) if compiled else REAL_MIGRATIONS_DIR
+    with _isolated_alembic(migrations_dir) as (config, connection):
+        command.upgrade(config, "9c3a1b2d4e5f")
+        assert "net_amount" in {column["name"] for column in inspect(connection).get_columns("invoice_item")}
+        command.downgrade(config, "201e783c2508")
+        assert not inspect(connection).has_table("invoice_item")
+        assert connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one() == "201e783c2508"
+        command.upgrade(config, "9c3a1b2d4e5f")
+        assert "net_amount" in {column["name"] for column in inspect(connection).get_columns("invoice_item")}

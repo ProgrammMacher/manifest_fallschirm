@@ -1,9 +1,153 @@
 # C:\manifest_fallschirm\app\helpers\db_migrations.py
 from __future__ import annotations
 
-from sqlalchemy import text
+from contextlib import closing
+from datetime import datetime
+from pathlib import Path
+import sqlite3
+import tempfile
+
+from flask import current_app
+from alembic.migration import MigrationContext
+from sqlalchemy import inspect, text
 from sqlalchemy.exc import OperationalError
 from app import db
+
+
+def run_safe_startup_migrations(db_path: str, migrations_dir: str, *,
+                                auto_upgrade: bool, auto_create: bool) -> None:
+    """Run all existing-database startup changes in one SQLite transaction."""
+    from alembic import command
+    from alembic.script import ScriptDirectory
+    from flask_migrate import Migrate
+
+    backup_path = None
+    committed = False
+    try:
+        db.session.execute(text("BEGIN IMMEDIATE"))
+        connection = db.session.connection()
+        source_versions = MigrationContext.configure(connection).get_current_heads()
+        applied = []
+        if "migrate" not in current_app.extensions:
+            Migrate(current_app, db)
+        config = current_app.extensions["migrate"].migrate.get_config(migrations_dir)
+        expected_versions = set(ScriptDirectory.from_config(config).get_heads())
+        if not auto_upgrade and set(source_versions) != expected_versions:
+            raise RuntimeError(
+                "Datenbankversion entspricht nicht der Anwendung; "
+                "das automatische Upgrade ist deaktiviert."
+            )
+
+        backup_dir = Path(db_path).resolve().parent / "backup"
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        name = f"{Path(db_path).stem}_{datetime.now():%Y%m%d_%H%M%S_%f}.db"
+        candidate = backup_dir / name
+        with candidate.open("xb"):
+            pass
+        backup_path = candidate
+        try:
+            with closing(sqlite3.connect(db_path)) as source, closing(sqlite3.connect(str(backup_path))) as target:
+                source.backup(target)
+                result = target.execute("PRAGMA quick_check").fetchone()
+                if result != ("ok",):
+                    raise RuntimeError(f"Sicherungsprüfung fehlgeschlagen: {result}")
+        except Exception:
+            backup_path.unlink(missing_ok=True)
+            backup_path = None
+            raise
+
+        if auto_upgrade:
+            config.attributes["connection"] = connection
+            def record_migration(ctx, step, heads, run_args):
+                applied.extend(revision.revision for revision in step.up_revisions)
+            config.attributes["on_version_apply"] = record_migration
+            command.upgrade(config, "heads")
+
+        run_startup_migrations()
+        if auto_create:
+            db.metadata.create_all(bind=connection)
+        if auto_upgrade:
+            inspector = inspect(connection)
+            table_names = set(inspector.get_table_names())
+            missing = []
+            for table in db.metadata.sorted_tables:
+                if table.name not in table_names:
+                    missing.append(table.name)
+                    continue
+                columns = {column["name"] for column in inspector.get_columns(table.name)}
+                missing.extend(f"{table.name}.{column.name}" for column in table.columns if column.name not in columns)
+            if missing:
+                raise RuntimeError("Unvollständiges Datenbankschema: " + ", ".join(missing))
+        target_versions = MigrationContext.configure(connection).get_current_heads()
+        if set(target_versions) != expected_versions:
+            raise RuntimeError(
+                f"Unerwartete Datenbankversion nach dem Upgrade: {target_versions}; "
+                f"erwartet: {sorted(expected_versions)}"
+            )
+        from app.helpers.upgrade_review import review_database
+
+        classification, warnings, statuses, prices = review_database(
+            connection.connection.driver_connection
+        )
+        if not auto_upgrade:
+            classification = "Manuelle Prüfung erforderlich"
+            warnings.insert(0, "Automatisches Alembic-Upgrade ist deaktiviert")
+        report = [
+            "MANIFeST OU - Upgrade-Protokoll",
+            f"Zeitpunkt: {datetime.now():%Y-%m-%d %H:%M:%S}",
+            f"Datenbank: {Path(db_path).resolve()}",
+            f"Ursprungsversion: {', '.join(source_versions) or 'unversioniert'}",
+            f"Zielversion: {', '.join(target_versions) or 'unversioniert'}",
+            f"Sicherung: {backup_path}",
+            f"Freigabeklassifikation: {classification}",
+            "Die Plausibilitätsprüfung ist nicht vollständig und ersetzt keine fachliche Prüfung.",
+        ]
+        for heading, items in (
+            ("Ausgeführte Migrationen", applied),
+            ("Warnungen", warnings),
+            ("Erkannte Sonderstatus", statuses),
+            ("Erkannte Sonderpreisregeln", prices),
+        ):
+            report.append(f"\n{heading}:")
+            if items:
+                report.extend(f"- {item}" for item in items)
+            else:
+                report.append("- keine")
+        report.append("\nStartup-SQL-Prüfungen wurden ausgeführt.")
+        db.session.commit()
+        committed = True
+        report_path = Path(db_path).resolve().parent / "upgrade_report.txt"
+        temporary_path = None
+        try:
+            previous = report_path.read_text(encoding="utf-8") if report_path.exists() else ""
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=report_path.parent,
+                prefix=".upgrade_report_", suffix=".tmp", delete=False,
+            ) as output:
+                temporary_path = Path(output.name)
+                if previous:
+                    output.write(previous.rstrip() + "\n\n---\n\n")
+                output.write("\n".join(report) + "\n")
+            temporary_path.replace(report_path)
+        finally:
+            if temporary_path is not None:
+                temporary_path.unlink(missing_ok=True)
+        current_app.config["DATABASE_UPGRADE_CLASSIFICATION"] = classification
+        current_app.config["DATABASE_UPGRADE_WARNINGS"] = warnings
+        current_app.config["DATABASE_UPGRADE_REPORT"] = str(report_path)
+        if warnings:
+            current_app.logger.warning("Datenbankprüfung: %s Hinweise; Bericht: %s", len(warnings), report_path)
+        current_app.logger.info("Datenbankmigration abgeschlossen; Sicherung: %s", backup_path)
+    except Exception as exc:
+        if not committed:
+            db.session.rollback()
+        outcome = (
+            "Die Migration wurde bereits übernommen; der Upgrade-Bericht konnte nicht erstellt werden."
+            if committed else "Datenbankmigration fehlgeschlagen; der Start wurde abgebrochen."
+        )
+        raise RuntimeError(
+            f"{outcome} Sicherung: {backup_path or 'nicht erstellt'}. Ursache: {exc}"
+        ) from exc
 
 
 def _table_exists(table_name: str) -> bool:
@@ -67,7 +211,7 @@ def ensure_load_pricing_model_id_column() -> None:
         )
     )
 
-    db.session.commit()
+    db.session.flush()
 
 
 def ensure_person_partner_verein_column() -> None:
@@ -81,7 +225,7 @@ def ensure_person_partner_verein_column() -> None:
         db.session.execute(
             text("ALTER TABLE person ADD COLUMN is_partner_verein INTEGER NOT NULL DEFAULT 0")
         )
-        db.session.commit()
+        db.session.flush()
 
 
 def ensure_person_original_name_column() -> None:
@@ -95,7 +239,7 @@ def ensure_person_original_name_column() -> None:
         db.session.execute(
             text("ALTER TABLE person ADD COLUMN original_name VARCHAR(120)")
         )
-        db.session.commit()
+        db.session.flush()
 
 
 def ensure_person_tandemmaster_column() -> None:
@@ -109,7 +253,7 @@ def ensure_person_tandemmaster_column() -> None:
         db.session.execute(
             text("ALTER TABLE person ADD COLUMN is_tandemmaster INTEGER NOT NULL DEFAULT 0")
         )
-        db.session.commit()
+        db.session.flush()
 
 
 def ensure_person_tandem_kleinunternehmer_column() -> None:
@@ -123,7 +267,7 @@ def ensure_person_tandem_kleinunternehmer_column() -> None:
         db.session.execute(
             text("ALTER TABLE person ADD COLUMN is_tandem_kleinunternehmer INTEGER NOT NULL DEFAULT 0")
         )
-        db.session.commit()
+        db.session.flush()
 
 
 def ensure_person_video_kleinunternehmer_column() -> None:
@@ -137,7 +281,7 @@ def ensure_person_video_kleinunternehmer_column() -> None:
         db.session.execute(
             text("ALTER TABLE person ADD COLUMN is_video_kleinunternehmer INTEGER NOT NULL DEFAULT 0")
         )
-        db.session.commit()
+        db.session.flush()
 
 
 def ensure_person_aff_teacher_kleinunternehmer_column() -> None:
@@ -151,7 +295,7 @@ def ensure_person_aff_teacher_kleinunternehmer_column() -> None:
         db.session.execute(
             text("ALTER TABLE person ADD COLUMN is_aff_teacher_kleinunternehmer INTEGER NOT NULL DEFAULT 0")
         )
-        db.session.commit()
+        db.session.flush()
 
 
 def ensure_person_student_column() -> None:
@@ -165,7 +309,7 @@ def ensure_person_student_column() -> None:
         db.session.execute(
             text("ALTER TABLE person ADD COLUMN is_student INTEGER NOT NULL DEFAULT 0")
         )
-        db.session.commit()
+        db.session.flush()
 
 
 def ensure_partner_verein_status_and_prices() -> None:
@@ -389,7 +533,7 @@ def ensure_partner_verein_status_and_prices() -> None:
                 )
             )
 
-    db.session.commit()
+    db.session.flush()
 
 
 def ensure_billing_config_partner_canopy_rent_columns() -> None:
@@ -456,7 +600,7 @@ def ensure_billing_config_partner_canopy_rent_columns() -> None:
                     """
                 )
             )
-        db.session.commit()
+        db.session.flush()
 
 
 def ensure_billing_config_waiver_text_columns() -> None:
@@ -481,7 +625,7 @@ def ensure_billing_config_waiver_text_columns() -> None:
         changed = True
 
     if changed:
-        db.session.commit()
+        db.session.flush()
 
 
 def ensure_billing_config_manual_invoice_mail_text_column() -> None:
@@ -517,7 +661,7 @@ def ensure_billing_config_manual_invoice_mail_text_column() -> None:
     )
 
     if changed:
-        db.session.commit()
+        db.session.flush()
 
 
 def ensure_billing_config_sepa_fields_columns() -> None:
@@ -542,7 +686,7 @@ def ensure_billing_config_sepa_fields_columns() -> None:
         changed = True
 
     if changed:
-        db.session.commit()
+        db.session.flush()
 
 
 def ensure_invoice_email_audit_columns() -> None:
@@ -615,7 +759,7 @@ def ensure_invoice_email_audit_columns() -> None:
                 raise
 
     if changed:
-        db.session.commit()
+        db.session.flush()
 
 
 def ensure_payment_reminder_schema() -> None:
@@ -639,7 +783,7 @@ def ensure_payment_reminder_schema() -> None:
             )
             changed = True
         if changed:
-            db.session.commit()
+            db.session.flush()
 
         db.session.execute(
             text(
@@ -658,7 +802,7 @@ def ensure_payment_reminder_schema() -> None:
                 )
             },
         )
-        db.session.commit()
+        db.session.flush()
 
     if not _table_exists("invoice"):
         return
@@ -671,7 +815,7 @@ def ensure_payment_reminder_schema() -> None:
         "UPDATE invoice SET email_first_sent_at = email_sent_at "
         "WHERE email_first_sent_at IS NULL AND email_sent_at IS NOT NULL"
     ))
-    db.session.commit()
+    db.session.flush()
 
     db.session.execute(text("""
         CREATE TABLE IF NOT EXISTS invoice_payment_reminder (
@@ -694,7 +838,7 @@ def ensure_payment_reminder_schema() -> None:
         "CREATE INDEX IF NOT EXISTS ix_invoice_payment_reminder_sent_at "
         "ON invoice_payment_reminder (sent_at)"
     ))
-    db.session.commit()
+    db.session.flush()
 
 
 def ensure_invoice_tandem_kleinunternehmer_column() -> None:
@@ -719,7 +863,7 @@ def ensure_invoice_tandem_kleinunternehmer_column() -> None:
     )
 
     if changed:
-        db.session.commit()
+        db.session.flush()
 
 
 def ensure_invoice_video_kleinunternehmer_column() -> None:
@@ -744,7 +888,7 @@ def ensure_invoice_video_kleinunternehmer_column() -> None:
     )
 
     if changed:
-        db.session.commit()
+        db.session.flush()
 
 
 def ensure_invoice_aff_teacher_kleinunternehmer_column() -> None:
@@ -769,7 +913,7 @@ def ensure_invoice_aff_teacher_kleinunternehmer_column() -> None:
     )
 
     if changed:
-        db.session.commit()
+        db.session.flush()
 
 
 def ensure_person_newsletter_columns() -> None:
@@ -791,7 +935,7 @@ def ensure_person_newsletter_columns() -> None:
                 "ON person (newsletter_unsubscribe_token)"
             )
         )
-    db.session.commit()
+    db.session.flush()
 
 
 def ensure_person_sepa_columns() -> None:
@@ -833,7 +977,7 @@ def ensure_person_sepa_columns() -> None:
     )
 
     if changed:
-        db.session.commit()
+        db.session.flush()
 
 
 def ensure_invoice_payment_state_column() -> None:
@@ -872,7 +1016,7 @@ def ensure_invoice_payment_state_column() -> None:
     )
 
     if changed:
-        db.session.commit()
+        db.session.flush()
 
 
 def ensure_email_config_table() -> None:
@@ -908,7 +1052,7 @@ def ensure_email_config_table() -> None:
             qr_website_filename VARCHAR(200)
         )
     """))
-    db.session.commit()
+    db.session.flush()
 
 
 def ensure_email_send_log_table() -> None:
@@ -928,7 +1072,7 @@ def ensure_email_send_log_table() -> None:
             error_detail TEXT
         )
     """))
-    db.session.commit()
+    db.session.flush()
 
 
 def ensure_sepa_export_tables() -> None:
@@ -1012,13 +1156,13 @@ def ensure_sepa_export_tables() -> None:
     db.session.execute(text("CREATE INDEX IF NOT EXISTS ix_sepa_export_invoice_export_id ON sepa_export_invoice (export_id)"))
     db.session.execute(text("CREATE INDEX IF NOT EXISTS ix_sepa_export_invoice_invoice_id ON sepa_export_invoice (invoice_id)"))
 
-    db.session.commit()
+    db.session.flush()
 
 
 def run_startup_migrations() -> None:
     """
     Sammelpunkt für alle Startup-Migrationen.
-    Diese Funktion darf bei jedem Start gefahrlos laufen.
+    Der Aufrufer verwaltet die gemeinsame Transaktion.
     """
     ensure_load_pricing_model_id_column()
     ensure_person_partner_verein_column()
@@ -1038,7 +1182,6 @@ def run_startup_migrations() -> None:
     ensure_invoice_aff_teacher_kleinunternehmer_column()
     ensure_person_sepa_columns()
     ensure_invoice_payment_state_column()
-    ensure_partner_verein_status_and_prices()
     ensure_billing_config_partner_canopy_rent_columns()
     ensure_person_newsletter_columns()
     ensure_email_config_table()

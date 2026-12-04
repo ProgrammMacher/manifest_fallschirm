@@ -9,7 +9,7 @@ from contextlib import closing
 
 from app import create_app
 
-app = create_app()
+app = create_app(project_development=True)
 
 HOST = "0.0.0.0"
 PORT = 5000

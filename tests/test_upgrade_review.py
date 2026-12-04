@@ -1,0 +1,235 @@
+from __future__ import annotations
+
+from contextlib import closing
+from pathlib import Path
+import runpy
+import sqlite3
+
+import pytest
+
+from app.helpers import upgrade_review
+
+
+def _database(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(str(path))) as connection:
+        connection.execute("CREATE TABLE customer_marker (value TEXT)")
+        connection.execute("INSERT INTO customer_marker VALUES ('customer')")
+        connection.commit()
+
+
+def test_search_finds_legacy_and_programdata_requires_explicit_choice(tmp_path, monkeypatch):
+    project = tmp_path / "program"
+    runtime = tmp_path / "runtime"
+    programdata = tmp_path / "programdata"
+    monkeypatch.setenv("PROGRAMDATA", str(programdata))
+    monkeypatch.setenv("PROGRAMFILES", str(tmp_path / "programfiles"))
+    monkeypatch.setenv("PROGRAMFILES(X86)", str(tmp_path / "programfiles86"))
+    old = project / "manifest.db"
+    current = programdata / "ManifestFallschirm" / "data" / "manifest.db"
+    _database(old)
+    _database(current)
+
+    with pytest.raises(upgrade_review.DatabaseChoiceRequired) as exc:
+        upgrade_review.select_database_path(
+            str(project), str(runtime), str(runtime / "data"), str(current)
+        )
+    assert set(exc.value.candidates) == {old.resolve(), current.resolve()}
+    selected = upgrade_review.select_database_path(
+        str(project), str(runtime), str(runtime / "data"), str(current), str(old)
+    )
+    assert Path(selected) == old.resolve()
+    assert upgrade_review.review_candidate(old)[0] == "Manuelle Prüfung erforderlich"
+    with closing(sqlite3.connect(str(old))) as connection:
+        assert connection.execute("SELECT value FROM customer_marker").fetchone() == ("customer",)
+
+
+def test_existing_legacy_database_prevents_creation_at_missing_explicit_path(tmp_path, monkeypatch):
+    monkeypatch.setenv("PROGRAMDATA", str(tmp_path / "programdata"))
+    monkeypatch.delenv("PROGRAMFILES", raising=False)
+    monkeypatch.delenv("PROGRAMFILES(X86)", raising=False)
+    project = tmp_path / "program"
+    runtime = tmp_path / "runtime"
+    old = project / "data" / "manifest.db"
+    target = runtime / "data" / "manifest.db"
+    _database(old)
+    with pytest.raises(upgrade_review.DatabaseChoiceRequired) as exc:
+        upgrade_review.select_database_path(str(project), str(runtime), str(runtime / "data"), str(target))
+    assert exc.value.candidates == [old.resolve()]
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("project_exists", [False, True])
+def test_project_development_start_ignores_other_databases_and_explicit_path(
+    tmp_path, monkeypatch, project_exists
+):
+    project = tmp_path / "program"
+    runtime = tmp_path / "runtime"
+    programdata = tmp_path / "programdata"
+    monkeypatch.setenv("PROGRAMDATA", str(programdata))
+    monkeypatch.setenv("PROGRAMFILES", str(tmp_path / "programfiles"))
+    monkeypatch.setenv("PROGRAMFILES(X86)", str(tmp_path / "programfiles86"))
+    local = project / "data" / "manifest.db"
+    other = programdata / "ManifestFallschirm" / "data" / "manifest.db"
+    _database(other)
+    if project_exists:
+        _database(local)
+
+    selected = upgrade_review.select_database_path(
+        str(project), str(runtime), str(runtime / "data"), str(other),
+        project_development=True,
+    )
+    assert Path(selected) == local
+    assert local.exists() is project_exists
+
+
+def test_run_py_requests_project_development_database(monkeypatch):
+    import app
+
+    calls = []
+    monkeypatch.setattr(app, "create_app", lambda **kwargs: calls.append(kwargs))
+    runpy.run_path(str(Path(__file__).resolve().parents[1] / "run.py"), run_name="test_run")
+    assert calls == [{"project_development": True}]
+
+
+def test_read_only_plausibility_checks_warn_without_mutating_data(tmp_path):
+    path = tmp_path / "manifest.db"
+    with closing(sqlite3.connect(str(path))) as connection:
+        connection.executescript("""
+            CREATE TABLE status_definitions (id INTEGER, code TEXT, vat_rate NUMERIC, is_active INTEGER);
+            CREATE TABLE billing_price (period_id INTEGER, status_code TEXT, height_m INTEGER, price_eur NUMERIC);
+            CREATE TABLE billing_price_period (id INTEGER);
+            CREATE TABLE billing_orga_rule (period_id INTEGER, status_code TEXT);
+            CREATE TABLE pricing_special_status (id INTEGER, name TEXT, is_active INTEGER);
+            CREATE TABLE pricing_special_status_price (special_status_id INTEGER, period_id INTEGER, height_m INTEGER, price_eur NUMERIC);
+            CREATE TABLE load_entry (status_code TEXT, pricing_special_status_id INTEGER, status_definition_id INTEGER);
+            CREATE TABLE billing_config (id INTEGER);
+            INSERT INTO billing_price_period VALUES (1);
+            INSERT INTO billing_price VALUES (1, 'Unbekannt', 4000, 0);
+            INSERT INTO pricing_special_status VALUES (1, 'Spezial', 1);
+            INSERT INTO load_entry VALUES ('Unbekannt', NULL, NULL);
+        """)
+        connection.commit()
+        before = list(connection.iterdump())
+        classification, warnings, statuses, prices = upgrade_review.review_database(connection)
+        assert classification == "Upgradefähig mit Warnung"
+        assert any("Sonderstatus ohne Preis" in item for item in warnings)
+        assert any("Preis 0 EUR" in item for item in warnings)
+        assert any("Unbekannter Statuscode" in item for item in warnings)
+        assert any("MwSt.-Definition" in item for item in warnings)
+        assert any("Orga-Regel fehlt" in item for item in warnings)
+        assert any("Abrechnungskonfiguration fehlt" in item for item in warnings)
+        assert "Spezial" in statuses[0]
+        assert prices == []
+        assert list(connection.iterdump()) == before
+
+
+def test_corrupt_database_requires_manual_review(tmp_path):
+    path = tmp_path / "manifest.db"
+    path.write_bytes(b"not a sqlite database")
+    classification, warnings = upgrade_review.review_candidate(path)
+    assert classification == "Manuelle Prüfung erforderlich"
+    assert any("Datenbankprüfung fehlgeschlagen" in item for item in warnings)
+    assert path.read_bytes() == b"not a sqlite database"
+
+
+def test_special_status_price_missing_in_one_period_is_reported(tmp_path):
+    with closing(sqlite3.connect(str(tmp_path / "manifest.db"))) as connection:
+        connection.executescript("""
+            CREATE TABLE status_definitions (id INTEGER, code TEXT, vat_rate NUMERIC, is_active INTEGER);
+            CREATE TABLE billing_price (period_id INTEGER, status_code TEXT, height_m INTEGER, price_eur NUMERIC);
+            CREATE TABLE billing_price_period (id INTEGER);
+            CREATE TABLE billing_orga_rule (period_id INTEGER, status_code TEXT);
+            CREATE TABLE pricing_special_status (id INTEGER, name TEXT, is_active INTEGER);
+            CREATE TABLE pricing_special_status_price (special_status_id INTEGER, period_id INTEGER, height_m INTEGER, price_eur NUMERIC);
+            CREATE TABLE load_entry (status_code TEXT, pricing_special_status_id INTEGER, status_definition_id INTEGER);
+            CREATE TABLE billing_config (id INTEGER);
+            INSERT INTO billing_price_period VALUES (1), (2);
+            INSERT INTO pricing_special_status VALUES (1, 'Spezial', 1);
+            INSERT INTO pricing_special_status_price VALUES (1, 1, 4000, 37);
+        """)
+        connection.commit()
+        before = list(connection.iterdump())
+        _, warnings, statuses, prices = upgrade_review.review_database(connection)
+        assert any("Spezial (Periode 2)" in item for item in warnings)
+        assert statuses == ["Spezial (ID 1, aktiv)"]
+        assert prices == ["Spezial: Periode 1, 4000 m, 37 EUR"]
+        assert list(connection.iterdump()) == before
+
+
+def test_apparently_complete_masters_still_require_business_review(tmp_path):
+    with closing(sqlite3.connect(str(tmp_path / "manifest.db"))) as connection:
+        connection.executescript("""
+            CREATE TABLE status_definitions (id INTEGER, code TEXT, vat_rate NUMERIC, is_active INTEGER);
+            CREATE TABLE billing_price (period_id INTEGER, status_code TEXT, height_m INTEGER, price_eur NUMERIC);
+            CREATE TABLE billing_price_period (id INTEGER);
+            CREATE TABLE billing_orga_rule (period_id INTEGER, status_code TEXT);
+            CREATE TABLE pricing_special_status (id INTEGER, name TEXT, is_active INTEGER);
+            CREATE TABLE pricing_special_status_price (special_status_id INTEGER, period_id INTEGER, height_m INTEGER, price_eur NUMERIC);
+            CREATE TABLE load_entry (status_code TEXT, pricing_special_status_id INTEGER, status_definition_id INTEGER);
+            CREATE TABLE billing_config (id INTEGER);
+            INSERT INTO billing_price_period VALUES (1);
+            INSERT INTO status_definitions VALUES (1, 'Gast', 7, 1);
+            INSERT INTO billing_price VALUES (1, 'Gast', 4000, 37);
+            INSERT INTO billing_orga_rule VALUES (1, 'Gast');
+            INSERT INTO billing_config VALUES (1);
+        """)
+        classification, warnings, _, _ = upgrade_review.review_database(connection)
+        assert classification == "Upgradefähig mit Warnung"
+        assert any("nicht vollständig automatisch überprüfbar" in warning for warning in warnings)
+
+
+def test_startup_upgrade_writes_report_and_preserves_customer_masters(tmp_path, monkeypatch):
+    from app import create_app, db
+    from app.models.billing_config import BillingPrice, BillingPricePeriod
+    from app.models.pricing_special_status import PricingSpecialStatus, PricingSpecialStatusPrice
+    from flask_migrate import downgrade
+
+    home = tmp_path / "home"
+    path = home / "data" / "manifest.db"
+    monkeypatch.setenv("MANIFEST_RUNTIME_HOME", str(home))
+    monkeypatch.setenv("MANIFEST_DB_PATH", str(path))
+    monkeypatch.setenv("MANIFEST_AUTO_DB_UPGRADE", "1")
+    monkeypatch.setattr(
+        upgrade_review, "database_candidates",
+        lambda *_args: [path.resolve()] if path.is_file() else [],
+    )
+    app = create_app()
+    with app.app_context():
+        period = BillingPricePeriod.query.first()
+        special = PricingSpecialStatus(name="Kundenspezial", is_active=True)
+        db.session.add(special)
+        db.session.flush()
+        db.session.add(PricingSpecialStatusPrice(
+            special_status_id=special.id, period_id=period.id, height_m=4000, price_eur=0
+        ))
+        BillingPrice.query.filter_by(status_code="Partner-Verein").delete()
+        db.session.commit()
+        downgrade(directory=str(Path(__file__).resolve().parents[1] / "migrations"),
+                  revision="20261203_special_status_active_only")
+        db.session.remove()
+        db.engine.dispose()
+
+    updated = create_app()
+    with updated.app_context():
+        assert BillingPrice.query.filter_by(status_code="Partner-Verein").count() == 0
+        assert PricingSpecialStatus.query.filter_by(name="Kundenspezial").count() == 1
+        assert updated.config["DATABASE_UPGRADE_CLASSIFICATION"] == "Upgradefähig mit Warnung"
+        db.session.remove()
+        db.engine.dispose()
+    report = (path.parent / "upgrade_report.txt").read_text(encoding="utf-8")
+    assert "Ursprungsversion: 20261203_special_status_active_only" in report
+    assert "Zielversion: 20261205_legacy_archive_payload" in report
+    assert "20261204_aircraft_payload" in report
+    assert "20261205_legacy_archive_payload" in report
+    assert "Kundenspezial" in report and "Sonderpreis 0 EUR" in report
+    assert len(list((path.parent / "backup").glob("*.db"))) == 1
+    restarted = create_app()
+    with restarted.app_context():
+        db.session.remove()
+        db.engine.dispose()
+    history = (path.parent / "upgrade_report.txt").read_text(encoding="utf-8")
+    assert history.startswith(report.rstrip())
+    assert history.count("MANIFeST OU - Upgrade-Protokoll") == 2
+    assert "20261204_aircraft_payload" in history
+    assert len(list((path.parent / "backup").glob("*.db"))) == 2

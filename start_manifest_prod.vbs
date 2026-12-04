@@ -1,7 +1,7 @@
 Option Explicit
 
 Dim shell, fso, scriptDir, entryPy, entryPyc, startBat
-Dim runtimeHome, activePythonw
+Dim runtimeHome, activePythonw, configuredRuntimeHome
 Dim entry, secretsPath, programData, installedSecretsPath
 
 Set shell = CreateObject("WScript.Shell")
@@ -18,6 +18,7 @@ If fso.FileExists(entryPyc) Then
 End If
 
 runtimeHome = scriptDir
+configuredRuntimeHome = Trim(shell.Environment("Process").Item("MANIFEST_RUNTIME_HOME"))
 programData = shell.ExpandEnvironmentStrings("%PROGRAMDATA%")
 If Trim(programData) = "" Then
 	programData = "C:\ProgramData"
@@ -26,14 +27,16 @@ installedSecretsPath = programData & "\ManifestFallschirm\secrets\auth_config.js
 
 If fso.FileExists(installedSecretsPath) Then
 	runtimeHome = programData & "\ManifestFallschirm"
-	shell.Environment("Process").Item("MANIFEST_RUNTIME_HOME") = runtimeHome
 	shell.Environment("Process").Item("MANIFEST_SECRETS_PATH") = installedSecretsPath
 	secretsPath = installedSecretsPath
 Else
 	secretsPath = GetDefaultSecretsPath()
-	shell.Environment("Process").Item("MANIFEST_RUNTIME_HOME") = runtimeHome
 	shell.Environment("Process").Item("MANIFEST_SECRETS_PATH") = secretsPath
 End If
+If configuredRuntimeHome <> "" Then
+	runtimeHome = configuredRuntimeHome
+End If
+shell.Environment("Process").Item("MANIFEST_RUNTIME_HOME") = runtimeHome
 
 ' Die mitgelieferte Runtime enthaelt bereits alle Abhaengigkeiten; es wird
 ' absichtlich keine venv unter Program Files angelegt oder benoetigt.
