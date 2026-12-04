@@ -26,12 +26,14 @@ def upgrade() -> None:
         sa.Column("is_active", sa.Boolean(), server_default=sa.text("1"), nullable=False),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("name"),
+        if_not_exists=True,
     )
     op.create_index(
         "ix_pricing_special_status_is_active",
         "pricing_special_status",
         ["is_active"],
         unique=False,
+        if_not_exists=True,
     )
 
     op.create_table(
@@ -62,50 +64,52 @@ def upgrade() -> None:
             "height_m",
             name="uq_special_status_price_period_height",
         ),
+        if_not_exists=True,
     )
     op.create_index(
         "ix_pricing_special_status_price_period_id",
         "pricing_special_status_price",
         ["period_id"],
         unique=False,
+        if_not_exists=True,
     )
     op.create_index(
         "ix_pricing_special_status_price_special_status_id",
         "pricing_special_status_price",
         ["special_status_id"],
         unique=False,
+        if_not_exists=True,
     )
 
+    inspector = sa.inspect(op.get_bind())
+    columns = {column["name"] for column in inspector.get_columns("load_entry")}
+    foreign_keys = inspector.get_foreign_keys("load_entry")
+    has_fk = any(
+        fk["constrained_columns"] == ["pricing_special_status_id"]
+        and fk["referred_table"] == "pricing_special_status"
+        for fk in foreign_keys
+    )
     with op.batch_alter_table("load_entry") as batch_op:
-        batch_op.add_column(
-            sa.Column("pricing_special_status_id", sa.Integer(), nullable=True)
-        )
-        batch_op.add_column(
-            sa.Column(
-                "pricing_special_status_name_snapshot",
-                sa.String(length=100),
-                nullable=True,
+        if "pricing_special_status_id" not in columns:
+            batch_op.add_column(sa.Column("pricing_special_status_id", sa.Integer(), nullable=True))
+        if "pricing_special_status_name_snapshot" not in columns:
+            batch_op.add_column(sa.Column("pricing_special_status_name_snapshot", sa.String(length=100), nullable=True))
+        if "pricing_special_status_price_snapshot_eur" not in columns:
+            batch_op.add_column(sa.Column("pricing_special_status_price_snapshot_eur", sa.Numeric(precision=10, scale=2), nullable=True))
+        if not has_fk:
+            batch_op.create_foreign_key(
+                "fk_load_entry_pricing_special_status_id",
+                "pricing_special_status",
+                ["pricing_special_status_id"],
+                ["id"],
+                ondelete="RESTRICT",
             )
-        )
-        batch_op.add_column(
-            sa.Column(
-                "pricing_special_status_price_snapshot_eur",
-                sa.Numeric(precision=10, scale=2),
-                nullable=True,
-            )
-        )
-        batch_op.create_foreign_key(
-            "fk_load_entry_pricing_special_status_id",
-            "pricing_special_status",
-            ["pricing_special_status_id"],
-            ["id"],
-            ondelete="RESTRICT",
-        )
     op.create_index(
         "ix_load_entry_pricing_special_status_id",
         "load_entry",
         ["pricing_special_status_id"],
         unique=False,
+        if_not_exists=True,
     )
 
 

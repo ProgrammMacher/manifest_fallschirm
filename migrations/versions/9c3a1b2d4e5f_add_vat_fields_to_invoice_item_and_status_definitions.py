@@ -13,9 +13,9 @@ import sqlalchemy as sa
 
 # revision identifiers, used by Alembic.
 revision = "9c3a1b2d4e5f"
-down_revision = "201e783c2508"  # ggf. auf euren aktuellen Head ändern
+down_revision = "201e783c2508"
 branch_labels = None
-depends_on = None
+depends_on = "0f44ab004d0d"
 
 
 def upgrade() -> None:

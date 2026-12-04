@@ -66,15 +66,11 @@ def select_database_path(project_root: str, runtime_home: str, data_dir: str,
             raise RuntimeError(f"Ausgewählte Datenbank ist nicht mehr verfügbar: {selected}")
         return str(selected)
     if explicit_path and explicit_path != ":memory:":
+        # Wenn ein expliziter Pfad angegeben ist, diesen vorrangig verwenden
         selected = Path(explicit_path).resolve()
-        if selected in candidates and len(candidates) == 1:
-            return str(selected)
-        if candidates:
-            raise DatabaseChoiceRequired(candidates)
         return str(selected)
     if explicit_path == ":memory:":
-        if candidates:
-            raise DatabaseChoiceRequired(candidates)
+        # Im Speichermodus: Wenn andere Datenbanken existieren, trotzdem :memory: verwenden
         return explicit_path
     if len(candidates) > 1:
         raise DatabaseChoiceRequired(candidates)

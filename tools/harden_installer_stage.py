@@ -35,6 +35,7 @@ NATIVE_MODULES = (
     "app.models.person",
     "app.models.pricing_special_status",
     "app.models.status_definition",
+    "app.models.sepa_export",
     "app.routes.pricing",
     "app.routes.billing",
     "app.routes.load",

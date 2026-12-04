@@ -54,12 +54,14 @@ def upgrade() -> None:
     with op.batch_alter_table("invoice_item") as batch_op:
         batch_op.alter_column("load_entry_id", existing_type=sa.Integer(), nullable=True)
 
-    op.create_index(
-        "ix_invoice_item_item_source",
-        "invoice_item",
-        ["item_source"],
-        unique=False,
-    )
+    index_names = {ix["name"] for ix in sa.inspect(op.get_bind()).get_indexes("invoice_item")}
+    if "ix_invoice_item_item_source" not in index_names:
+        op.create_index(
+            "ix_invoice_item_item_source",
+            "invoice_item",
+            ["item_source"],
+            unique=False,
+        )
 
     op.execute("UPDATE invoice_item SET item_source = 'load' WHERE item_source IS NULL")
     op.execute("UPDATE invoice_item SET quantity = 1 WHERE quantity IS NULL")

@@ -36,10 +36,11 @@ def upgrade() -> None:
         sa.Column("file_deleted_at", sa.DateTime(), nullable=True),
         sa.Column("file_deleted_by", sa.String(length=100), nullable=True),
         sa.PrimaryKeyConstraint("id"),
+        if_not_exists=True,
     )
-    op.create_index("ix_sepa_export_export_code", "sepa_export", ["export_code"], unique=True)
-    op.create_index("ix_sepa_export_created_at", "sepa_export", ["created_at"], unique=False)
-    op.create_index("ix_sepa_export_status", "sepa_export", ["status"], unique=False)
+    op.create_index("ix_sepa_export_export_code", "sepa_export", ["export_code"], unique=True, if_not_exists=True)
+    op.create_index("ix_sepa_export_created_at", "sepa_export", ["created_at"], unique=False, if_not_exists=True)
+    op.create_index("ix_sepa_export_status", "sepa_export", ["status"], unique=False, if_not_exists=True)
 
     op.create_table(
         "sepa_export_invoice",
@@ -60,9 +61,10 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(["invoice_id"], ["invoice.id"], ondelete="RESTRICT"),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("export_id", "invoice_id", name="uq_sepa_export_invoice_export_invoice"),
+        if_not_exists=True,
     )
-    op.create_index("ix_sepa_export_invoice_export_id", "sepa_export_invoice", ["export_id"], unique=False)
-    op.create_index("ix_sepa_export_invoice_invoice_id", "sepa_export_invoice", ["invoice_id"], unique=False)
+    op.create_index("ix_sepa_export_invoice_export_id", "sepa_export_invoice", ["export_id"], unique=False, if_not_exists=True)
+    op.create_index("ix_sepa_export_invoice_invoice_id", "sepa_export_invoice", ["invoice_id"], unique=False, if_not_exists=True)
 
 
 def downgrade() -> None:

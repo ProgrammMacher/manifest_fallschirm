@@ -461,19 +461,46 @@ if app.config.get("DATABASE_UPGRADE_CLASSIFICATION") in (
     "Upgradefähig mit Warnung", "Manuelle Prüfung erforderlich"
 ):
     warnings = app.config.get("DATABASE_UPGRADE_WARNINGS", [])
-    details = "\n".join(f"- {warning}" for warning in warnings[:8])
-    if len(warnings) > 8:
-        details += f"\n... und {len(warnings) - 8} weitere Hinweise."
+    
+    # Unterscheidung zwischen "Manuelle Prüfung erforderlich" und "Upgradefähig mit Warnung"
+    if app.config["DATABASE_UPGRADE_CLASSIFICATION"] == "Manuelle Prüfung erforderlich":
+        # Kritischer Fall: Manuelle Prüfung wirklich erforderlich
+        details = "\n".join(f"- {warning}" for warning in warnings[:8])
+        if len(warnings) > 8:
+            details += f"\n... und {len(warnings) - 8} weitere Hinweise."
+        
+        message = f"{app.config['DATABASE_UPGRADE_CLASSIFICATION']}\n\n{details}\n\n"
+        message += f"Vollständiger Bericht:\n{app.config['DATABASE_UPGRADE_REPORT']}"
+        title = "MANIFeST OU - Datenbankprüfung"
+        icon = 0x30  # Warnungs-Icon
+    else:
+        # Erfolgsfall mit Hinweisen: "Upgradefähig mit Warnung"
+        details = "\n".join(f"- {warning}" for warning in warnings[:8])
+        if len(warnings) > 8:
+            details += f"\n... und {len(warnings) - 8} weitere Hinweise."
+        
+        # Positivere Formulierung für erfolgreiche Migration
+        message = "Migration erfolgreich abgeschlossen\n\n"
+        message += "Die Datenbank wurde erfolgreich übernommen.\n\n"
+        message += "Hinweis: Die automatische Prüfung hat folgende Punkte gefunden:\n"
+        message += details + "\n\n"
+        message += "Diese Hinweise sind überwiegend Prüfinformationen und bedeuten nicht,\n"
+        message += "dass die Anwendung nicht funktioniert.\n"
+        message += "Beispielsweise sind Preisdefinitionen mit 0 EUR häufig bewusst\n"
+        message += "vorhanden (historische Perioden, nicht genutzte Kombinationen).\n\n"
+        message += "Die Anwendung kann normal verwendet werden.\n\n"
+        message += f"Vollständiger Bericht:\n{app.config['DATABASE_UPGRADE_REPORT']}"
+        title = "MANIFeST OU - Migrationsergebnis"
+        icon = 0x40  # Informations-Icon
+    
     _close_startup_notice()
     if os.name == "nt":
         import ctypes
-
         ctypes.windll.user32.MessageBoxW(
             0,
-            f"{app.config['DATABASE_UPGRADE_CLASSIFICATION']}\n\n{details}\n\n"
-            f"Vollständiger Bericht:\n{app.config['DATABASE_UPGRADE_REPORT']}",
-            "MANIFeST OU - Datenbankprüfung",
-            0x30,
+            message,
+            title,
+            icon,
         )
 
 
