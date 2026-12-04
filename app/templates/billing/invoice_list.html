@@ -469,7 +469,11 @@
           {% set inv_last_name = inv_person_name_parts[1:]|join(' ') %}
           {% set _content_csv = invoice_content_status_codes_csv(inv) %}
           {% set _is_manual_invoice = 'manual' in _content_csv.split(',') %}
-          {% set inv_label = inv.created_at.strftime('%Y') ~ ('-manuell #' if _is_manual_invoice else '-Sprünge #') ~ inv_no %}
+          {% if inv.document_type == 'membership' %}
+            {% set inv_label = inv.created_at.strftime('%Y') ~ '-Beitragsrechnung ' ~ inv.membership_year ~ ' #' ~ inv_no %}
+          {% else %}
+            {% set inv_label = inv.created_at.strftime('%Y') ~ ('-manuell #' if _is_manual_invoice else '-Sprünge #') ~ inv_no %}
+          {% endif %}
           {% set prepaid_amount = invoice_prepaid_amount(inv) %}
           {% set onsite_amount = invoice_onsite_amount(inv) %}
           {% set ns = namespace(net=0, vat=0) %}
@@ -563,7 +567,11 @@
             <td class="invoice-zone invoice-number-cell" data-label="Rechnungsnr.">
               <div class="invoice-number-line">
                 <strong>{{ inv_label }}</strong>
-                {% if _is_manual_invoice %}<span class="badge bg-dark">Manuell</span>{% endif %}
+                {% if inv.document_type == 'membership' %}
+                  <span class="badge bg-primary">Beitragsjahr {{ inv.membership_year }}</span>
+                {% elif _is_manual_invoice %}
+                  <span class="badge bg-dark">Manuell</span>
+                {% endif %}
               </div>
             </td>
 
@@ -707,7 +715,7 @@
                 {% endif %}
                 <a href="{{ url_for('billing.invoice_detail', invoice_id=inv_no) }}"
                    class="btn btn-sm btn-outline-primary d-inline-flex align-items-center justify-content-center gap-1">
-                  <i class="bi bi-search"></i> Details
+                  <i class="bi bi-search"></i> {% if inv.document_type == 'membership' %}Details / PDF{% else %}Details{% endif %}
                 </a>
               </div>
             </td>

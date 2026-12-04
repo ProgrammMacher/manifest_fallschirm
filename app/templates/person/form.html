@@ -154,6 +154,33 @@
                     {% endif %}
                 </div>
 
+                <div class="col-12 {% if is_member_val != 'true' %}d-none{% endif %}" id="membershipFields">
+                    <div class="row g-3">
+                        <div class="col-md-6">
+                            <label for="membershipType" class="form-label fw-bold">Beitragstyp *</label>
+                            {% set membership_type_val = form_data.get('membership_type', '') if form_data else (person.membership_type if person else 'normal') %}
+                            <select name="membership_type" id="membershipType"
+                                    class="form-select {% if field_errors.get('membership_type') %}is-invalid{% endif %}">
+                                <option value="" {% if not membership_type_val %}selected{% endif %}>Bitte wählen</option>
+                                <option value="normal" {% if membership_type_val == 'normal' %}selected{% endif %}>Normal</option>
+                                <option value="reduced" {% if membership_type_val == 'reduced' %}selected{% endif %}>Ermäßigt</option>
+                            </select>
+                            {% if field_errors.get('membership_type') %}
+                            <div class="invalid-feedback">{{ field_errors.get('membership_type') }}</div>
+                            {% endif %}
+                        </div>
+                        <div class="col-md-6">
+                            <label for="membershipSince" class="form-label fw-bold">Mitglied seit *</label>
+                            <input type="date" name="membership_since" id="membershipSince"
+                                   class="form-control {% if field_errors.get('membership_since') %}is-invalid{% endif %}"
+                                   value="{% if form_data %}{{ form_data.get('membership_since', '') }}{% elif person and person.membership_since %}{{ person.membership_since.strftime('%Y-%m-%d') }}{% endif %}">
+                            {% if field_errors.get('membership_since') %}
+                            <div class="invalid-feedback">{{ field_errors.get('membership_since') }}</div>
+                            {% endif %}
+                        </div>
+                    </div>
+                </div>
+
                 <div class="col-md-6">
                     <label class="form-label fw-bold">Partner-Verein *</label>
                     {% set is_partner_val = sel('is_partner_verein', person.is_partner_verein if person else False) %}
@@ -616,6 +643,10 @@
 document.addEventListener("DOMContentLoaded", function () {
     const form = document.querySelector('form[method="post"]');
     const errorSummary = document.getElementById("form-error-summary");
+    const memberSelect = document.querySelector('select[name="is_member"]');
+    const membershipFields = document.getElementById("membershipFields");
+    const membershipType = document.getElementById("membershipType");
+    const membershipSince = document.getElementById("membershipSince");
     const tandemSelect = document.querySelector('select[name="is_tandem_guest"]');
     const ibanInput = document.querySelector('input[name="iban"]');
     const tandemmasterSelect = document.querySelector('select[name="is_tandemmaster"]');
@@ -639,6 +670,16 @@ document.addEventListener("DOMContentLoaded", function () {
     const emergencyNameLabel = document.getElementById("labelEmergencyName");
     const emergencyPhoneLabel = document.getElementById("labelEmergencyPhone");
     const tandemHint = document.getElementById("tandemGuestHint");
+
+    function syncMembershipFields() {
+        const isMember = memberSelect.value === "true";
+        membershipFields.classList.toggle("d-none", !isMember);
+        membershipType.required = isMember;
+        membershipSince.required = isMember;
+    }
+
+    memberSelect.addEventListener("change", syncMembershipFields);
+    syncMembershipFields();
 
     if (errorSummary) {
         errorSummary.scrollIntoView({ behavior: "smooth", block: "start" });

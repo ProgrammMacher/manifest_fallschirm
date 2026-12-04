@@ -1459,7 +1459,7 @@ class BillingService:
                 old_drafts = Invoice.query.filter_by(
                     person_id=person_id,
                     stage="draft"
-                ).all()
+                ).filter(Invoice.document_type != "membership").all()
                 for draft in old_drafts:
                     # Alle zugehörigen InvoiceItems löschen
                     for item in getattr(draft, "items", []):
@@ -1519,6 +1519,7 @@ class BillingService:
         billing_address_city: str = None,
         billing_address_email: str = None,
         prepaid_voucher_amount: Decimal | None = None,
+        clear_existing_drafts: bool = True,
     ) -> Optional[Invoice]:
         """
         Erstellt eine manuelle Entwurfsrechnung mit frei erfassbaren Positionen.
@@ -1567,14 +1568,15 @@ class BillingService:
 
         with db.session.begin_nested():
             # Alte Entwürfe der Person entfernen, damit es konsistent nur einen aktuellen Entwurf gibt.
-            old_drafts = Invoice.query.filter_by(
-                person_id=person_id,
-                stage="draft"
-            ).all()
-            for draft in old_drafts:
-                for item in getattr(draft, "items", []):
-                    db.session.delete(item)
-                db.session.delete(draft)
+            if clear_existing_drafts:
+                old_drafts = Invoice.query.filter_by(
+                    person_id=person_id,
+                    stage="draft"
+                ).filter(Invoice.document_type != "membership").all()
+                for draft in old_drafts:
+                    for item in getattr(draft, "items", []):
+                        db.session.delete(item)
+                    db.session.delete(draft)
 
             invoice = Invoice(
                 person_id=person_id,
@@ -1665,6 +1667,9 @@ class BillingService:
             return False
 
         if getattr(invoice, "is_deleted", False):
+            return False
+
+        if invoice.document_type == "membership":
             return False
 
         old_entries: List[LoadEntry] = []

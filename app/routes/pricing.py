@@ -6,6 +6,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Dict, Tuple, List, Optional, Set, Iterable
 import os
 import base64
+import re
 
 from flask import Blueprint, request, render_template, redirect, url_for, flash, session, current_app, make_response
 from sqlalchemy import or_, text
@@ -120,6 +121,20 @@ def _dec(raw: Optional[str], default: Decimal = Decimal("0.00")) -> Decimal:
         return Decimal(s)
     except InvalidOperation:
         return default
+
+
+def _membership_fee(raw: str) -> Decimal:
+    value = raw.strip()
+    if re.fullmatch(r"\d{1,3}(?:\.\d{3})+,\d{1,2}", value):
+        value = value.replace(".", "").replace(",", ".")
+    elif re.fullmatch(r"\d+(?:[,.]\d{1,2})?", value):
+        value = value.replace(",", ".")
+    else:
+        raise ValueError("Bitte einen gültigen positiven Beitrag mit höchstens zwei Nachkommastellen eingeben.")
+    fee = Decimal(value)
+    if fee <= 0 or fee > Decimal("99999999.99"):
+        raise ValueError("Der Mitgliedsbeitrag muss größer als 0 und kleiner als 100.000.000 € sein.")
+    return fee
 
 
 def _int(raw: Optional[str], default: int = 0) -> int:
@@ -1133,6 +1148,19 @@ def save_prices():
                 flash(f"Fehler beim Löschen des Sonderstatus: {e}", "danger")
         return redirect(url_for("pricing.pricing_matrix", period_id=period_id))
 
+    membership_fees = None
+    fee_fields = ("membership_fee_normal", "membership_fee_reduced")
+    if any(field in request.form for field in fee_fields):
+        raw_fees = [(request.form.get(field) or "").strip() for field in fee_fields]
+        if any(raw_fees):
+            try:
+                membership_fees = tuple(_membership_fee(value) for value in raw_fees)
+            except ValueError as exc:
+                flash(str(exc), "danger")
+                return redirect(url_for("pricing.pricing_matrix", period_id=period_id))
+        else:
+            flash("Leere Mitgliedsbeiträge wurden nicht geändert; bitte beide Beiträge eintragen.", "warning")
+
     # -----------------------------------------------------
     # 1) Status-Codes aus dem Formular
     # -----------------------------------------------------
@@ -1168,6 +1196,11 @@ def save_prices():
 
     try:
         with db.session.begin_nested():
+            if membership_fees is not None:
+                period = db.session.get(BillingPricePeriod, period_id)
+                if period is None:
+                    raise ValueError("Preisperiode nicht gefunden.")
+                period.membership_fee_normal, period.membership_fee_reduced = membership_fees
 
             # =================================================
             # 4) SPRUNGPREISE + MwSt
@@ -1590,6 +1623,8 @@ def copy_from_matrix():
                 valid_from=vf,
                 valid_to=vt,
                 is_homebase_default=False,
+                membership_fee_normal=source_period.membership_fee_normal,
+                membership_fee_reduced=source_period.membership_fee_reduced,
             )
             db.session.add(new_period)
             db.session.flush()

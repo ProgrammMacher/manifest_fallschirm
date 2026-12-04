@@ -36,6 +36,8 @@ class Person(db.Model):
 
     # Mitgliedschaft
     is_member = db.Column(db.Boolean, nullable=False, default=False, server_default="0")
+    membership_type = db.Column(db.String(10), nullable=True)
+    membership_since = db.Column(db.Date, nullable=True)
 
     # Partner-Verein (eigener Status, exklusiv zu Mitglied/Gast)
     is_partner_verein = db.Column(db.Boolean, nullable=False, default=False, server_default="0")

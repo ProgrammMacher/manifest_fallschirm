@@ -1,4 +1,4 @@
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from collections import defaultdict
 from datetime import datetime, date, timedelta, time as dt_time
 import re
@@ -8,8 +8,8 @@ import io
 import csv
 import time
 from xml.sax.saxutils import escape as xml_escape
-from sqlalchemy import or_, and_, func
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import or_, and_, func, text
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from werkzeug.routing.exceptions import BuildError
 
 from flask import (
@@ -28,6 +28,7 @@ from app.models.invoice_item import InvoiceItem
 from app.models.invoice_payment_reminder import InvoicePaymentReminder
 from app.models.billing_config import (
     BillingConfig,
+    BillingPricePeriod,
     MANUAL_MAIL_BODY_TEMPLATE_DEFAULT,
     PAYMENT_REMINDER_BODY_DEFAULT,
     PAYMENT_REMINDER_SUBJECT_DEFAULT,
@@ -37,6 +38,7 @@ from app.models.load import Load  # ✅ benötigt für Load.status Filter in inv
 from app.models.sepa_config import SepaConfig
 from app.models.sepa_export import SepaExport, SepaExportInvoice
 from app.services.billing_service import BillingService, _image_to_data_uri, _invoice_payment_label
+from app.services.membership_service import calculate_membership_contribution
 from app.services.invoice_state_service import (
     PAYMENT_STATE_LABELS,
     _invoice_payment_state,
@@ -1198,6 +1200,8 @@ def _is_manual_draft_invoice(invoice: Invoice | None) -> bool:
     """
     if not invoice or getattr(invoice, "stage", None) != "draft":
         return False
+    if invoice.document_type == "membership":
+        return False
     if _invoice_has_load_items(invoice):
         return False
     for item in list(getattr(invoice, "items", []) or []):
@@ -1295,6 +1299,15 @@ def _format_invoice_email_template(template: str | None, invoice: Invoice) -> st
 
 
 def _invoice_mail_content(invoice: Invoice, cfg: BillingConfig | None) -> tuple[str, str]:
+    if invoice.document_type == "membership":
+        name = (invoice.person.full_name if invoice.person else "").strip()
+        return (
+            f"Deine Mitgliedsbeitragsrechnung {invoice.membership_year}",
+            f"Hallo {name},\n\n"
+            f"im Anhang findest Du Deine Mitgliedsbeitragsrechnung für {invoice.membership_year}.\n"
+            "Bitte überweise den Betrag innerhalb von zwei Wochen nach Erhalt.\n\n"
+            "Viele Grüße",
+        )
     subject_template = (
         (cfg.mail_subject_template if cfg else None)
         or "Deine Rechnung vom Dessauer Fallschirmsportverein"
@@ -1521,7 +1534,13 @@ def _invoice_matches_filters(invoice: Invoice, filters: dict | None) -> bool:
     if text_query:
         invoice_label = ""
         if getattr(invoice, "created_at", None):
-            invoice_label = f"{invoice.created_at.strftime('%Y')}-Sprünge #{_invoice_display_number(invoice)}"
+            if invoice.document_type == "membership":
+                invoice_label = (
+                    f"{invoice.created_at.strftime('%Y')}-Beitragsrechnung "
+                    f"{invoice.membership_year} #{_invoice_display_number(invoice)}"
+                )
+            else:
+                invoice_label = f"{invoice.created_at.strftime('%Y')}-Sprünge #{_invoice_display_number(invoice)}"
         search_text = " ".join([
             invoice_label,
             _invoice_list_person_display(invoice),
@@ -1733,6 +1752,223 @@ def overview():
     return render_template("billing/overview.html")
 
 
+def _membership_period(year: int) -> BillingPricePeriod:
+    # Maßgeblich ist die aktuell gültige Preisperiode (heute), nicht der 1. Januar des Beitragsjahrs.
+    period = BillingService.get_active_price_period(day=now_local().date())
+    if period is None:
+        raise ValueError("Es wurde keine aktuell gültige Preisperiode mit Preismatrix gefunden.")
+    return period
+
+
+@bp.route("/membership", methods=["GET"])
+def membership_overview():
+    raw_year = request.args.get("year", str(now_local().year))
+    try:
+        year = int(raw_year)
+        if not 1 <= year <= 9999:
+            raise ValueError
+    except ValueError:
+        flash("Bitte ein gültiges Beitragsjahr auswählen.", "danger")
+        return redirect(url_for("billing.membership_overview"))
+
+    try:
+        period = _membership_period(year)
+        period_error = None
+    except ValueError as exc:
+        period = None
+        period_error = str(exc)
+    existing = {
+        invoice.person_id: invoice
+        for invoice in Invoice.query.filter_by(
+            document_type="membership", membership_year=year, is_deleted=False
+        ).all()
+    }
+    history_by_year: dict[int, list[dict]] = defaultdict(list)
+    history_invoices = (
+        Invoice.query
+        .options(joinedload(Invoice.person))
+        .filter(
+            Invoice.document_type == "membership",
+            Invoice.membership_year.isnot(None),
+            Invoice.is_deleted.is_(False),
+        )
+        .order_by(Invoice.membership_year.desc(), Invoice.created_at.desc(), Invoice.id.desc())
+        .all()
+    )
+    for invoice in history_invoices:
+        history_by_year[invoice.membership_year].append({
+            "invoice": invoice,
+            "email_status": _invoice_email_status(invoice),
+        })
+    membership_history = [
+        {"year": history_year, "invoices": history_by_year[history_year]}
+        for history_year in sorted(history_by_year, reverse=True)
+    ]
+    rows = []
+    year_end = date(year, 12, 31)
+    people = (
+        Person.query
+        .filter(
+            Person.is_member.is_(True),
+            Person.deleted_at.is_(None),
+            or_(
+                Person.membership_since.is_(None),
+                Person.membership_since <= year_end,
+            ),
+        )
+        .order_by(Person.last_name, Person.first_name)
+        .all()
+    )
+    for person in people:
+        contribution = None
+        error = period_error
+        if period is not None:
+            try:
+                contribution = calculate_membership_contribution(person, year, period)
+                if contribution.months == 0:
+                    error = "Eintritt nach dem Beitragsjahr."
+            except ValueError as exc:
+                error = str(exc)
+        invoice = existing.get(person.id)
+        email_status = _invoice_email_status(invoice) if invoice is not None else None
+        if invoice is None:
+            # Noch kein Beleg vorhanden: „Erstellen“ und „Speichern & versenden“ sind beide möglich,
+            # sofern die Beitragsberechnung fehlerfrei ist.
+            selection_disabled_reason = error
+        elif email_status in {"sent_confirmed", "sent_unconfirmed"}:
+            selection_disabled_reason = "Diese Beitragsrechnung wurde bereits versendet."
+        elif email_status == "pending":
+            selection_disabled_reason = "Der E-Mail-Versand läuft bereits."
+        else:
+            # Entwurf oder finale, noch nicht versendete Rechnung: „Speichern & versenden“ ist möglich.
+            selection_disabled_reason = None
+        rows.append({
+            "person": person,
+            "contribution": contribution,
+            "error": error,
+            "invoice": invoice,
+            "email_status": email_status,
+            "selection_disabled_reason": selection_disabled_reason,
+            "amount": (
+                contribution.amount if contribution is not None
+                else (invoice.total_amount if invoice is not None else Decimal("0.00"))
+            ),
+        })
+    return render_template(
+        "billing/membership.html",
+        year=year,
+        rows=rows,
+        period=period,
+        period_error=period_error,
+        membership_history=membership_history,
+        vat_rate=session.get("membership_vat_rate", "0"),
+    )
+
+
+def _membership_get_or_create_invoice(person_id: int, year: int, vat_rate: Decimal, *, allow_existing: bool) -> Invoice:
+    """Liefert den aktiven Beitragsbeleg eines Mitglieds für das Beitragsjahr – erzeugt ihn bei Bedarf.
+
+    Die Dublettenprüfung läuft unter SQLite-Schreibsperre (`BEGIN IMMEDIATE`), damit nie zwei
+    aktive Beitragsrechnungen derselben Person für dasselbe Jahr entstehen.
+
+    `allow_existing=False` (Erstellungs-Pfad): Ein vorhandener aktiver Beleg ist ein Fehler.
+    `allow_existing=True` (Sammelversand): Ein vorhandener aktiver Beleg wird wiederverwendet.
+    """
+    if db.session().in_transaction():
+        # Eventuell durch Attributzugriff nach einem frueheren Commit angefangene
+        # Nur-Lese-Transaktion sauber beenden, bevor die Schreibsperre geholt wird.
+        db.session.rollback()
+    db.session.execute(text("BEGIN IMMEDIATE"))
+    try:
+        person = db.session.get(Person, person_id)
+        if person is None or person.deleted_at is not None:
+            raise ValueError("Mitglied nicht gefunden oder archiviert.")
+        invoice = Invoice.query.filter_by(
+            person_id=person_id, document_type="membership",
+            membership_year=year, is_deleted=False,
+        ).first()
+        if invoice is not None:
+            if not allow_existing:
+                raise ValueError("Für dieses Beitragsjahr existiert bereits ein aktiver Beitragsbeleg.")
+            db.session.commit()
+            return invoice
+        contribution = calculate_membership_contribution(person, year, _membership_period(year))
+        if contribution.months == 0:
+            raise ValueError("Eintritt liegt nach dem Beitragsjahr.")
+        invoice = BillingService.create_manual_invoice(
+            person_id=person_id,
+            service_date=date(year, 12, 31),
+            manual_title=f"Mitgliedsbeitrag {year}",
+            manual_lines=[{
+                "description": (
+                    f"Mitgliedsbeitrag {year} "
+                    f"({'Normal' if contribution.membership_type == 'normal' else 'Ermäßigt'}, "
+                    f"{contribution.months}/12 Monate)"
+                ),
+                "quantity": Decimal("1"),
+                "unit_price_gross": contribution.amount,
+                "vat_rate": vat_rate,
+                "manual_position_code": "membership",
+            }],
+            clear_existing_drafts=False,
+        )
+        if invoice is None:
+            raise ValueError("Der Beitragsbeleg konnte nicht erstellt werden.")
+        invoice.document_type = "membership"
+        invoice.membership_year = year
+        invoice.membership_type_snapshot = contribution.membership_type
+        invoice.membership_months = contribution.months
+        db.session.flush()
+        invoice.items[0].price_source_eur = contribution.annual_fee
+        number = _invoice_display_number_for_detail(invoice)
+        build_invoice_payment_purpose(invoice, invoice_number=number)
+        db.session.commit()
+        return invoice
+    except (ValueError, SQLAlchemyError):
+        db.session.rollback()
+        raise
+
+
+@bp.route("/membership/create", methods=["POST"])
+def membership_create():
+    try:
+        year = int(request.form.get("year", ""))
+        if not 1 <= year <= 9999:
+            raise ValueError("Bitte ein gültiges Beitragsjahr auswählen.")
+        raw_vat = (request.form.get("vat_rate") or "").strip()
+        if not raw_vat:
+            raise ValueError("Bitte den fachlich geprüften MwSt-Satz eingeben.")
+        vat_rate = _parse_decimal_de(raw_vat)
+        if not vat_rate.is_finite() or vat_rate > 100 or vat_rate.as_tuple().exponent < -2:
+            raise ValueError("Der MwSt-Satz muss zwischen 0 und 100 mit höchstens zwei Nachkommastellen liegen.")
+        person_ids = list(dict.fromkeys(int(value) for value in request.form.getlist("person_id")))
+        if not person_ids or any(person_id <= 0 for person_id in person_ids):
+            raise ValueError("Bitte mindestens ein Mitglied auswählen.")
+    except (ValueError, InvalidOperation):
+        flash("Bitte Beitragsjahr, Mitgliedsauswahl und MwSt-Satz prüfen.", "danger")
+        return redirect(url_for("billing.membership_overview"))
+
+    for person_id in person_ids:
+        try:
+            invoice = _membership_get_or_create_invoice(person_id, year, vat_rate, allow_existing=False)
+        except ValueError as exc:
+            flash(f"Mitglied {person_id}: {exc}", "warning")
+            continue
+        except SQLAlchemyError:
+            current_app.logger.exception("Beitragsrechnung für Mitglied %s fehlgeschlagen", person_id)
+            flash(f"Mitglied {person_id}: Datenbankfehler; es wurde kein Beleg erstellt.", "danger")
+            continue
+        session["membership_vat_rate"] = format(vat_rate.normalize(), "f")
+        name = invoice.person.full_name
+        number = _invoice_display_number_for_detail(invoice)
+        flash(
+            f"Entwurf für Beitragsrechnung {year} für {name} erstellt "
+            f"(Vorschau #{number}).",
+            "success",
+        )
+    return redirect(url_for("billing.membership_overview", year=year))
+
+
 @bp.route("/manual/new", methods=["GET", "POST"])
 def manual_invoice_new():
     def _parse_int_loose(raw: str | None) -> int | None:
@@ -1901,7 +2137,9 @@ def manual_invoice_new():
         Entfernt alle ungespeicherten Entwürfe (stage=draft), außer optional einem
         aktuell bearbeiteten Entwurf.
         """
-        q = Invoice.query.filter(Invoice.stage == "draft")
+        q = Invoice.query.filter(
+            Invoice.stage == "draft", Invoice.document_type != "membership"
+        )
         if keep_invoice_id is not None:
             q = q.filter(Invoice.id != keep_invoice_id)
 
@@ -2254,7 +2492,7 @@ def invoice_manual_item_add(invoice_id):
         .get_or_404(invoice_id)
     )
 
-    if invoice.stage != "draft" or invoice.is_deleted:
+    if invoice.stage != "draft" or invoice.is_deleted or invoice.document_type == "membership":
         flash("Manuelle Positionen können nur bei Rechnungsentwürfen hinzugefügt werden.", "warning")
         return redirect(url_for("billing.invoice_detail", invoice_id=_invoice_display_number_for_detail(invoice)))
 
@@ -2318,7 +2556,7 @@ def invoice_manual_item_delete(invoice_id, item_id):
         .get_or_404(invoice_id)
     )
 
-    if invoice.stage != "draft" or invoice.is_deleted:
+    if invoice.stage != "draft" or invoice.is_deleted or invoice.document_type == "membership":
         flash("Manuelle Positionen können nur bei Rechnungsentwürfen entfernt werden.", "warning")
         return redirect(url_for("billing.invoice_detail", invoice_id=_invoice_display_number_for_detail(invoice)))
 
@@ -3259,12 +3497,15 @@ def invoice_discard(invoice_id):
         )
 
     person_id = invoice.person_id
+    membership_year = invoice.membership_year if invoice.document_type == "membership" else None
 
     # ✅ Entwurf + Items löschen (keine billed-Flags!)
     db.session.delete(invoice)
     db.session.commit()
 
     flash("Rechnungsentwurf wurde verworfen.", "success")
+    if membership_year:
+        return redirect(url_for("billing.membership_overview", year=membership_year))
     return redirect(
         url_for("billing.person_billing", person_id=person_id)
     )
@@ -3843,6 +4084,8 @@ def _parse_cc_recipients(raw: str | None, primary_email: str | None = None) -> l
 def _invoice_pdf_filename(invoice: Invoice) -> str:
     invoice_number = _invoice_display_number_for_detail(invoice)
     year = invoice.created_at.strftime("%Y") if invoice.created_at else "2026"
+    if invoice.document_type == "membership":
+        return f"Beitragsrechnung_{year}_{invoice.membership_year}_Nr_{invoice_number}.pdf"
     person = invoice.person
     if person:
         return f"Rechnung_Spruenge_{year}_Nr_{invoice_number}_{person.first_name}_{person.last_name}.pdf"
@@ -3903,6 +4146,147 @@ def _send_editable_invoice_email(
         filename=_invoice_pdf_filename(invoice),
         billing_config=billing_config,
     )
+
+
+@bp.route("/membership/send", methods=["POST"])
+def membership_send_email():
+    """Sammelversand: arbeitet die ausgewählten Mitglieder ab (person_id), nicht einzelne Belege.
+
+    Pro Mitglied wird zuerst geprüft, ob bereits ein aktiver Beitragsbeleg für das Jahr existiert
+    (Dann: wiederverwenden, nie doppelt erzeugen). Falls nicht, wird er jetzt erzeugt. Anschließend
+    läuft der bestehende Speichern-und-Versenden-Pfad (_membership_save_and_send_one).
+    """
+    if request.headers.get("X-Manifest-Simulation") == "1":
+        flash("E-Mail-Versand ist im Simulationsmodus deaktiviert.", "warning")
+        return redirect(url_for("billing.membership_overview"))
+    try:
+        year = int(request.form.get("year", ""))
+        if not 1 <= year <= 9999:
+            raise ValueError
+        raw_vat = (request.form.get("vat_rate") or "").strip()
+        if not raw_vat:
+            raise ValueError
+        vat_rate = _parse_decimal_de(raw_vat)
+        if not vat_rate.is_finite() or vat_rate > 100 or vat_rate.as_tuple().exponent < -2:
+            raise ValueError
+        person_ids = list(dict.fromkeys(int(value) for value in request.form.getlist("person_id")))
+        if any(person_id <= 0 for person_id in person_ids):
+            raise ValueError
+    except (ValueError, InvalidOperation):
+        flash("Bitte ein gültiges Beitragsjahr, eine Mitgliederauswahl und den MwSt-Satz prüfen.", "danger")
+        return redirect(url_for("billing.membership_overview"))
+    if not person_ids:
+        flash("Kein Mitglied ausgewählt. Bitte mindestens ein Mitglied markieren.", "warning")
+        return redirect(url_for("billing.membership_overview", year=year))
+
+    counts = {"sent": 0, "saved_only": 0, "error": 0}
+    for person_id in person_ids:
+        outcome, message = _membership_save_and_send_person(person_id, year, vat_rate)
+        counts[outcome] += 1
+        if outcome == "sent":
+            flash(message, "success")
+        else:
+            flash(message, "warning" if outcome == "saved_only" else "danger")
+    flash(
+        f"{counts['sent']} gespeichert und versendet, "
+        f"{counts['saved_only']} gespeichert, aber nicht versendet, "
+        f"{counts['error']} Fehler.",
+        "info",
+    )
+    return redirect(url_for("billing.membership_overview", year=year))
+
+
+def _membership_save_and_send_person(person_id: int, year: int, vat_rate: Decimal) -> tuple[str, str]:
+    """Erzeugt die Beitragsrechnung des Mitglieds einmalig, falls noch kein aktiver Beleg existiert,
+    und leitet danach an den bestehenden Speichern-und-Versenden-Pfad weiter.
+
+    Rückgabe: ("sent" | "saved_only" | "error", Meldung) – wie _membership_save_and_send_one.
+    """
+    try:
+        invoice = _membership_get_or_create_invoice(person_id, year, vat_rate, allow_existing=True)
+    except ValueError as exc:
+        return "error", f"Mitglied {person_id}: {exc}"
+    except SQLAlchemyError:
+        current_app.logger.exception("Beitragserzeugung für Mitglied %s fehlgeschlagen", person_id)
+        return "error", f"Mitglied {person_id}: Datenbankfehler; es wurde kein Beleg erstellt."
+    invoice_id = invoice.id
+    if db.session().in_transaction():
+        # Nur-Lese-Transaktion vom Attributzugriff beenden, damit der Versandpfad
+        # sein eigenes BEGIN IMMEDIATE starten kann.
+        db.session.rollback()
+    return _membership_save_and_send_one(invoice_id, year)
+
+
+def _membership_save_and_send_one(invoice_id: int, year: int) -> tuple[str, str]:
+    """Speichert einen Beitragsentwurf (bestehende Logik) und versendet ihn per bestehender Mailfunktion.
+
+    Rückgabe: ("sent" | "saved_only" | "error", Meldung).
+    """
+    saved_now = False
+    try:
+        db.session.execute(text("BEGIN IMMEDIATE"))
+        invoice = db.session.get(Invoice, invoice_id)
+        if (
+            invoice is None or invoice.document_type != "membership"
+            or invoice.membership_year != year or invoice.is_deleted
+        ):
+            raise ValueError("Der aktive Beitragsbeleg wurde nicht gefunden.")
+        if invoice.stage == "draft":
+            invoice.payment_method = None
+            invoice.prepaid_voucher_amount = Decimal("0.00")
+            _set_invoice_payment_state(invoice, INVOICE_PAYMENT_STATE_OPEN)
+            _finalize_invoice_for_billing(invoice)
+            db.session.commit()
+            saved_now = True
+        elif invoice.stage != "final":
+            raise ValueError("Der Beleg hat einen unerwarteten Status.")
+        label = f"Beitragsrechnung #{invoice.seq_number}"
+        person_name = invoice.person.full_name if invoice.person else ""
+        label = f"{label} ({person_name})" if person_name else label
+        if invoice.email_sent_ok or _invoice_email_status(invoice) == "pending":
+            raise ValueError("Der Beleg wurde bereits versendet oder wird gerade versendet.")
+        recipient = (invoice.billing_address_email or (invoice.person.email if invoice.person else "") or "").strip()
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", recipient):
+            if saved_now:
+                return "saved_only", f"{label}: gespeichert, aber nicht versendet (E-Mail-Adresse fehlt)."
+            raise ValueError("Eine gültige E-Mail-Adresse fehlt.")
+        invoice.email_last_attempt_at = now_berlin().replace(tzinfo=None)
+        invoice.email_last_recipient = recipient
+        invoice.email_last_error = None
+        db.session.commit()
+    except ValueError as exc:
+        db.session.rollback()
+        return ("saved_only" if saved_now else "error"), f"Beleg {invoice_id}: {exc}"
+    except Exception:
+        db.session.rollback()
+        current_app.logger.exception("Speichern/Versandvorbereitung für Beitragsbeleg %s fehlgeschlagen", invoice_id)
+        return ("saved_only" if saved_now else "error"), (
+            f"Beleg {invoice_id}: Fehler bei Speichern bzw. Versandvorbereitung."
+        )
+
+    try:
+        config = BillingConfig.query.first()
+        subject, body = _invoice_mail_content(invoice, config)
+        result = _send_editable_invoice_email(invoice, config, recipient, [], subject, body)
+    except Exception as exc:
+        current_app.logger.exception("Versand des Beitragsbelegs %s fehlgeschlagen", invoice_id)
+        invoice.email_last_error = str(exc)[:500]
+        db.session.commit()
+        return "saved_only", f"{label}: gespeichert, aber Versand fehlgeschlagen: {exc}"
+
+    sent_at = now_berlin().replace(tzinfo=None)
+    invoice.email_last_attempt_at = sent_at
+    invoice.email_last_error = None
+    invoice.email_last_recipient = result.get("recipient") or recipient
+    invoice.email_last_message_id = result.get("message_id")
+    invoice.email_sent_at = sent_at
+    if not invoice.email_first_sent_at:
+        invoice.email_first_sent_at = sent_at
+    invoice.email_sent_ok = True
+    invoice.email_delivery_confirmed_at = None
+    invoice.email_delivery_confirmed_by = None
+    db.session.commit()
+    return "sent", f"{label} wurde versendet."
 
 
 def _editable_invoice_send_error(invoice: Invoice) -> str | None:

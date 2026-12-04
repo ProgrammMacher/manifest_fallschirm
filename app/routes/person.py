@@ -234,6 +234,15 @@ def _collect_and_validate(form):
     is_aff_teacher_kleinunternehmer = is_true(form.get("is_aff_teacher_kleinunternehmer"))
     is_aff_student = is_true(form.get("is_aff_student"))
 
+    membership_type = (form.get("membership_type") or "").strip()
+    membership_since_raw = (form.get("membership_since") or "").strip()
+    membership_since = parse_date_flexible(membership_since_raw) if membership_since_raw else None
+    if is_member:
+        if membership_type not in {"normal", "reduced"}:
+            field_errors["membership_type"] = "Bitte einen gültigen Beitragstyp wählen."
+        if not membership_since:
+            field_errors["membership_since"] = "Bitte ein gültiges Eintrittsdatum eingeben."
+
     # Feld ist nur fuer Tandemmaster fachlich relevant.
     if not is_tandemmaster:
         is_tandem_kleinunternehmer = False
@@ -398,6 +407,10 @@ def _collect_and_validate(form):
         teacher_license_expires=teacher_license_expires,
         liability_waiver_date=liability_waiver_date,
     )
+
+    if is_member:
+        data["membership_type"] = membership_type
+        data["membership_since"] = membership_since
 
     return data, field_errors, warnings
 

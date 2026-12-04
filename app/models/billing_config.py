@@ -357,6 +357,8 @@ class BillingPricePeriod(db.Model):
     name = db.Column(db.String(100), nullable=False)
     valid_from = db.Column(db.Date, nullable=False)
     valid_to = db.Column(db.Date, nullable=True)
+    membership_fee_normal = db.Column(db.Numeric(10, 2), nullable=True)
+    membership_fee_reduced = db.Column(db.Numeric(10, 2), nullable=True)
 
     # (Legacy) Periodenweite Orga (wird ab jetzt als Default/Fallback behandelt)
     orga_fee_eur = db.Column(db.Numeric(10, 2), nullable=True)

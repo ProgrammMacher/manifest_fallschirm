@@ -804,6 +804,25 @@
       </table>
     </div>
 
+    <h5 class="fw-bold mt-4">Mitgliedsbeiträge pro Jahr</h5>
+    <div class="row g-3">
+      <div class="col-md-6">
+        <label for="membershipFeeNormal" class="form-label">Mitgliedsbeitrag normal (€)</label>
+        <input id="membershipFeeNormal" name="membership_fee_normal" inputmode="decimal"
+               class="form-control" placeholder="150,00"
+               value="{{ ('%.2f'|format(selected_period.membership_fee_normal)).replace('.', ',') if selected_period.membership_fee_normal is not none else '' }}">
+      </div>
+      <div class="col-md-6">
+        <label for="membershipFeeReduced" class="form-label">Mitgliedsbeitrag ermäßigt (€)</label>
+        <input id="membershipFeeReduced" name="membership_fee_reduced" inputmode="decimal"
+               class="form-control" placeholder="60,00"
+               value="{{ ('%.2f'|format(selected_period.membership_fee_reduced)).replace('.', ',') if selected_period.membership_fee_reduced is not none else '' }}">
+      </div>
+    </div>
+    {% if selected_period.membership_fee_normal is none or selected_period.membership_fee_reduced is none %}
+    <div class="form-text text-warning">Mitgliedsbeiträge sind für diese Preisperiode noch nicht vollständig eingerichtet.</div>
+    {% endif %}
+
     <button type="submit" class="btn btn-success mt-3">
       Preismatrix speichern
     </button>

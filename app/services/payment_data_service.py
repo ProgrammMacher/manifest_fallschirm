@@ -89,6 +89,18 @@ def build_invoice_payment_purpose(invoice: "Invoice", doc_label: str = "Rechnung
     inv_no = invoice_number if invoice_number is not None else getattr(invoice, "seq_number", None) or getattr(invoice, "id", 0) or 0
     person_name = (getattr(getattr(invoice, "person", None), "full_name", "") or "").strip()
 
+    if getattr(invoice, "document_type", None) == "membership":
+        year = getattr(invoice, "membership_year", None)
+        if not isinstance(year, int) or not 1 <= year <= 9999:
+            raise ValueError("Das Beitragsjahr für den Verwendungszweck fehlt oder ist ungültig.")
+        name = " ".join("".join(c if c.isprintable() else " " for c in person_name).split())
+        purpose = f"{inv_year}-Beitragsrechnung {year} #{inv_no}"
+        if name:
+            purpose += f" {name}"
+        if len(purpose) > 140:
+            raise ValueError("Der Verwendungszweck ist länger als 140 Zeichen.")
+        return purpose
+
     has_manual_items = False
     has_load_items = False
     for item in list(getattr(invoice, "items", []) or []):

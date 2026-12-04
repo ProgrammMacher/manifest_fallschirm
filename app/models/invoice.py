@@ -34,6 +34,12 @@ class Invoice(db.Model):
 
     # Fortlaufende Rechnungsnummer (unabhängig von DB-id, wird beim Finalisieren vergeben)
     seq_number = db.Column(db.Integer, nullable=True, unique=True, index=True)
+    document_type = db.Column(
+        db.String(20), nullable=False, default="invoice", server_default="invoice"
+    )
+    membership_year = db.Column(db.Integer, nullable=True)
+    membership_type_snapshot = db.Column(db.String(10), nullable=True)
+    membership_months = db.Column(db.Integer, nullable=True)
 
 
     # Zu welcher Person gehört die Rechnung?
