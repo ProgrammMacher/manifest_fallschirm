@@ -257,19 +257,3 @@ def _used_vat_status_codes(period_id: int) -> Set[str]:
         code
         for code, _ in _used_jump_price_keys_by_invoices(period_id)
     }
-
-
-# Hinzugefügt: Funktion zur Generierung des neuen Verwendungszwecks
-
-def generate_invoice_purpose(invoice, airfield, start_date, end_date):
-    """
-    Generiert den Verwendungszweck für eine Rechnung.
-    Beispiel: "Rechnung 2026-Spruenge-Nr. 21 - Mellenthin vom 9.5. bis 12.5.2026 - Oliver Uhlmann"
-    """
-    purpose = f"Rechnung {invoice.created_at.year}-Spruenge-Nr. {invoice.seq_number or invoice.id}"
-    if airfield:
-        purpose += f" - {airfield}"
-    if start_date and end_date:
-        purpose += f" vom {start_date.strftime('%d.%m.%Y')} bis {end_date.strftime('%d.%m.%Y')}"
-    purpose += f" - {invoice.person.full_name}"
-    return purpose

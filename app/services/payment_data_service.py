@@ -160,11 +160,18 @@ def format_invoice_number_key(invoice: Any) -> str:
     return f"{invoice_year_of(invoice)}-{int(invoice.seq_number)}"
 
 
+def invoice_sort_value_from(year: int | None, number: int | None) -> int:
+    """Numerischer Sortierwert aus (Rechnungsjahr, Nummer); ohne Nummer 0."""
+    if not year or not number:
+        return 0
+    return int(year) * 1_000_000_000 + int(number)
+
+
 def invoice_sort_value(invoice: Any, number: int | None = None) -> int:
     """Numerischer Sortierwert (invoice_year, Nummer): 2027-1 liegt hinter 2026-224."""
     if number is None:
         number = getattr(invoice, "seq_number", None)
-    return invoice_year_of(invoice) * 1_000_000_000 + int(number or 0)
+    return invoice_sort_value_from(invoice_year_of(invoice), number) if number else invoice_year_of(invoice) * 1_000_000_000
 
 
 def build_invoice_payment_purpose(invoice: "Invoice", doc_label: str = "Rechnung", invoice_number: int | None = None) -> str:

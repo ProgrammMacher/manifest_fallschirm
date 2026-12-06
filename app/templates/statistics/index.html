@@ -489,7 +489,7 @@
             <th class="sortable text-end col-vat{% if not show_col_vat %} d-none{% endif %}" data-type="price">MwSt</th>
             <th class="sortable text-end col-vatrate{% if not show_col_vatrate %} d-none{% endif %}" data-type="number">MwSt‑Satz</th>
             <th class="sortable col-payment{% if not show_col_payment %} d-none{% endif %}" data-type="text">Zahlart / Zahlungsstatus</th>
-            <th class="sortable col-invoice-number{% if not show_col_invoice_number %} d-none{% endif %}" data-type="text">Rechnungsnummer</th>
+            <th class="sortable col-invoice-number{% if not show_col_invoice_number %} d-none{% endif %}" data-type="number">Rechnungsnummer</th>
             <th class="sortable text-end col-gross{% if not show_col_gross %} d-none{% endif %}" data-type="price">Brutto</th>
           </tr>
         </thead>
@@ -525,7 +525,7 @@
                 <div class="small text-muted">{{ r.invoice_status }}</div>
               {% endif %}
             </td>
-            <td class="col-invoice-number{% if not show_col_invoice_number %} d-none{% endif %}">
+            <td class="col-invoice-number{% if not show_col_invoice_number %} d-none{% endif %}" data-sort-value="{{ r.invoice_sort|default(0) }}">
               {{ r.invoice_number if r.invoice_number else "–" }}
             </td>
             <td class="text-end col-gross{% if not show_col_gross %} d-none{% endif %}">
@@ -756,6 +756,11 @@
 ------------------------- */
 (function () {
 
+  // Zellen mit data-sort-value (z. B. Rechnungsnummer: Jahr + Nummer) sortieren numerisch danach.
+  function cellSortText(cell) {
+    return cell.dataset.sortValue !== undefined ? cell.dataset.sortValue : cell.innerText;
+  }
+
   function parseValue(text, type) {
     text = (text || "").trim();
 
@@ -792,8 +797,8 @@
       const type = th.dataset.type || "text";
 
       rows.sort((a, b) => {
-        const A = parseValue(a.children[idx].innerText, type);
-        const B = parseValue(b.children[idx].innerText, type);
+        const A = parseValue(cellSortText(a.children[idx]), type);
+        const B = parseValue(cellSortText(b.children[idx]), type);
         return asc ? (A > B ? 1 : -1) : (A < B ? 1 : -1);
       });
 

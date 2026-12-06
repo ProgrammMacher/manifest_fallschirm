@@ -66,6 +66,13 @@ def _image_to_data_uri(image_path: str) -> Optional[str]:
         return None
 
 
+def _local_now_naive() -> datetime:
+    """Aktuelle lokale Rechnerzeit als naive datetime (Speicherformat der DB), niemals UTC."""
+    from app import now_local
+
+    return now_local().replace(tzinfo=None)
+
+
 def _invoice_payment_label(payment_method: str | None) -> str:
     """Übersetzt payment_method-Code in lesbaren Label."""
     mapping = {
@@ -1471,7 +1478,8 @@ class BillingService:
             # ✅ Neue Entwurfs-Rechnung erzeugen
             invoice = Invoice(
                 person_id=person_id,
-                created_at=datetime.utcnow(),
+                # Lokale Rechnerzeit (Rechnungsdatum), kein UTC.
+                created_at=_local_now_naive(),
                 total_amount=Decimal("0.00"),
                 stage="draft",  # ✅ Entwurf
                 billing_address_name=billing_address_name,
@@ -1582,7 +1590,8 @@ class BillingService:
 
             invoice = Invoice(
                 person_id=person_id,
-                created_at=datetime.utcnow(),
+                # Lokale Rechnerzeit (Rechnungsdatum), kein UTC.
+                created_at=_local_now_naive(),
                 service_date=service_date,
                 manual_title=(manual_title or "").strip() or "Manuelle Positionen",
                 total_amount=Decimal("0.00"),

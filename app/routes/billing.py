@@ -368,96 +368,6 @@ def _make_qr_data_uri(payload: str) -> str:
     return f"data:image/png;base64,{b64}"
 
 
-def _short_airfield_place(name: str) -> str:
-    """Extrahiert aus Flugplatznamen moeglichst den Ortsanteil fuer den Verwendungszweck."""
-    raw = (name or "").strip()
-    if not raw:
-        return ""
-
-    lowered = raw.lower()
-    prefixes = (
-        "flugplatz ",
-        "flugfeld ",
-        "airfield ",
-        "airport ",
-        "dz ",
-        "dropzone ",
-    )
-    for prefix in prefixes:
-        if lowered.startswith(prefix):
-            raw = raw[len(prefix):].strip(" -")
-            break
-
-    for sep in (" - ", " / ", ", ", "("):
-        if sep in raw:
-            raw = raw.split(sep, 1)[0].strip()
-            break
-
-    # Gewuenscht: nur der Ortsname bis zum ersten Leerzeichen.
-    raw = raw.split()[0] if raw.split() else ""
-
-    return raw
-
-
-def _invoice_airfield_and_date_range(invoice: Invoice):
-    """Liest Flugplatz und Datumsbereich aus den in der Rechnung enthaltenen Spruengen."""
-    airfields = set()
-    jump_dates = []
-
-    for item in list(getattr(invoice, "items", []) or []):
-        le = getattr(item, "load_entry", None)
-        ld = getattr(le, "load", None) if le else None
-        if not ld:
-            continue
-
-        airfield = getattr(ld, "airfield", None)
-        airfield_name = getattr(airfield, "name", "") if airfield else ""
-        short_name = _short_airfield_place(airfield_name)
-        if short_name:
-            airfields.add(short_name)
-
-        dt_value = getattr(ld, "actual_time", None) or getattr(ld, "scheduled_time", None) or getattr(ld, "created_at", None)
-        if dt_value:
-            jump_dates.append(dt_value.date())
-
-    airfield_text = ""
-    if len(airfields) == 1:
-        airfield_text = next(iter(airfields))
-    elif len(airfields) > 1:
-        airfield_text = "mehrere Orte"
-
-    start_date = min(jump_dates) if jump_dates else None
-    end_date = max(jump_dates) if jump_dates else None
-    return airfield_text, start_date, end_date
-
-
-def _format_purpose_date_range(start_date, end_date) -> str:
-    if not start_date or not end_date:
-        return ""
-    if start_date == end_date:
-        return f"vom {start_date.day}.{start_date.month}.{start_date.year}"
-    if start_date.year == end_date.year:
-        return (
-            f"vom {start_date.day}.{start_date.month}. bis "
-            f"{end_date.day}.{end_date.month}.{end_date.year}"
-        )
-    return (
-        f"vom {start_date.day}.{start_date.month}.{start_date.year} bis "
-        f"{end_date.day}.{end_date.month}.{end_date.year}"
-    )
-
-
-def _invoice_display_number(invoice: Invoice) -> int:
-    """Einheitliche Rechnungsnummer fuer Anzeige/Zweck (seq_number bevorzugt)."""
-    seq = getattr(invoice, "seq_number", None)
-    try:
-        if seq is not None:
-            return int(seq)
-    except Exception:
-        pass
-    return int(getattr(invoice, "id", 0) or 0)
-
-
 def _invoice_document_label(invoice: Invoice | None) -> str:
     try:
         total_amount = Decimal(str(getattr(invoice, "total_amount", 0) or 0))
@@ -724,7 +634,14 @@ def _parse_invoice_list_filters(args) -> dict:
     if invoice_source not in allowed_invoice_source:
         invoice_source = "all"
 
+    # Rechnungsjahr (= Finalisierungsjahr, Spalte invoice_year); ungueltige Werte werden ignoriert.
+    invoice_year = None
+    invoice_year_raw = (args.get("invoice_year") or "").strip()
+    if invoice_year_raw.isdigit() and 1900 <= int(invoice_year_raw) <= 9999:
+        invoice_year = int(invoice_year_raw)
+
     return {
+        "invoice_year": invoice_year,
         "invoice_source": invoice_source,
         "person_id": person_id,
         "person": (args.get("person") or "").strip(),
@@ -1473,6 +1390,52 @@ def _invoice_list_person_display(invoice: Invoice | None) -> str:
     person = getattr(invoice, "person", None)
     return ((person.full_name or "") if person else "").strip()
 
+_SEARCH_YEAR_NUMBER = re.compile(r"^(\d{4})-(\d{1,9})$")
+_SEARCH_NUMBER = re.compile(r"^#?(\d{1,9})$")
+
+
+def _invoice_text_matches(invoice: Invoice, text_query: str) -> bool:
+    """Volltextsuche der Rechnungsliste.
+
+    - `2026-193`: exakt Rechnungsjahr 2026 und Nummer 193 (nicht 1930).
+    - `193` oder `#193`: exakt Nummer 193 (oder Rechnungsjahr 193 -> nur bei 4-stelligem Jahr),
+      zusaetzlich Treffer in Person/Bezahlart.
+    - sonstiger Text (z. B. `manuell`, `Beitragsrechnung`, `2026-Sprünge #193`, Name):
+      Teilstring im Anzeige-Label, Personenname oder Bezahlart.
+    """
+    query = (text_query or "").strip().casefold()
+    if not query:
+        return True
+
+    year = invoice_year_of(invoice)
+    number = getattr(invoice, "seq_number", None)
+
+    by_year_number = _SEARCH_YEAR_NUMBER.match(query)
+    if by_year_number:
+        return (
+            number is not None
+            and year == int(by_year_number.group(1))
+            and int(number) == int(by_year_number.group(2))
+        )
+
+    person_and_payment = " ".join([
+        _invoice_list_person_display(invoice),
+        _invoice_payment_label(getattr(invoice, "payment_method", None)),
+    ]).casefold()
+
+    by_number = _SEARCH_NUMBER.match(query)
+    if by_number:
+        value = int(by_number.group(1))
+        if number is not None and int(number) == value:
+            return True
+        if len(by_number.group(1)) == 4 and not query.startswith("#") and year == value:
+            return True
+        return query in person_and_payment
+
+    search_text = " ".join([_invoice_number_label(invoice), person_and_payment]).casefold()
+    return query in search_text
+
+
 def _invoice_matches_filters(invoice: Invoice, filters: dict | None) -> bool:
     if not filters:
         return True
@@ -1531,23 +1494,8 @@ def _invoice_matches_filters(invoice: Invoice, filters: dict | None) -> bool:
     if content_status and content_status not in _invoice_content_status_codes(invoice):
         return False
 
-    if text_query:
-        invoice_label = ""
-        if getattr(invoice, "created_at", None):
-            if invoice.document_type == "membership":
-                invoice_label = (
-                    f"{invoice.created_at.strftime('%Y')}-Beitragsrechnung "
-                    f"{invoice.membership_year} #{_invoice_display_number(invoice)}"
-                )
-            else:
-                invoice_label = f"{invoice.created_at.strftime('%Y')}-Sprünge #{_invoice_display_number(invoice)}"
-        search_text = " ".join([
-            invoice_label,
-            _invoice_list_person_display(invoice),
-            _invoice_payment_label(getattr(invoice, "payment_method", None)),
-        ]).casefold()
-        if text_query not in search_text:
-            return False
+    if text_query and not _invoice_text_matches(invoice, text_query):
+        return False
 
     return True
 
@@ -1726,6 +1674,8 @@ def _build_invoice_filter_labels(filters: dict | None) -> list[str]:
         labels.append(f"E-Mail: {email_map.get(filters['email'], filters['email'])}")
     if filters.get("content_status"):
         labels.append(f"Inhaltsstatus: {_invoice_content_status_label(filters['content_status'])}")
+    if filters.get("invoice_year"):
+        labels.append(f"Rechnungsjahr: {filters['invoice_year']}")
     if (filters.get("sort") or "inv_desc") != "inv_desc":
         labels.append(f"Sortierung: {filters['sort']}")
     return labels
@@ -1970,10 +1920,9 @@ def membership_create():
             continue
         session["membership_vat_rate"] = format(vat_rate.normalize(), "f")
         name = invoice.person.full_name
-        number = _invoice_display_number_for_detail(invoice)
         flash(
             f"Entwurf für Beitragsrechnung {year} für {name} erstellt "
-            f"(Vorschau #{number}).",
+            f"(Vorschau {_invoice_number_label(invoice)}).",
             "success",
         )
     return redirect(url_for("billing.membership_overview", year=year))
@@ -4269,7 +4218,7 @@ def _membership_save_and_send_one(invoice_id: int, year: int) -> tuple[str, str]
             saved_now = True
         elif invoice.stage != "final":
             raise ValueError("Der Beleg hat einen unerwarteten Status.")
-        label = f"Beitragsrechnung #{invoice.seq_number}"
+        label = _invoice_number_label(invoice)
         person_name = invoice.person.full_name if invoice.person else ""
         label = f"{label} ({person_name})" if person_name else label
         if invoice.email_sent_ok or _invoice_email_status(invoice) == "pending":
@@ -5551,6 +5500,26 @@ def _build_invoice_list_context(
         Invoice.stage == "final"
     )
 
+    # Rechnungsjahr-Filter (invoice_year = Finalisierungsjahr); wirkt auf Liste, PDF, CSV, XLSX.
+    selected_invoice_year = (filters or {}).get("invoice_year")
+    if selected_invoice_year is not None:
+        q = q.filter(Invoice.invoice_year == int(selected_invoice_year))
+
+    available_invoice_years = [
+        int(row[0])
+        for row in (
+            db.session.query(Invoice.invoice_year)
+            .filter(
+                Invoice.is_deleted.is_(False),
+                Invoice.stage == "final",
+                Invoice.invoice_year.isnot(None),
+            )
+            .distinct()
+            .order_by(Invoice.invoice_year.desc())
+            .all()
+        )
+    ]
+
     if invoice_start_dt is not None:
         q = q.filter(Invoice.created_at.isnot(None), Invoice.created_at >= invoice_start_dt)
     if invoice_end_dt is not None:
@@ -5759,6 +5728,7 @@ def _build_invoice_list_context(
     return {
         "invoices": invoices,
         "invoice_display_number": _invoice_display_number_for_detail,
+        "available_invoice_years": available_invoice_years,
         "period": period,
         "filters": filters or {},
         "active_filter_labels": active_filter_labels,
@@ -5787,6 +5757,45 @@ def _build_invoice_list_context(
         "can_execute_sepa_export": _can_manage_sepa_exports(),
         "is_dev_mode": is_dev_mode(),
     }
+
+
+_EXPORT_PERIOD_SLUGS = {
+    "all": "alle",
+    "today": "heute",
+    "week": "woche",
+    "month": "monat",
+    "year": "jahr",
+    "range": "zeitraum",
+}
+
+
+def _invoice_export_filename(
+    prefix: str,
+    extension: str,
+    period: str,
+    from_str: str,
+    to_str: str,
+    filters: dict | None,
+    generated_at: datetime,
+) -> str:
+    """Dateiname der Rechnungsexporte (PDF/CSV/XLSX).
+
+    `<Praefix>_<Zeitraum>[_RJ<Rechnungsjahr>]_<JJJJ_MM_TT_HH_MM>.<ext>`; Zeitstempel in lokaler Zeit.
+    """
+    period_slug = _EXPORT_PERIOD_SLUGS.get(period, "alle")
+    if period == "range" and (from_str or to_str):
+        from_part = from_str.replace("-", "_") if from_str else "offen"
+        to_part = to_str.replace("-", "_") if to_str else "offen"
+        period_part = f"{period_slug}_{from_part}-{to_part}"
+    else:
+        period_part = period_slug
+
+    year_part = ""
+    invoice_year = (filters or {}).get("invoice_year")
+    if invoice_year:
+        year_part = f"_RJ{int(invoice_year)}"
+
+    return f"{prefix}_{period_part}{year_part}_{generated_at.strftime('%Y_%m_%d_%H_%M')}.{extension}"
 
 
 @bp.route("/invoices/pdf")
@@ -5832,26 +5841,14 @@ def invoice_list_pdf():
         flash(pdf_error, "danger")
         return redirect(url_for("billing.invoice_list", **request.args.to_dict(flat=True)))
 
-    period_slug_map = {
-        "all": "alle",
-        "today": "heute",
-        "week": "woche",
-        "month": "monat",
-        "year": "jahr",
-        "range": "zeitraum",
-    }
-    period_slug = period_slug_map.get(period, "alle")
-
-    if period == "range" and (from_str or to_str):
-        from_part = from_str.replace("-", "_") if from_str else "offen"
-        to_part = to_str.replace("-", "_") if to_str else "offen"
-        period_part = f"{period_slug}_{from_part}-{to_part}"
-    else:
-        period_part = period_slug
-
-    filename = (
-        f"Abrechnung_Rechnungsuebersicht_{period_part}_"
-        f"{generated_at_local.strftime('%Y_%m_%d_%H_%M')}.pdf"
+    filename = _invoice_export_filename(
+        "Abrechnung_Rechnungsuebersicht",
+        "pdf",
+        period,
+        from_str,
+        to_str,
+        filters,
+        generated_at_local,
     )
 
     response = make_response(pdf_bytes)
@@ -5920,8 +5917,9 @@ def invoice_list_csv():
     writer.writerow(["Noch nicht fakturiert", _fmt(ctx["sum_billable_uninvoiced"])])
     writer.writerow(["GESAMTSUMME abrechenbar", _fmt(ctx["sum_total"])])
 
-    generated_at = now_berlin().strftime("%Y_%m_%d_%H_%M")
-    filename = f"Rechnungsuebersicht_{period}_{generated_at}.csv"
+    filename = _invoice_export_filename(
+        "Rechnungsuebersicht", "csv", period, from_str, to_str, filters, now_berlin()
+    )
 
     response = make_response(output.getvalue().encode("utf-8-sig"))
     response.headers["Content-Type"] = "text/csv; charset=utf-8"
@@ -6047,12 +6045,20 @@ def invoice_list_xlsx():
     for i, w in enumerate(col_widths, 1):
         ws.column_dimensions[get_column_letter(i)].width = w
 
+    # Komfort: Kopfzeile fixieren und Autofilter ueber der Tabelle (nur Rechnungszeilen,
+    # nicht die Zusammenfassung darunter).
+    ws.freeze_panes = "A2"
+    invoice_rows_count = len(ctx["invoices"])
+    if invoice_rows_count:
+        ws.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{1 + invoice_rows_count}"
+
     excel_bytes = io.BytesIO()
     wb.save(excel_bytes)
     excel_bytes.seek(0)
 
-    generated_at = now_berlin().strftime("%Y_%m_%d_%H_%M")
-    filename = f"Rechnungsuebersicht_{period}_{generated_at}.xlsx"
+    filename = _invoice_export_filename(
+        "Rechnungsuebersicht", "xlsx", period, from_str, to_str, filters, now_berlin()
+    )
 
     response = make_response(excel_bytes.read())
     response.headers["Content-Type"] = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"

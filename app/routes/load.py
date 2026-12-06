@@ -45,7 +45,7 @@ from app.models.pricing_special_status import PricingSpecialStatus
 from app.services.billing_service import BillingService, _image_to_data_uri, _invoice_payment_label
 from app.services.display_service import generate_qr_png_buffer, build_display_qr_url
 from app.services.pdf_service import generate_pdf_from_html
-from app.services.payment_data_service import compose_invoice_label
+from app.services.payment_data_service import compose_invoice_label, invoice_sort_value_from
 from app.services.block_color_palette import BLOCK_COLOR_PALETTES
 from app.services.load_rules import (
     CompleteLoadValidationResult,
@@ -3063,6 +3063,11 @@ def _build_manual_invoice_item_rows(args) -> list[dict]:
                 "invoice_status": invoice_status,
                 "payment_method": payment_label,
                 "invoice_number": invoice_label,
+                "invoice_year": getattr(inv, "invoice_year", None) or "",
+                "invoice_seq": getattr(inv, "seq_number", None) if getattr(inv, "seq_number", None) is not None else "",
+                "invoice_sort": invoice_sort_value_from(
+                    getattr(inv, "invoice_year", None), getattr(inv, "seq_number", None)
+                ),
                 "gross": str(gross),
                 "net": str(net),
                 "vat": str(vat),
@@ -3153,6 +3158,9 @@ def _build_invoice_info_by_entry(entry_ids: list[int]) -> dict[int, dict[str, ob
             "invoice_number": _invoice_number_label(
                 invoice_year, seq_number, created_at, document_type, membership_year
             ),
+            "invoice_year": invoice_year if seq_number is not None else "",
+            "invoice_seq": seq_number if seq_number is not None else "",
+            "invoice_sort": invoice_sort_value_from(invoice_year, seq_number),
             "gross": Decimal(str(item_gross or "0.00")),
             "net": Decimal(str(item_net or "0.00")),
             "vat": Decimal(str(item_vat or "0.00")),
@@ -3217,6 +3225,9 @@ def _build_invoice_info_by_person(person_ids: list[int]) -> dict[int, dict[str, 
             "invoice_number": _invoice_number_label(
                 invoice_year, seq_number, created_at, document_type, membership_year
             ),
+            "invoice_year": invoice_year if seq_number is not None else "",
+            "invoice_seq": seq_number if seq_number is not None else "",
+            "invoice_sort": invoice_sort_value_from(invoice_year, seq_number),
         }
 
     return invoice_info
@@ -3320,6 +3331,8 @@ def _iter_export_rows(loads: list[Load], args):
                 "invoice_status": entry_invoice_info.get("invoice_status", "offen"),
                 "payment_method": entry_invoice_info.get("payment_method", ""),
                 "invoice_number": entry_invoice_info.get("invoice_number", _invoice_number_missing_label()),
+                "invoice_year": entry_invoice_info.get("invoice_year", ""),
+                "invoice_seq": entry_invoice_info.get("invoice_seq", ""),
                 "gross": str(gross),
                 "net": str(_money(net)),
                 "vat": str(_money(vat)),
@@ -3358,6 +3371,8 @@ def _iter_export_rows(loads: list[Load], args):
             "invoice_status": _xinv.get("invoice_status", ""),
             "payment_method": _xinv.get("payment_method", ""),
             "invoice_number": _xinv.get("invoice_number", ""),
+            "invoice_year": _xinv.get("invoice_year", ""),
+            "invoice_seq": _xinv.get("invoice_seq", ""),
             "gross": str(x.get("gross", Decimal("0.00"))),
             "net": str(x.get("net", Decimal("0.00"))),
             "vat": str(x.get("vat", Decimal("0.00"))),
@@ -3619,6 +3634,7 @@ def _build_statistics_context(args):
                 "status_codes": [((getattr(e, "status_code", "") or "").strip())] if (getattr(e, "status_code", "") or "").strip() else [],
                 "payment_method": invoice_info_by_entry.get(int(getattr(e, "id", 0) or 0), {}).get("payment_method", ""),
                 "invoice_number": invoice_info_by_entry.get(int(getattr(e, "id", 0) or 0), {}).get("invoice_number", _invoice_number_missing_label()),
+                "invoice_sort": invoice_info_by_entry.get(int(getattr(e, "id", 0) or 0), {}).get("invoice_sort", 0),
                 "height_m": getattr(e, "height_m", None),
                 "price_gross": gross,
                 "price_net": _money(net),
@@ -3645,6 +3661,7 @@ def _build_statistics_context(args):
             "status_codes": list(row.get("status_codes") or []),
             "payment_method": row.get("payment_method", ""),
             "invoice_number": row.get("invoice_number", _invoice_number_missing_label()),
+            "invoice_sort": row.get("invoice_sort", 0),
             "height_m": None,
             "price_gross": Decimal(str(row.get("gross") or "0.00")),
             "price_net": Decimal(str(row.get("net") or "0.00")),
@@ -3905,7 +3922,9 @@ STATISTICS_EXPORT_HEADERS_DE = {
     "gear_rental": "Schirmmiete",
     "invoice_status": "Rechnungsstatus",
     "payment_method": "Zahlart",
-    "invoice_number": "Rechnungsnummer",
+    "invoice_year": "Rechnungsjahr",
+    "invoice_seq": "Rechnungsnummer",
+    "invoice_number": "Rechnung (Anzeige)",
 
     "gross": "Brutto",
     "net": "Netto",
@@ -3925,7 +3944,7 @@ def statistics_export_csv():
         "airfield", "aircraft", "height_m", "fuel_required",
         "entry_id", "person_id", "person_name", "status_code", "entry_height_m", "gear_rental",
         "invoice_status", "payment_method",
-        "invoice_number",
+        "invoice_year", "invoice_seq", "invoice_number",
         "gross", "net", "vat", "vat_rate",
     ]
 
@@ -4008,7 +4027,7 @@ def statistics_export_csv():
         output,
         mimetype="text/csv; charset=utf-8",
         as_attachment=True,
-        download_name="statistik_loads_completed.csv",
+        download_name=f"statistik_loads_completed_{now_local().strftime('%Y_%m_%d_%H_%M')}.csv",
     )
 
 
@@ -4035,7 +4054,7 @@ def statistics_export_xlsx():
         "airfield", "aircraft", "height_m", "fuel_required",
         "person_id", "person_name", "status_code", "entry_height_m", "gear_rental",
         "invoice_status", "payment_method",
-        "invoice_number",
+        "invoice_year", "invoice_seq", "invoice_number",
         "gross", "net", "vat", "vat_rate",
     ]
 
@@ -4059,7 +4078,9 @@ def statistics_export_xlsx():
         "gear_rental":    13,
         "invoice_status": 16,
         "payment_method": 28,
-        "invoice_number": 22,
+        "invoice_year":     14,
+        "invoice_seq":      17,
+        "invoice_number": 34,
         "gross":          13,
         "net":            13,
         "vat":            12,
@@ -4069,7 +4090,7 @@ def statistics_export_xlsx():
     # Spalten
     PRICE_COLS    = {"gross", "net", "vat"}
     VAT_RATE_COLS = {"vat_rate"}
-    INT_COLS      = {"load_id", "load_number", "person_id"}
+    INT_COLS      = {"load_id", "load_number", "person_id", "invoice_year", "invoice_seq"}
     PERSON_NAME_COL_IDX = columns.index("person_name") + 1
     STATUS_CODE_COL_IDX = columns.index("status_code") + 1
 
@@ -4201,7 +4222,7 @@ def statistics_export_xlsx():
         bio,
         mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         as_attachment=True,
-        download_name="statistik_loads_completed.xlsx",
+        download_name=f"statistik_loads_completed_{now_local().strftime('%Y_%m_%d_%H_%M')}.xlsx",
     )
 
 # ============================================================

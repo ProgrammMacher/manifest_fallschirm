@@ -19,6 +19,7 @@
   {% set f_email = (filters.get('email') or '') if filters else '' %}
   {% set f_content_status = (filters.get('content_status') or '') if filters else '' %}
   {% set f_invoice_source = (filters.get('invoice_source') or 'all') if filters else 'all' %}
+  {% set f_invoice_year = (filters.get('invoice_year') or '') if filters else '' %}
   {% set f_sort = (filters.get('sort') or 'inv_desc') if filters else 'inv_desc' %}
   {% set f_delta_scope = delta_scope|default('visible') %}
   {% set load_from = from_date|default(request.args.get('from', '')) %}
@@ -31,7 +32,7 @@
     <a href="{{ url_for('billing.overview') }}" class="btn btn-outline-secondary">
       <i class="bi bi-arrow-left"></i> Zur Abrechnungsübersicht
     </a>
-     <a href="{{ url_for('billing.invoice_list_pdf', period=period, from_date=load_from, to_date=load_to, invoice_from=invoice_from, invoice_to=invoice_to, person=f_person, person_id=f_person_id, text=f_text, status=f_status, payment=f_payment, email=f_email, content_status=f_content_status, invoice_source=f_invoice_source, sort=f_sort, delta_scope=f_delta_scope) }}"
+     <a href="{{ url_for('billing.invoice_list_pdf', period=period, from_date=load_from, to_date=load_to, invoice_from=invoice_from, invoice_to=invoice_to, person=f_person, person_id=f_person_id, text=f_text, status=f_status, payment=f_payment, email=f_email, content_status=f_content_status, invoice_year=f_invoice_year, invoice_source=f_invoice_source, sort=f_sort, delta_scope=f_delta_scope) }}"
        id="invoiceListPdfLink"
        data-base-href="{{ url_for('billing.invoice_list_pdf') }}"
        data-period="{{ period }}"
@@ -43,7 +44,7 @@
        class="btn btn-outline-danger">
       <i class="bi bi-file-earmark-pdf"></i> PDF
     </a>
-     <a href="{{ url_for('billing.invoice_list_csv', period=period, from=load_from, to=load_to, invoice_from=invoice_from, invoice_to=invoice_to, person=f_person, person_id=f_person_id, text=f_text, status=f_status, payment=f_payment, email=f_email, content_status=f_content_status, invoice_source=f_invoice_source, sort=f_sort, delta_scope=f_delta_scope) }}"
+     <a href="{{ url_for('billing.invoice_list_csv', period=period, from=load_from, to=load_to, invoice_from=invoice_from, invoice_to=invoice_to, person=f_person, person_id=f_person_id, text=f_text, status=f_status, payment=f_payment, email=f_email, content_status=f_content_status, invoice_year=f_invoice_year, invoice_source=f_invoice_source, sort=f_sort, delta_scope=f_delta_scope) }}"
        id="invoiceListCsvLink"
        data-base-href="{{ url_for('billing.invoice_list_csv') }}"
        data-period="{{ period }}"
@@ -54,7 +55,7 @@
        class="btn btn-outline-success">
       <i class="bi bi-filetype-csv"></i> CSV
     </a>
-     <a href="{{ url_for('billing.invoice_list_xlsx', period=period, from=load_from, to=load_to, invoice_from=invoice_from, invoice_to=invoice_to, person=f_person, person_id=f_person_id, text=f_text, status=f_status, payment=f_payment, email=f_email, content_status=f_content_status, invoice_source=f_invoice_source, sort=f_sort, delta_scope=f_delta_scope) }}"
+     <a href="{{ url_for('billing.invoice_list_xlsx', period=period, from=load_from, to=load_to, invoice_from=invoice_from, invoice_to=invoice_to, person=f_person, person_id=f_person_id, text=f_text, status=f_status, payment=f_payment, email=f_email, content_status=f_content_status, invoice_year=f_invoice_year, invoice_source=f_invoice_source, sort=f_sort, delta_scope=f_delta_scope) }}"
        id="invoiceListXlsxLink"
        data-base-href="{{ url_for('billing.invoice_list_xlsx') }}"
        data-period="{{ period }}"
@@ -76,11 +77,11 @@
     <h2 class="fw-bold mb-0">Rechnungen</h2>
      <div class="btn-group btn-group-sm mt-2" role="group" aria-label="Rechnungsquelle">
       <a class="btn {% if f_invoice_source == 'all' %}btn-primary{% else %}btn-outline-primary{% endif %}"
-        href="{{ url_for('billing.invoice_list', period=period, from=load_from, to=load_to, invoice_from=invoice_from, invoice_to=invoice_to, person=f_person, person_id=f_person_id, text=f_text, status=f_status, payment=f_payment, email=f_email, content_status=f_content_status, invoice_source='all', sort=f_sort, delta_scope=f_delta_scope) }}">Alle</a>
+        href="{{ url_for('billing.invoice_list', period=period, from=load_from, to=load_to, invoice_from=invoice_from, invoice_to=invoice_to, person=f_person, person_id=f_person_id, text=f_text, status=f_status, payment=f_payment, email=f_email, content_status=f_content_status, invoice_year=f_invoice_year, invoice_source='all', sort=f_sort, delta_scope=f_delta_scope) }}">Alle</a>
       <a class="btn {% if f_invoice_source == 'loads' %}btn-primary{% else %}btn-outline-primary{% endif %}"
-        href="{{ url_for('billing.invoice_list', period=period, from=load_from, to=load_to, invoice_from=invoice_from, invoice_to=invoice_to, person=f_person, person_id=f_person_id, text=f_text, status=f_status, payment=f_payment, email=f_email, content_status=f_content_status, invoice_source='loads', sort=f_sort, delta_scope=f_delta_scope) }}">Loads</a>
+        href="{{ url_for('billing.invoice_list', period=period, from=load_from, to=load_to, invoice_from=invoice_from, invoice_to=invoice_to, person=f_person, person_id=f_person_id, text=f_text, status=f_status, payment=f_payment, email=f_email, content_status=f_content_status, invoice_year=f_invoice_year, invoice_source='loads', sort=f_sort, delta_scope=f_delta_scope) }}">Loads</a>
       <a class="btn {% if f_invoice_source == 'manual' %}btn-primary{% else %}btn-outline-primary{% endif %}"
-        href="{{ url_for('billing.invoice_list', period=period, from=load_from, to=load_to, invoice_from=invoice_from, invoice_to=invoice_to, person=f_person, person_id=f_person_id, text=f_text, status=f_status, payment=f_payment, email=f_email, content_status=f_content_status, invoice_source='manual', sort=f_sort, delta_scope=f_delta_scope) }}">Manuelle Rechnungen</a>
+        href="{{ url_for('billing.invoice_list', period=period, from=load_from, to=load_to, invoice_from=invoice_from, invoice_to=invoice_to, person=f_person, person_id=f_person_id, text=f_text, status=f_status, payment=f_payment, email=f_email, content_status=f_content_status, invoice_year=f_invoice_year, invoice_source='manual', sort=f_sort, delta_scope=f_delta_scope) }}">Manuelle Rechnungen</a>
      </div>
     <div class="text-muted fw-semibold mt-1">Filter nach Load-Datum</div>
   </div>
@@ -91,27 +92,27 @@
   <div class="mb-2">
     <div class="btn-group mb-1" role="group" aria-label="Zeitraum">
       <a class="btn btn-sm {% if period == 'all' %}btn-primary{% else %}btn-outline-primary{% endif %}"
-        href="{{ url_for('billing.invoice_list', period='all', invoice_from=invoice_from, invoice_to=invoice_to, person=f_person, person_id=f_person_id, text=f_text, status=f_status, payment=f_payment, email=f_email, content_status=f_content_status, invoice_source=f_invoice_source, sort=f_sort, delta_scope=f_delta_scope) }}">
+        href="{{ url_for('billing.invoice_list', period='all', invoice_from=invoice_from, invoice_to=invoice_to, person=f_person, person_id=f_person_id, text=f_text, status=f_status, payment=f_payment, email=f_email, content_status=f_content_status, invoice_year=f_invoice_year, invoice_source=f_invoice_source, sort=f_sort, delta_scope=f_delta_scope) }}">
         Alle
       </a>
 
       <a class="btn btn-sm {% if period == 'today' %}btn-primary{% else %}btn-outline-primary{% endif %}"
-        href="{{ url_for('billing.invoice_list', period='today', invoice_from=invoice_from, invoice_to=invoice_to, person=f_person, person_id=f_person_id, text=f_text, status=f_status, payment=f_payment, email=f_email, content_status=f_content_status, invoice_source=f_invoice_source, sort=f_sort, delta_scope=f_delta_scope) }}">
+        href="{{ url_for('billing.invoice_list', period='today', invoice_from=invoice_from, invoice_to=invoice_to, person=f_person, person_id=f_person_id, text=f_text, status=f_status, payment=f_payment, email=f_email, content_status=f_content_status, invoice_year=f_invoice_year, invoice_source=f_invoice_source, sort=f_sort, delta_scope=f_delta_scope) }}">
         Heute
       </a>
 
       <a class="btn btn-sm {% if period == 'week' %}btn-primary{% else %}btn-outline-primary{% endif %}"
-        href="{{ url_for('billing.invoice_list', period='week', invoice_from=invoice_from, invoice_to=invoice_to, person=f_person, person_id=f_person_id, text=f_text, status=f_status, payment=f_payment, email=f_email, content_status=f_content_status, invoice_source=f_invoice_source, sort=f_sort, delta_scope=f_delta_scope) }}">
+        href="{{ url_for('billing.invoice_list', period='week', invoice_from=invoice_from, invoice_to=invoice_to, person=f_person, person_id=f_person_id, text=f_text, status=f_status, payment=f_payment, email=f_email, content_status=f_content_status, invoice_year=f_invoice_year, invoice_source=f_invoice_source, sort=f_sort, delta_scope=f_delta_scope) }}">
         Woche (KW {{ "%02d"|format(kw) }})
       </a>
 
       <a class="btn btn-sm {% if period == 'month' %}btn-primary{% else %}btn-outline-primary{% endif %}"
-        href="{{ url_for('billing.invoice_list', period='month', invoice_from=invoice_from, invoice_to=invoice_to, person=f_person, person_id=f_person_id, text=f_text, status=f_status, payment=f_payment, email=f_email, content_status=f_content_status, invoice_source=f_invoice_source, sort=f_sort, delta_scope=f_delta_scope) }}">
+        href="{{ url_for('billing.invoice_list', period='month', invoice_from=invoice_from, invoice_to=invoice_to, person=f_person, person_id=f_person_id, text=f_text, status=f_status, payment=f_payment, email=f_email, content_status=f_content_status, invoice_year=f_invoice_year, invoice_source=f_invoice_source, sort=f_sort, delta_scope=f_delta_scope) }}">
         Monat
       </a>
 
       <a class="btn btn-sm {% if period == 'year' %}btn-primary{% else %}btn-outline-primary{% endif %}"
-        href="{{ url_for('billing.invoice_list', period='year', invoice_from=invoice_from, invoice_to=invoice_to, person=f_person, person_id=f_person_id, text=f_text, status=f_status, payment=f_payment, email=f_email, content_status=f_content_status, invoice_source=f_invoice_source, sort=f_sort, delta_scope=f_delta_scope) }}">
+        href="{{ url_for('billing.invoice_list', period='year', invoice_from=invoice_from, invoice_to=invoice_to, person=f_person, person_id=f_person_id, text=f_text, status=f_status, payment=f_payment, email=f_email, content_status=f_content_status, invoice_year=f_invoice_year, invoice_source=f_invoice_source, sort=f_sort, delta_scope=f_delta_scope) }}">
         Jahr {{ year_now }}
       </a>
     </div>
@@ -127,6 +128,7 @@
       <input type="hidden" name="payment" value="{{ f_payment }}">
       <input type="hidden" name="email" value="{{ f_email }}">
       <input type="hidden" name="content_status" value="{{ f_content_status }}">
+      <input type="hidden" name="invoice_year" value="{{ f_invoice_year }}">
       <input type="hidden" name="invoice_source" value="{{ f_invoice_source }}">
       <input type="hidden" name="sort" value="{{ f_sort }}">
       <input type="hidden" name="delta_scope" value="{{ f_delta_scope }}">
@@ -165,6 +167,7 @@
       <input type="hidden" name="payment" value="{{ f_payment }}">
       <input type="hidden" name="email" value="{{ f_email }}">
       <input type="hidden" name="content_status" value="{{ f_content_status }}">
+      <input type="hidden" name="invoice_year" value="{{ f_invoice_year }}">
       <input type="hidden" name="invoice_source" value="{{ f_invoice_source }}">
       <input type="hidden" name="sort" value="{{ f_sort }}">
       <input type="hidden" name="delta_scope" value="{{ f_delta_scope }}">
@@ -388,6 +391,20 @@
             </select>
           </div>
 
+          <div class="col-md-3">
+            <label class="form-label">Rechnungsjahr</label>
+            <select class="form-select" id="filterInvoiceYear">
+              <option value="">Alle</option>
+              {% set _years = available_invoice_years|default([]) %}
+              {% if f_invoice_year and (f_invoice_year|int) not in _years %}
+                <option value="{{ f_invoice_year }}" selected>{{ f_invoice_year }}</option>
+              {% endif %}
+              {% for y in _years %}
+                <option value="{{ y }}" {% if f_invoice_year and (f_invoice_year|int) == y %}selected{% endif %}>{{ y }}</option>
+              {% endfor %}
+            </select>
+          </div>
+
           <div class="col-md-4">
             <label class="form-label">Sortierung</label>
             <select class="form-select" id="sortBy">
@@ -532,6 +549,9 @@
               data-inv-id="{{ inv.id }}"
               data-inv-no="{{ inv_no }}"
               data-inv-sort="{{ invoice_sort_value_for(inv) }}"
+              data-inv-year="{{ inv.invoice_year or '' }}"
+              data-inv-seq="{{ inv.seq_number if inv.seq_number is not none else '' }}"
+              data-search-plain="{{ (inv_person_display ~ ' ' ~ pm_label)|lower }}"
               data-person-id="{{ inv.person.id }}"
               data-person="{{ inv_person_display|lower }}"
               data-person-sort="{{ inv_person_display|lower }}"
@@ -1085,6 +1105,7 @@
   const selectPay     = $("#filterPayment");
   const selectEmail   = $("#filterEmail");
   const selectContentStatus = $("#filterContentStatus");
+  const selectInvoiceYear = $("#filterInvoiceYear");
   const selectSort    = $("#sortBy");
   const resetBtn      = $("#resetFilters");
   const subtotalAmount = $("#invoiceSubtotalAmount");
@@ -1305,6 +1326,13 @@
       url.searchParams.set("content_status", contentStatus);
     } else {
       url.searchParams.delete("content_status");
+    }
+
+    const invoiceYear = selectInvoiceYear ? (selectInvoiceYear.value || "").trim() : "";
+    if (invoiceYear) {
+      url.searchParams.set("invoice_year", invoiceYear);
+    } else {
+      url.searchParams.delete("invoice_year");
     }
 
     url.searchParams.set("sort", sort);
@@ -1623,6 +1651,26 @@
 
       updateDeltaPanel();
   // ---------- Filtering ----------
+  // Gleiche Regeln wie serverseitig (_invoice_text_matches in billing.py):
+  //   2026-193      -> exakt Rechnungsjahr 2026 und Nummer 193
+  //   193 / #193    -> exakt Nummer 193 (4-stellig ohne # auch als Rechnungsjahr), sonst Person/Zahlart
+  //   sonstiger Text (manuell, Beitragsrechnung, Name ...) -> Teilstring im Anzeige-Label/Person/Zahlart
+  function rowMatchesText(row, text, rowSearch) {
+    const yearNumber = text.match(/^(\d{4})-(\d{1,9})$/);
+    if (yearNumber) {
+      return (row.dataset.invYear || "") === String(parseInt(yearNumber[1], 10))
+        && (row.dataset.invSeq || "") === String(parseInt(yearNumber[2], 10));
+    }
+    const numberOnly = text.match(/^#?(\d{1,9})$/);
+    if (numberOnly) {
+      const value = String(parseInt(numberOnly[1], 10));
+      if ((row.dataset.invSeq || "") === value) return true;
+      if (numberOnly[1].length === 4 && text.charAt(0) !== "#" && (row.dataset.invYear || "") === value) return true;
+      return (row.dataset.searchPlain || "").includes(text);
+    }
+    return rowSearch.includes(text);
+  }
+
   function applyFilters() {
     const pid = (inputPersonId.value || "").trim();
     const personText = (inputPerson.value || "").toLowerCase().trim();
@@ -1646,7 +1694,7 @@
         (pid && (rowPid === pid || (!!personText && rowPerson.includes(personText)))) ||
         (!pid && (!personText || rowPerson.includes(personText)));
 
-      const matchText   = !text   || rowSearch.includes(text);
+      const matchText   = !text   || rowMatchesText(row, text, rowSearch);
       const matchStatus = !status || rowStatus === status;
       const matchPay    = !pay || (pay === "voucher" ? rowPrepaid > 0 : rowPay === pay);
       const matchEmail  = !email  || rowEmail === email;
@@ -1790,6 +1838,11 @@
   selectPay.addEventListener("change", applyFilters);
   if (selectEmail) selectEmail.addEventListener("change", applyFilters);
   if (selectContentStatus) selectContentStatus.addEventListener("change", applyFilters);
+  // Rechnungsjahr wird serverseitig gefiltert (SQL): Seite mit neuem Parameter neu laden.
+  if (selectInvoiceYear) selectInvoiceYear.addEventListener("change", () => {
+    updatePdfLink();
+    window.location.reload();
+  });
   if (filterBillableContentStatus) filterBillableContentStatus.addEventListener("change", updateDeltaPanel);
   if (sortBillableBy) sortBillableBy.addEventListener("change", updateDeltaPanel);
 
@@ -1813,6 +1866,8 @@
     selectPay.value = "";
     if (selectEmail) selectEmail.value = "";
     if (selectContentStatus) selectContentStatus.value = "";
+    const hadInvoiceYear = !!(selectInvoiceYear && selectInvoiceYear.value);
+    if (selectInvoiceYear) selectInvoiceYear.value = "";
     if (filterBillableContentStatus) filterBillableContentStatus.value = "";
     if (sortBillableBy) sortBillableBy.value = "name_asc";
 
@@ -1827,6 +1882,7 @@
     updateFilteredSubtotal();
     updateDeltaPanel();
     updatePdfLink();
+    if (hadInvoiceYear) window.location.reload();
   });
 
   tbody.addEventListener("click", refreshDetailReturnUrl);

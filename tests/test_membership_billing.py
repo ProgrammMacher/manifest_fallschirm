@@ -366,7 +366,8 @@ def test_membership_history_groups_existing_invoices_by_year(billing_app):
     html = client.get("/billing/membership?year=2027").get_data(as_text=True)
     assert 'id="membershipYear2027"' in html
     assert 'id="membershipYear2028"' in html
-    assert "Beitragsrechnung #" in html
+    # Einheitliches Label: <Rechnungsjahr>-Beitragsrechnung <Beitragsjahr> #<Nummer>
+    assert re.search(r"\d{4}-Beitragsrechnung \d{4} #\d+", html)
     assert "Noch nicht versendet" in html
     assert "Entwurf" in html
     assert 'data-bs-toggle="collapse"' in html
@@ -1088,7 +1089,7 @@ def test_save_and_send_25_members_end_to_end(billing_app, monkeypatch):
     assert "Beitragsrechnung" in listing
     assert f"/billing/invoice/{numbers[0]}" in listing or str(numbers[0]) in listing
     history = client.get("/billing/membership?year=2027").get_data(as_text=True)
-    assert history.count("Beitragsrechnung #") >= 24
+    assert len(re.findall(r"\d{4}-Beitragsrechnung 2027 #\d+", history)) >= 24
     assert "Versendet" in history
 
     # Erneuter Lauf derselben Auswahl: keine Duplikate; bereits versendete werden uebersprungen,
