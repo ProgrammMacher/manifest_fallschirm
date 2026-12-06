@@ -618,7 +618,7 @@
                   <span class="badge bg-danger">Rücklastschrift</span>
                   <span class="badge invoice-status-critical invoice-age-critical"><i class="bi bi-exclamation-octagon"></i> Offen seit {{ open_days }} Tagen</span>
                   {% if session.get('is_admin') or session.get('is_db_admin') %}
-                    <a class="btn btn-outline-danger btn-sm px-2 py-0" href="{{ url_for('billing.invoice_detail', invoice_id=inv.id) }}#sepa-returned-actions">Aktion</a>
+                    <a class="btn btn-outline-danger btn-sm px-2 py-0" href="{{ url_for('billing.invoice_detail', invoice_id=invoice_url_key(inv)) }}#sepa-returned-actions">Aktion</a>
                   {% endif %}
                 {% else %}
                   <span class="badge {{ 'bg-warning text-dark invoice-age-warning' if open_days <= 10 else ('bg-danger invoice-age-danger' if open_days <= 30 else 'invoice-status-critical invoice-age-critical') }}">
@@ -714,7 +714,7 @@
                     <span class="payment-reminder-button-label">Erinnerung senden</span>
                   </button>
                 {% endif %}
-                {{ detail_link('billing.invoice_detail', inv.id, 
+                {{ detail_link('billing.invoice_detail', invoice_url_key(inv), 
                     text=('Details / PDF' if inv.document_type == 'membership' else 'Details'),
                     icon='bi bi-search',
                     css_class='btn btn-sm btn-outline-primary d-inline-flex align-items-center justify-content-center gap-1') }}
@@ -1355,7 +1355,7 @@
       return;
     }
     if (linkUrl.origin !== window.location.origin) return;
-    if (!/^\/billing\/invoice\/\d+$/.test(linkUrl.pathname)) return;
+    if (!/^\/billing\/invoice\/(\d+|\d{4}-\d+)$/.test(linkUrl.pathname)) return;
     linkUrl.searchParams.set("return_url", window.location.pathname + window.location.search);
     link.setAttribute("href", linkUrl.pathname + linkUrl.search + linkUrl.hash);
   }

@@ -57,7 +57,7 @@
                 {% endif %}
               </td>
               <td class="text-end">
-                <a href="{{ url_for('billing.invoice_detail', invoice_id=inv.id) }}" class="btn btn-sm btn-outline-primary">
+                <a href="{{ url_for('billing.invoice_detail', invoice_id=invoice_url_key(inv)) }}" class="btn btn-sm btn-outline-primary">
                   <i class="bi bi-search"></i> Anzeigen
                 </a>
               </td>

@@ -8,7 +8,7 @@ import io
 import csv
 import time
 from xml.sax.saxutils import escape as xml_escape
-from sqlalchemy import or_, and_, func, text
+from sqlalchemy import or_, and_, func, text, select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from werkzeug.routing.exceptions import BuildError
 
@@ -461,52 +461,55 @@ def _invoice_document_label(invoice: Invoice | None) -> str:
     return "Rechnung"
 
 
-def _next_free_invoice_seq(used_numbers: set[int]) -> int:
-    candidate = 1
-    while candidate in used_numbers:
-        candidate += 1
-    return candidate
+def _next_invoice_number_for_year(year: int) -> int:
+    """Naechste freie Rechnungsnummer des Rechnungsjahres: hoechste vergebene Nummer + 1.
 
-
-def _draft_virtual_display_numbers() -> dict[int, int]:
+    Jedes Jahr beginnt bei 1. Es gibt keine Luecken-Fuellung. Wird die Rechnung mit der
+    hoechsten Nummer geloescht (DEV), ist diese Nummer wieder die naechste freie.
     """
-    Vergibt fuer Entwuerfe ohne seq_number stabile virtuelle Rechnungsnummern,
-    indem Luecken in den vorhandenen Rechnungsnummern zuerst aufgefuellt werden.
-    """
-    used_numbers = {
-        int(row[0])
-        for row in db.session.query(Invoice.seq_number)
-        .filter(Invoice.seq_number.isnot(None))
-        .all()
-        if row[0] is not None
-    }
-
-    drafts = (
-        Invoice.query
-        .with_entities(Invoice.id)
-        .filter(
-            Invoice.stage == "draft",
-            Invoice.seq_number.is_(None),
-        )
-        # Neueste Entwürfe zuerst nummerieren, damit der aktuell erzeugte
-        # Entwurf die kleinste freie Rechnungsnummer erhält.
-        .order_by(Invoice.created_at.desc(), Invoice.id.desc())
-        .all()
+    highest = (
+        db.session.query(db.func.max(Invoice.seq_number))
+        .filter(Invoice.invoice_year == int(year))
+        .scalar()
     )
+    return int(highest or 0) + 1
 
-    virtual_map: dict[int, int] = {}
-    for (draft_id,) in drafts:
-        next_number = _next_free_invoice_seq(used_numbers)
-        virtual_map[int(draft_id)] = next_number
-        used_numbers.add(next_number)
 
-    return virtual_map
+def _assign_invoice_number(invoice: Invoice) -> None:
+    """Vergibt Rechnungsjahr (Finalisierungsjahr, Ortszeit) und Rechnungsnummer genau einmal.
+
+    Die Nummer wird in einem einzigen UPDATE-Statement berechnet (hoechste Nummer des Jahres + 1),
+    damit zwei gleichzeitige Finalisierungen nicht dieselbe Nummer lesen. Eine bereits
+    nummerierte Rechnung wird nicht veraendert.
+    """
+    year = now_local().year
+    db.session.flush()
+    table = Invoice.__table__
+    numbered = table.alias("numbered")
+    next_number = (
+        select(func.coalesce(func.max(numbered.c.seq_number), 0) + 1)
+        .where(numbered.c.invoice_year == year)
+        .scalar_subquery()
+    )
+    db.session.execute(
+        update(table)
+        .where(table.c.id == invoice.id, table.c.seq_number.is_(None))
+        .values(invoice_year=year, seq_number=next_number)
+    )
+    db.session.refresh(invoice, ["invoice_year", "seq_number"])
 
 
 def _finalize_invoice_for_billing(invoice: Invoice) -> None:
-    """Finalisiert eine Rechnung wie der normale Save-Pfad."""
+    """Finalisiert eine Rechnung wie der normale Save-Pfad.
+
+    Rechnungsjahr = Finalisierungsjahr. Jahr und Nummer werden genau einmal vergeben und
+    danach nie mehr geaendert.
+    """
     if invoice.seq_number is None:
-        invoice.seq_number = _invoice_display_number_for_detail(invoice)
+        _assign_invoice_number(invoice)
+    elif invoice.invoice_year is None:
+        # Nummerierte Rechnung ohne Jahr (Altbestand): Jahr aus dem Erstelldatum ableiten.
+        invoice.invoice_year = invoice.created_at.year if invoice.created_at else now_local().year
 
     invoice.stage = "final"
 
@@ -528,43 +531,57 @@ def _invoice_display_number_for_detail(invoice: Invoice) -> int:
             pass
 
     if getattr(invoice, "stage", None) == "draft":
-        virtual = _draft_virtual_display_numbers().get(int(invoice.id))
-        if virtual is not None:
-            return int(virtual)
+        # Vorschau (nicht reserviert): naechste freie Nummer des laufenden Rechnungsjahres.
+        return _next_invoice_number_for_year(now_local().year)
 
     return int(getattr(invoice, "id", 0) or 0)
 
 
-def _invoice_route_number(invoice: Invoice) -> int:
-    """URL-Schluessel der Rechnung ist ausschliesslich die DB-ID (invoice.id).
+_INVOICE_ID_KEY = re.compile(r"^\d{1,9}$")
+_INVOICE_NUMBER_KEY = re.compile(r"^(\d{4})-([1-9]\d{0,8})$")
 
-    Die sichtbare Rechnungsnummer (seq_number / Entwurfsnummer) ist KEIN URL-Schluessel.
-    """
-    return int(invoice.id)
+
+def _invoice_url_key(invoice: Invoice) -> str:
+    """Kanonischer URL-Schluessel: `JJJJ-N` (invoice_year + seq_number) fuer nummerierte
+    Rechnungen, sonst (Entwuerfe) die DB-ID."""
+    year = getattr(invoice, "invoice_year", None)
+    number = getattr(invoice, "seq_number", None)
+    if year and number:
+        return f"{int(year)}-{int(number)}"
+    return str(int(invoice.id))
 
 
 def _invoice_detail_url(invoice_id: int) -> str:
-    """Kanonische Detail-URL: /billing/invoice/<invoice.id>.
+    """Kanonische Detail-URL der Rechnung (z. B. /billing/invoice/2026-193).
 
     Eine vorhandene und validierte return_url (Formular oder Query) bleibt erhalten.
     """
+    invoice = db.session.get(Invoice, int(invoice_id))
+    key = _invoice_url_key(invoice) if invoice is not None else str(int(invoice_id))
     return_url = (request.form.get("return_url") or request.args.get("return_url") or "").strip()
     if return_url and validate_return_url(return_url):
-        return url_for("billing.invoice_detail", invoice_id=int(invoice_id), return_url=return_url)
-    return url_for("billing.invoice_detail", invoice_id=int(invoice_id))
+        return url_for("billing.invoice_detail", invoice_id=key, return_url=return_url)
+    return url_for("billing.invoice_detail", invoice_id=key)
 
 
-def _get_invoice_for_detail(invoice_id: int) -> Invoice | None:
-    """Loest eine Rechnung ausschliesslich ueber ihre DB-ID auf (kein Nummern-Fallback)."""
-    return (
-        Invoice.query
-        .options(
-            joinedload(Invoice.person),
-            selectinload(Invoice.items).joinedload(InvoiceItem.load_entry),
-        )
-        .filter(Invoice.id == int(invoice_id))
-        .first()
+def _get_invoice_for_detail(invoice_key: str) -> Invoice | None:
+    """Loest die Detail-URL auf: `JJJJ-N` (Jahr + Nummer) oder reine DB-ID (Entwuerfe, Altlinks).
+
+    Eine reine Zahl ist immer eine DB-ID, nie eine Rechnungsnummer.
+    """
+    query = Invoice.query.options(
+        joinedload(Invoice.person),
+        selectinload(Invoice.items).joinedload(InvoiceItem.load_entry),
     )
+    by_number = _INVOICE_NUMBER_KEY.match(invoice_key)
+    if by_number:
+        return query.filter(
+            Invoice.invoice_year == int(by_number.group(1)),
+            Invoice.seq_number == int(by_number.group(2)),
+        ).first()
+    if _INVOICE_ID_KEY.match(invoice_key):
+        return query.filter(Invoice.id == int(invoice_key)).first()
+    return None
 
 
 def _build_invoice_payment_purpose(
@@ -582,6 +599,7 @@ def inject_invoice_purpose():
     return {
         "generate_invoice_purpose": _build_invoice_payment_purpose,
         "invoice_display_number": _invoice_display_number_for_detail,
+        "invoice_url_key": _invoice_url_key,
     }
 
 
@@ -3300,13 +3318,13 @@ def create_invoice_for_person(person_id):
 # ---------------------------------------------------------
 # Rechnungsdetails anzeigen
 # ---------------------------------------------------------
-@bp.route("/invoice/<int:invoice_id>")
+@bp.route("/invoice/<string:invoice_id>")
 def invoice_detail(invoice_id):
     # Return-URL für Navigation bewahren
     return_url = request.args.get('return_url', '')
     
     try:
-        # URL-Schluessel ist ausschliesslich invoice.id (kein seq_number-/Entwurfsnummern-Fallback).
+        # URL-Schluessel: `JJJJ-N` (invoice_year + seq_number) oder DB-ID (Entwuerfe, Altlinks).
         invoice = _get_invoice_for_detail(invoice_id)
 
         if not invoice:
@@ -3315,6 +3333,16 @@ def invoice_detail(invoice_id):
         if invoice.is_deleted and not session.get("is_admin"):
             flash("Stornierte Rechnungen sind nur im Admin-Modus sichtbar.", "warning")
             return redirect(url_for("billing.invoice_list"))
+
+        # Alte ID-Links (und nicht normalisierte Schreibweisen) auf die kanonische URL leiten.
+        # 302 (nicht 301): In DEV kann eine freigegebene ID/Nummer neu vergeben werden.
+        canonical_key = _invoice_url_key(invoice)
+        if canonical_key != invoice_id:
+            target = url_for("billing.invoice_detail", invoice_id=canonical_key)
+            query_string = request.query_string.decode("utf-8")
+            if query_string:
+                target = f"{target}?{query_string}"
+            return redirect(target, code=302)
 
         billing_config = BillingConfig.query.first()
         invoice_display_number = _invoice_display_number_for_detail(invoice)

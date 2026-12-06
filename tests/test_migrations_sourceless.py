@@ -131,7 +131,7 @@ def test_transactional_upgrade_with_compiled_only_migrations(tmp_path, monkeypat
             path, str(compiled_dir), auto_upgrade=True, auto_create=True
         )
         assert db.session.execute(db.text("SELECT version_num FROM alembic_version")).scalar() == (
-            "20261207_invoice_year"
+            "20261208_invoice_number_per_year"
         )
         db.session.remove()
         db.engine.dispose()

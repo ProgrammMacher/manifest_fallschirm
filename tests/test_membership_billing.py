@@ -668,7 +668,7 @@ def test_membership_qr_uses_same_single_line_purpose(billing_app, monkeypatch):
         return original(payload)
 
     monkeypatch.setattr(billing, "_make_qr_data_uri", capture)
-    response = client.get(f"/billing/invoice/{number}")
+    response = client.get(f"/billing/invoice/{invoice_id}", follow_redirects=True)
     assert response.status_code == 200
     assert captured["payload"].split("\n")[9] == purpose
     image_uri = original(captured["payload"])

@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SNAPSHOT = ROOT / "tests" / "fixtures" / "upgrade_schemas" / "20261205_legacy_archive_payload.sql"
 REVISION = "20261206_membership_data"
 # Nach einem Upgrade auf "heads" steht die Datenbank auf der aktuellen Head-Revision.
-HEAD_REVISION = "20261207_invoice_year"
+HEAD_REVISION = "20261208_invoice_number_per_year"
 
 
 @pytest.fixture(autouse=True)

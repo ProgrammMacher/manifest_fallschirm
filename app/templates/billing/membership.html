@@ -47,7 +47,7 @@
                       {% set history_number = invoice_display_number(history_invoice) %}
                       <li class="list-group-item px-0 d-flex flex-wrap justify-content-between align-items-center gap-2">
                         <div>
-                          <a href="{{ url_for('billing.invoice_detail', invoice_id=history_invoice.id) }}">
+                          <a href="{{ url_for('billing.invoice_detail', invoice_id=invoice_url_key(history_invoice)) }}">
                             Beitragsrechnung #{{ history_invoice.seq_number or history_number }} – {{ history_invoice.person.full_name if history_invoice.person else 'Mitglied nicht verfügbar' }}
                           </a>
                           {% if history_invoice.stage == 'draft' %}<span class="badge bg-warning text-dark">Entwurf</span>{% endif %}
@@ -61,7 +61,7 @@
                           </div>
                         </div>
                         <a class="btn btn-sm btn-outline-primary"
-                           href="{{ url_for('billing.invoice_detail', invoice_id=history_invoice.id) }}"
+                           href="{{ url_for('billing.invoice_detail', invoice_id=invoice_url_key(history_invoice)) }}"
                            title="Rechnungsdetails öffnen; PDF dort mit der vorhandenen Druckfunktion erstellen">
                           Details / PDF
                         </a>
@@ -131,7 +131,7 @@
             <td>
               {% if row.invoice %}
                 <a class="btn btn-sm {{ 'btn-warning' if row.invoice.stage == 'draft' else 'btn-outline-primary' }}"
-                   href="{{ url_for('billing.invoice_detail', invoice_id=row.invoice.id) }}">
+                   href="{{ url_for('billing.invoice_detail', invoice_id=invoice_url_key(row.invoice)) }}">
                   {{ 'Entwurf ansehen' if row.invoice.stage == 'draft' else 'Rechnung ansehen' }}
                 </a>
               {% endif %}
