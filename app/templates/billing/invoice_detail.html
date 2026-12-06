@@ -1,7 +1,8 @@
 {% extends "base.html" %}
 {% set invoice_doc_label = invoice_doc_label|default('Rechnung') %}
 {% set is_membership_invoice = invoice.document_type == 'membership' %}
-{% set inv_label = invoice.created_at.strftime('%Y') ~ ('-Beitragsrechnung ' ~ invoice.membership_year if is_membership_invoice else '-Sprünge') ~ ' #' ~ (invoice_display_number if invoice_display_number is defined else (invoice.seq_number if invoice.seq_number is not none else invoice.id)) ~ ' – ' ~ (invoice.person.full_name if invoice.person else '') %}
+{% set invoice_number_text = invoice_number_label if invoice_number_label is defined else invoice_label_for(invoice) %}
+{% set inv_label = invoice_number_text ~ ' – ' ~ (invoice.person.full_name if invoice.person else '') %}
 
 {% block title %}{% if not is_membership_invoice %}{{ invoice_doc_label }} {% endif %}{{ inv_label }}{% endblock %}
 {% block header %}{% if not is_membership_invoice %}{{ invoice_doc_label }} {% endif %}{{ inv_label }}{% endblock %}
@@ -593,7 +594,7 @@
             <!-- RECHNUNGSMETADATEN – auf Höhe der Empfängeradresse -->
             <div style="margin-top:18mm; font-size:9pt;">
               <strong>Rechnungsnummer:</strong>
-			  {{ invoice.created_at.strftime('%Y') }}{% if is_membership_invoice %}-Beitragsrechnung {{ invoice.membership_year }}{% else %}-Sprünge{% endif %} #{{ invoice_display_number if invoice_display_number is defined else (invoice.seq_number if invoice.seq_number is not none else invoice.id) }}<br>
+			  {{ invoice_number_text }}<br>
               <strong>Rechnungsdatum:</strong>
               {{ invoice.created_at.strftime('%d.%m.%Y') }}
 							{% if invoice.service_date and not is_membership_invoice %}
@@ -1597,7 +1598,7 @@
 					<div style="font-weight:600; font-size:9.5pt; margin-top:2mm;">
 						{% if is_membership_invoice %}
 							{# Gleicher Verwendungszweck-String wie im EPC-QR, nur als zwei Zeilen dargestellt #}
-							{% set purpose_text = invoice_purpose or (invoice.created_at.strftime('%Y') ~ '-Beitragsrechnung ' ~ invoice.membership_year ~ ' #' ~ (invoice_display_number if invoice_display_number is defined else (invoice.seq_number if invoice.seq_number is not none else invoice.id))) %}
+							{% set purpose_text = invoice_purpose or invoice_number_text %}
 							{% set purpose_name = invoice.person.full_name if invoice.person else '' %}
 							{% if purpose_name and purpose_text.endswith(purpose_name) %}
 								{% set purpose_cut = purpose_name|length %}
@@ -1606,7 +1607,7 @@
 								{{ purpose_text }}
 							{% endif %}
 						{% else %}
-							{{ invoice_purpose or (doc_label ~ ' ' ~ invoice.created_at.strftime('%Y') ~ '-Spruenge Nr. ' ~ (invoice_display_number if invoice_display_number is defined else (invoice.seq_number if invoice.seq_number is not none else invoice.id)) ~ ' - ' ~ invoice.person.full_name) }}
+							{{ invoice_purpose or (doc_label ~ ' ' ~ invoice_number_text ~ ' - ' ~ invoice.person.full_name) }}
 						{% endif %}
 					</div>
 

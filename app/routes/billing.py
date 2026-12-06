@@ -51,7 +51,14 @@ from app.services.invoice_state_service import (
     _reset_invoice_after_sepa_rollback,
     _set_invoice_payment_state,
 )
-from app.services.payment_data_service import build_invoice_payment_purpose, build_payment_context
+from app.services.payment_data_service import (
+    build_invoice_payment_purpose,
+    build_payment_context,
+    format_invoice_label,
+    format_invoice_number_key,
+    invoice_sort_value,
+    invoice_year_of,
+)
 from app.services.sepa_export_service import build_pain_008_xml
 from app.services.mailer_service import MailerService
 from app.services.pdf_service import generate_pdf_from_html
@@ -537,6 +544,22 @@ def _invoice_display_number_for_detail(invoice: Invoice) -> int:
     return int(getattr(invoice, "id", 0) or 0)
 
 
+def _invoice_number_label(invoice: Invoice) -> str:
+    """Sichtbare Rechnungsnummer, z. B. `2026-Sprünge #193` (Jahr aus invoice_year).
+
+    Entwuerfe zeigen die Vorschau-Nummer des laufenden Jahres. Es wird nie die DB-ID
+    als Rechnungsnummer ausgegeben.
+    """
+    if getattr(invoice, "seq_number", None) is None and getattr(invoice, "stage", None) != "draft":
+        return format_invoice_label(invoice, None)
+    return format_invoice_label(invoice, _invoice_display_number_for_detail(invoice))
+
+
+def _invoice_list_sort_value(invoice: Invoice) -> int:
+    """Sortierwert (invoice_year, Nummer): 2027-1 liegt hinter 2026-224."""
+    return invoice_sort_value(invoice, _invoice_display_number_for_detail(invoice))
+
+
 _INVOICE_ID_KEY = re.compile(r"^\d{1,9}$")
 _INVOICE_NUMBER_KEY = re.compile(r"^(\d{4})-([1-9]\d{0,8})$")
 
@@ -600,6 +623,8 @@ def inject_invoice_purpose():
         "generate_invoice_purpose": _build_invoice_payment_purpose,
         "invoice_display_number": _invoice_display_number_for_detail,
         "invoice_url_key": _invoice_url_key,
+        "invoice_label_for": _invoice_number_label,
+        "invoice_sort_value_for": _invoice_list_sort_value,
     }
 
 
@@ -1624,9 +1649,9 @@ def _sort_invoices_for_list(invoices: list[Invoice], sort_mode: str) -> list[Inv
     if sort_mode == "pay_desc":
         return sorted(invoices, key=lambda inv: (inv.payment_method or ""), reverse=True)
     if sort_mode == "inv_asc":
-        return sorted(invoices, key=lambda inv: _invoice_display_number_for_detail(inv))
+        return sorted(invoices, key=_invoice_list_sort_value)
     if sort_mode == "inv_desc":
-        return sorted(invoices, key=lambda inv: _invoice_display_number_for_detail(inv), reverse=True)
+        return sorted(invoices, key=_invoice_list_sort_value, reverse=True)
     if sort_mode == "person_asc":
         return sorted(
             invoices,
@@ -3442,6 +3467,7 @@ def invoice_detail(invoice_id):
         _tpl_kwargs = dict(
             invoice=invoice,
             invoice_display_number=invoice_display_number,
+            invoice_number_label=_invoice_number_label(invoice),
             invoice_purpose=invoice_purpose,
             return_url=return_url,  # Return-URL für Navigation
             billing_config=billing_config,
@@ -4086,7 +4112,7 @@ def _parse_cc_recipients(raw: str | None, primary_email: str | None = None) -> l
 
 def _invoice_pdf_filename(invoice: Invoice) -> str:
     invoice_number = _invoice_display_number_for_detail(invoice)
-    year = invoice.created_at.strftime("%Y") if invoice.created_at else "2026"
+    year = invoice_year_of(invoice)
     if invoice.document_type == "membership":
         return f"Beitragsrechnung_{year}_{invoice.membership_year}_Nr_{invoice_number}.pdf"
     person = invoice.person
@@ -5284,14 +5310,17 @@ def invoice_sepa_export():
             for inv in valid_invoices:
                 person = getattr(inv, "person", None)
                 load_date_from, load_date_to, load_dates_text = _invoice_load_snapshot(inv)
-                invoice_number = str(_invoice_display_number_for_detail(inv))
+                # Verwendungszweck nutzt die reine Nummer (Jahr steht bereits im Zweck),
+                # Snapshot und InstrId die eindeutige Kombination JJJJ-N.
+                purpose_number = _invoice_display_number_for_detail(inv)
+                invoice_number = format_invoice_number_key(inv)
                 invoice_amount = Decimal(str(inv.total_amount or "0.00"))
                 payment_state_code = _invoice_payment_state(inv)
 
                 payment_context = build_payment_context(
                     invoice=inv,
                     billing_config=billing_config,
-                    invoice_number=invoice_number,
+                    invoice_number=purpose_number,
                     amount_eur=invoice_amount,
                 )
                 remittance_info = payment_context["remittance_information"]
@@ -5856,13 +5885,15 @@ def invoice_list_csv():
     output = io.StringIO()
     writer = csv.writer(output, delimiter=";", quoting=csv.QUOTE_ALL)
 
-    writer.writerow(["Nr.", "Datum", "Person", "Netto (EUR)", "MwSt (EUR)", "Brutto (EUR)", "Status", "Bezahlart", "Vor Ort (EUR)", "Vorkasse/Gutschein (EUR)", "Verwendungszweck"])
+    writer.writerow(["Nr.", "Rechnungsjahr", "Rechnungsnummer", "Datum", "Person", "Netto (EUR)", "MwSt (EUR)", "Brutto (EUR)", "Status", "Bezahlart", "Vor Ort (EUR)", "Vorkasse/Gutschein (EUR)", "Verwendungszweck"])
     for inv in ctx["invoices"]:
         prepaid = _invoice_prepaid_amount(inv)
         onsite = _invoice_onsite_amount(inv)
         net_total, vat_total, gross_total = _invoice_totals(inv)
         writer.writerow([
-            inv.seq_number or inv.id,
+            inv.seq_number if inv.seq_number is not None else "",
+            invoice_year_of(inv),
+            inv.seq_number if inv.seq_number is not None else "",
             inv.created_at.strftime("%d.%m.%Y") if inv.created_at else "",
             inv.person.full_name if inv.person else "",
             _fmt(net_total),
@@ -5938,7 +5969,7 @@ def invoice_list_xlsx():
     thin = Side(style="thin")
     border = Border(bottom=thin)
 
-    headers = ["Nr.", "Datum", "Person", "Netto (EUR)", "MwSt (EUR)", "Brutto (EUR)", "Status", "Bezahlart", "Vor Ort (EUR)", "Vorkasse/Gutschein (EUR)", "Verwendungszweck"]
+    headers = ["Nr.", "Rechnungsjahr", "Rechnungsnummer", "Datum", "Person", "Netto (EUR)", "MwSt (EUR)", "Brutto (EUR)", "Status", "Bezahlart", "Vor Ort (EUR)", "Vorkasse/Gutschein (EUR)", "Verwendungszweck"]
     ws.append(headers)
     for col_idx, _ in enumerate(headers, 1):
         cell = ws.cell(row=1, column=col_idx)
@@ -5951,7 +5982,9 @@ def invoice_list_xlsx():
         onsite = float(_invoice_onsite_amount(inv))
         net_total, vat_total, gross_total = _invoice_totals(inv)
         row = [
-            inv.seq_number or inv.id,
+            inv.seq_number if inv.seq_number is not None else "",
+            invoice_year_of(inv),
+            inv.seq_number if inv.seq_number is not None else "",
             inv.created_at.strftime("%d.%m.%Y") if inv.created_at else "",
             inv.person.full_name if inv.person else "",
             float(net_total),
@@ -5969,11 +6002,11 @@ def invoice_list_xlsx():
         for col_idx in range(1, len(headers) + 1):
             ws.cell(row=row_idx, column=col_idx).fill = row_fill
         # Beträge als Zahl formatieren
-        ws.cell(row=row_idx, column=4).number_format = '#,##0.00 "€"'
-        ws.cell(row=row_idx, column=5).number_format = '#,##0.00 "€"'
-        ws.cell(row=row_idx, column=6).number_format = '#,##0.00 "€"'
-        ws.cell(row=row_idx, column=9).number_format = '#,##0.00 "€"'
-        ws.cell(row=row_idx, column=10).number_format = '#,##0.00 "€"'
+        for money_col in (6, 7, 8, 11, 12):
+            ws.cell(row=row_idx, column=money_col).number_format = '#,##0.00 "€"'
+        # Rechnungsjahr und Rechnungsnummer sind reine Zahlen (kein Datum-/Textformat).
+        ws.cell(row=row_idx, column=2).number_format = "0"
+        ws.cell(row=row_idx, column=3).number_format = "0"
 
     # Leerzeile
     ws.append([])
@@ -6010,7 +6043,7 @@ def invoice_list_xlsx():
                 ws.cell(row=row_idx, column=col_idx).border = border
 
     # Spaltenbreiten anpassen
-    col_widths = [8, 12, 30, 14, 14, 14, 12, 24, 14, 20, 60]
+    col_widths = [8, 14, 17, 12, 30, 14, 14, 14, 12, 24, 14, 20, 60]
     for i, w in enumerate(col_widths, 1):
         ws.column_dimensions[get_column_letter(i)].width = w
 

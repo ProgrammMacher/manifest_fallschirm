@@ -84,8 +84,91 @@ def _format_purpose_date_range(start_date, end_date) -> str:
     )
 
 
+def invoice_year_of(invoice: Any) -> int:
+    """Rechnungsjahr (= Finalisierungsjahr) einer Rechnung.
+
+    Quelle ist ausschliesslich ``invoice_year``. Nur fuer Altbestand mit Nummer, aber ohne
+    Jahr, wird (wie bei der Finalisierung) auf das Erstelljahr zurueckgegriffen. Entwuerfe
+    haben noch kein Jahr und zeigen das laufende Jahr (Vorschau der kuenftigen Nummer).
+    """
+    year = getattr(invoice, "invoice_year", None)
+    if year:
+        return int(year)
+    if getattr(invoice, "seq_number", None) is not None:
+        created_at = getattr(invoice, "created_at", None)
+        if created_at:
+            return int(created_at.year)
+    from app import now_local
+
+    return int(now_local().year)
+
+
+def invoice_is_manual_only(invoice: Any) -> bool:
+    """True, wenn der Beleg nur manuelle Positionen und keine Sprungpositionen enthaelt."""
+    has_manual_items = False
+    has_load_items = False
+    for item in list(getattr(invoice, "items", []) or []):
+        if (getattr(item, "item_source", "") or "").strip().lower() == "manual":
+            has_manual_items = True
+        if getattr(item, "load_entry", None):
+            has_load_items = True
+    return has_manual_items and not has_load_items
+
+
+def compose_invoice_label(
+    year: int,
+    number: int | str,
+    document_type: str | None = None,
+    membership_year: int | None = None,
+    is_manual: bool = False,
+) -> str:
+    """Einheitliche sichtbare Rechnungsnummer.
+
+    ``2026-Sprünge #193``, ``2026-Beitragsrechnung 2027 #223``, ``2026-manuell #62``.
+    """
+    if document_type == "membership":
+        topic = f"Beitragsrechnung {membership_year}" if membership_year else "Beitragsrechnung"
+    elif is_manual:
+        topic = "manuell"
+    else:
+        topic = "Sprünge"
+    return f"{int(year)}-{topic} #{number}"
+
+
+def format_invoice_label(invoice: Any, number: int | str | None = None) -> str:
+    """Sichtbare Rechnungsnummer einer Rechnung (Jahr aus ``invoice_year``).
+
+    ``number`` ist nur fuer die Entwurfs-Vorschau gedacht. Ohne Nummer wird nie die DB-ID
+    verwendet.
+    """
+    if number is None:
+        number = getattr(invoice, "seq_number", None)
+    year = invoice_year_of(invoice)
+    if number is None:
+        return f"{year}-Entwurf"
+    return compose_invoice_label(
+        year,
+        number,
+        getattr(invoice, "document_type", None),
+        getattr(invoice, "membership_year", None),
+        invoice_is_manual_only(invoice),
+    )
+
+
+def format_invoice_number_key(invoice: Any) -> str:
+    """Kurzform ``JJJJ-N`` (z. B. fuer SEPA-Snapshot und InstrId)."""
+    return f"{invoice_year_of(invoice)}-{int(invoice.seq_number)}"
+
+
+def invoice_sort_value(invoice: Any, number: int | None = None) -> int:
+    """Numerischer Sortierwert (invoice_year, Nummer): 2027-1 liegt hinter 2026-224."""
+    if number is None:
+        number = getattr(invoice, "seq_number", None)
+    return invoice_year_of(invoice) * 1_000_000_000 + int(number or 0)
+
+
 def build_invoice_payment_purpose(invoice: "Invoice", doc_label: str = "Rechnung", invoice_number: int | None = None) -> str:
-    inv_year = invoice.created_at.year if getattr(invoice, "created_at", None) else date.today().year
+    inv_year = invoice_year_of(invoice)
     inv_no = invoice_number if invoice_number is not None else getattr(invoice, "seq_number", None) or getattr(invoice, "id", 0) or 0
     person_name = (getattr(getattr(invoice, "person", None), "full_name", "") or "").strip()
 

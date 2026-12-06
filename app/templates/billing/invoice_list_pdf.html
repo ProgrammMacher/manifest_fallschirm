@@ -284,9 +284,7 @@
       <tbody>
         {% for inv in invoices %}
           {% set inv_no = invoice_display_number(inv) %}
-          {% set _content_csv = invoice_content_status_codes_csv(inv) %}
-          {% set _is_manual_invoice = 'manual' in _content_csv.split(',') %}
-          {% set inv_label = inv.created_at.strftime('%Y') ~ ('-manuell #' if _is_manual_invoice else '-Spruenge #') ~ inv_no %}
+          {% set inv_label = invoice_label_for(inv) %}
           {% set pm_label = invoice_split_payment_label(inv) or '-' %}
           <tr>
             <td>{{ inv_label }}</td>

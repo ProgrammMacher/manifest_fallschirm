@@ -470,11 +470,7 @@
           {% set inv_last_name = inv_person_name_parts[1:]|join(' ') %}
           {% set _content_csv = invoice_content_status_codes_csv(inv) %}
           {% set _is_manual_invoice = 'manual' in _content_csv.split(',') %}
-          {% if inv.document_type == 'membership' %}
-            {% set inv_label = inv.created_at.strftime('%Y') ~ '-Beitragsrechnung ' ~ inv.membership_year ~ ' #' ~ inv_no %}
-          {% else %}
-            {% set inv_label = inv.created_at.strftime('%Y') ~ ('-manuell #' if _is_manual_invoice else '-Sprünge #') ~ inv_no %}
-          {% endif %}
+          {% set inv_label = invoice_label_for(inv) %}
           {% set prepaid_amount = invoice_prepaid_amount(inv) %}
           {% set onsite_amount = invoice_onsite_amount(inv) %}
           {% set ns = namespace(net=0, vat=0) %}
@@ -535,6 +531,7 @@
           <tr class="invoice-row"
               data-inv-id="{{ inv.id }}"
               data-inv-no="{{ inv_no }}"
+              data-inv-sort="{{ invoice_sort_value_for(inv) }}"
               data-person-id="{{ inv.person.id }}"
               data-person="{{ inv_person_display|lower }}"
               data-person-sort="{{ inv_person_display|lower }}"
@@ -1375,7 +1372,7 @@
 
   function getSortValue(row) {
     switch (sortKey) {
-      case "inv_id":  return Number(row.dataset.invNo || row.dataset.invId || 0);
+      case "inv_id":  return Number(row.dataset.invSort || row.dataset.invNo || 0);
       case "person":    return (row.dataset.personSort || row.dataset.person || "");
       case "firstname": return (row.dataset.firstname || "");
       case "lastname":  return (row.dataset.lastname || "");

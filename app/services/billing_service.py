@@ -102,7 +102,9 @@ class BillingService:
                 if desc.startswith("Organisationspauschale"):
                     # Prüfe auf Periode/Tag im Text
                     if mode == "period":
-                        invoice_nr = inv.id
+                        # Fachliche Rechnungsnummer (Jahr + Nummer), nie die DB-ID.
+                        from app.services.payment_data_service import format_invoice_label
+                        invoice_nr = format_invoice_label(inv)
                         break
                     elif mode == "day":
                         for d in days:
@@ -1060,7 +1062,7 @@ class BillingService:
                     vat_rate=vat_rate,
                     net_amount=net,
                     vat_amount=vat,
-                    description=desc if not note else f"{desc} – bereits in Rechnung #{invoice_nr} enthalten",
+                    description=desc if not note else f"{desc} – bereits in Rechnung {invoice_nr} enthalten",
                 )
             )
 
@@ -1736,6 +1738,7 @@ class BillingService:
             _invoice_allows_prepaid_voucher,
             _invoice_display_number_for_detail,
             _invoice_document_label,
+            _invoice_number_label,
             _invoice_onsite_amount,
             _invoice_prepaid_amount,
             _invoice_payment_state,
@@ -1805,6 +1808,7 @@ class BillingService:
             "billing/invoice_detail.html",
             invoice=invoice,
             invoice_display_number=_invoice_display_number_for_detail(invoice),
+            invoice_number_label=_invoice_number_label(invoice),
             invoice_doc_label=_invoice_document_label(invoice),
             invoice_purpose=invoice_purpose,
             billing_config=billing_config,

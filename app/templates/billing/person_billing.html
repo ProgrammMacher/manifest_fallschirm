@@ -285,7 +285,7 @@ Abrechnung – {{ person.full_name }}
              {% endif %}
              {% if ol.gross == 0 %}
                <div class="small text-danger fw-semibold">
-                 Hinweis: Organisationspauschale wurde bereits in einer anderen Rechnung{% if ol.invoice_nr %} #{{ ol.invoice_nr }}{% endif %} abgerechnet.
+                 Hinweis: Organisationspauschale wurde bereits in einer anderen Rechnung{% if ol.invoice_nr %} {{ ol.invoice_nr }}{% endif %} abgerechnet.
                </div>
              {% endif %}
 			</td>

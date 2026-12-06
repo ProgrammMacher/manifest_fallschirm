@@ -1079,13 +1079,17 @@ def test_case_9_mixed_credit_ku_and_7pct_footer_matches_positions_and_exports(se
 
     wb = openpyxl.load_workbook(io.BytesIO(r_xlsx.data), data_only=True)
     ws = wb.active
+    header = [cell.value for cell in ws[1]]
+    net_idx = header.index("Netto (EUR)")
+    vat_idx = header.index("MwSt (EUR)")
+    gross_idx = header.index("Brutto (EUR)")
     row_found = False
     for row in ws.iter_rows(min_row=2, values_only=True):
         if row[0] == 7009:
             row_found = True
-            assert _q2(row[3]) == Decimal("-42.29")
-            assert _q2(row[4]) == Decimal("2.29")
-            assert _q2(row[5]) == Decimal("-40.00")
+            assert _q2(row[net_idx]) == Decimal("-42.29")
+            assert _q2(row[vat_idx]) == Decimal("2.29")
+            assert _q2(row[gross_idx]) == Decimal("-40.00")
             break
     assert row_found, "Rechnung 7009 nicht im XLSX-Export gefunden"
 

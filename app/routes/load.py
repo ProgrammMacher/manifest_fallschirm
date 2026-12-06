@@ -45,6 +45,7 @@ from app.models.pricing_special_status import PricingSpecialStatus
 from app.services.billing_service import BillingService, _image_to_data_uri, _invoice_payment_label
 from app.services.display_service import generate_qr_png_buffer, build_display_qr_url
 from app.services.pdf_service import generate_pdf_from_html
+from app.services.payment_data_service import compose_invoice_label
 from app.services.block_color_palette import BLOCK_COLOR_PALETTES
 from app.services.load_rules import (
     CompleteLoadValidationResult,
@@ -2884,14 +2885,29 @@ def _invoice_number_missing_label() -> str:
     return "noch nicht abgerechnet"
 
 
-def _invoice_number_label(created_at, invoice_id) -> str:
+def _invoice_number_label(
+    invoice_year,
+    seq_number,
+    created_at=None,
+    document_type=None,
+    membership_year=None,
+    is_manual: bool = False,
+) -> str:
+    """Sichtbare Rechnungsnummer aus Rechnungsjahr + Nummer (nie aus Invoice.id).
+
+    Ohne Nummer (z. B. nicht abgerechnet) erscheint der Platzhalter.
+    """
     try:
-        if not invoice_id:
+        if seq_number is None or int(seq_number) <= 0:
             return _invoice_number_missing_label()
-        year = created_at.strftime("%Y") if created_at else ""
-        return f"{year}-Spruenge #{int(invoice_id)}" if year else str(int(invoice_id))
+        year = invoice_year or (created_at.year if created_at else None)
+        if not year:
+            return _invoice_number_missing_label()
+        return compose_invoice_label(
+            int(year), int(seq_number), document_type, membership_year, bool(is_manual)
+        )
     except Exception:
-        return str(invoice_id or _invoice_number_missing_label())
+        return _invoice_number_missing_label()
 
 
 def _invoice_payment_split_label(payment_method: str | None, prepaid_voucher_amount) -> str:
@@ -2939,14 +2955,14 @@ def _manual_status_codes_for_person(person: Person | None) -> set[str]:
 
 
 def _manual_invoice_number_label(invoice: Invoice) -> str:
-    year = (getattr(invoice, "created_at", None) or datetime.now()).strftime("%Y")
-    number = getattr(invoice, "seq_number", None)
-    if number is None:
-        number = getattr(invoice, "id", None)
-    try:
-        return f"{year}-manuell #{int(number)}"
-    except Exception:
-        return _invoice_number_missing_label()
+    return _invoice_number_label(
+        getattr(invoice, "invoice_year", None),
+        getattr(invoice, "seq_number", None),
+        getattr(invoice, "created_at", None),
+        getattr(invoice, "document_type", None),
+        getattr(invoice, "membership_year", None),
+        is_manual=True,
+    )
 
 
 def _build_manual_invoice_item_rows(args) -> list[dict]:
@@ -3091,6 +3107,10 @@ def _build_invoice_info_by_entry(entry_ids: list[int]) -> dict[int, dict[str, ob
             Invoice.prepaid_voucher_amount,
             Invoice.created_at,
             Invoice.id,
+            Invoice.invoice_year,
+            Invoice.seq_number,
+            Invoice.document_type,
+            Invoice.membership_year,
         )
         .join(Invoice, Invoice.id == InvoiceItem.invoice_id)
         .filter(
@@ -3118,6 +3138,10 @@ def _build_invoice_info_by_entry(entry_ids: list[int]) -> dict[int, dict[str, ob
         prepaid_voucher_amount,
         created_at,
         invoice_id,
+        invoice_year,
+        seq_number,
+        document_type,
+        membership_year,
     ) in invoice_rows:
         le_id = int(load_entry_id or 0)
         if le_id <= 0 or le_id in invoice_info_by_entry:
@@ -3125,7 +3149,10 @@ def _build_invoice_info_by_entry(entry_ids: list[int]) -> dict[int, dict[str, ob
         invoice_info_by_entry[le_id] = {
             "invoice_status": _invoice_status_label(is_paid, payment_method, payment_state),
             "payment_method": _invoice_payment_split_label(payment_method, prepaid_voucher_amount),
-            "invoice_number": _invoice_number_label(created_at, invoice_id),
+            # Position mit Load-Eintrag: Beleg enthaelt Sprungpositionen (nie "nur manuell").
+            "invoice_number": _invoice_number_label(
+                invoice_year, seq_number, created_at, document_type, membership_year
+            ),
             "gross": Decimal(str(item_gross or "0.00")),
             "net": Decimal(str(item_net or "0.00")),
             "vat": Decimal(str(item_vat or "0.00")),
@@ -3150,6 +3177,10 @@ def _build_invoice_info_by_person(person_ids: list[int]) -> dict[int, dict[str, 
             Invoice.prepaid_voucher_amount,
             Invoice.created_at,
             Invoice.id,
+            Invoice.invoice_year,
+            Invoice.seq_number,
+            Invoice.document_type,
+            Invoice.membership_year,
         )
         .filter(
             Invoice.person_id.in_(person_ids),
@@ -3164,14 +3195,28 @@ def _build_invoice_info_by_person(person_ids: list[int]) -> dict[int, dict[str, 
         .all()
     )
 
-    for person_id, is_paid, payment_method, payment_state, prepaid_voucher_amount, created_at, invoice_id in rows:
+    for (
+        person_id,
+        is_paid,
+        payment_method,
+        payment_state,
+        prepaid_voucher_amount,
+        created_at,
+        invoice_id,
+        invoice_year,
+        seq_number,
+        document_type,
+        membership_year,
+    ) in rows:
         pid = int(person_id or 0)
         if pid <= 0 or pid in invoice_info:
             continue
         invoice_info[pid] = {
             "invoice_status": _invoice_status_label(is_paid, payment_method, payment_state),
             "payment_method": _invoice_payment_split_label(payment_method, prepaid_voucher_amount),
-            "invoice_number": _invoice_number_label(created_at, invoice_id),
+            "invoice_number": _invoice_number_label(
+                invoice_year, seq_number, created_at, document_type, membership_year
+            ),
         }
 
     return invoice_info
