@@ -328,7 +328,7 @@ def test_editable_invoice_preview_and_confirmed_send(reminder_app, monkeypatch):
     })
     client = reminder_app.test_client()
 
-    detail = client.get("/billing/invoice/7")
+    detail = client.get(f"/billing/invoice/{invoice_id}")
     assert detail.status_code == 200
     html = detail.get_data(as_text=True)
     assert "Direktversand Rechnung per E-Mail" in html

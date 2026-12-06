@@ -714,7 +714,7 @@
                     <span class="payment-reminder-button-label">Erinnerung senden</span>
                   </button>
                 {% endif %}
-                {{ detail_link('billing.invoice_detail', inv_no, 
+                {{ detail_link('billing.invoice_detail', inv.id, 
                     text=('Details / PDF' if inv.document_type == 'membership' else 'Details'),
                     icon='bi bi-search',
                     css_class='btn btn-sm btn-outline-primary d-inline-flex align-items-center justify-content-center gap-1') }}

@@ -606,7 +606,7 @@ def test_invoice_detail_aff_teacher_toggle_supports_recalc(seeded_app):
     client = seeded_app["client"]
     case = seeded_app["ids"]["case10"]
 
-    r = client.get(f"/billing/invoice/{case['seq']}")
+    r = client.get(f"/billing/invoice/{case['invoice_id']}")
     assert r.status_code == 200
     html = r.data.decode("utf-8", errors="ignore")
 
@@ -614,8 +614,8 @@ def test_invoice_detail_aff_teacher_toggle_supports_recalc(seeded_app):
     assert "const affTeacherKuSelect = document.getElementById('invoiceIsAffTeacherKleinunternehmer') || document.getElementById('draftInvoiceIsAffTeacherKleinunternehmer');" in html
 
 
-def _assert_common_endpoints(client, person_id: int, seq: int) -> None:
-    r_detail = client.get(f"/billing/invoice/{seq}")
+def _assert_common_endpoints(client, person_id: int, invoice_id: int) -> None:
+    r_detail = client.get(f"/billing/invoice/{invoice_id}")
     assert r_detail.status_code == 200
 
     r_list = client.get(f"/billing/invoices?person_id={person_id}")
@@ -675,7 +675,7 @@ def test_case_1_regelbesteuerter_tandemmaster(seeded_app):
         assert _q2(item.vat_amount) == Decimal("19.00")
         assert _q2(item.vat_rate) == Decimal("19.00")
 
-    _assert_common_endpoints(client, case["person_id"], case["seq"])
+    _assert_common_endpoints(client, case["person_id"], case["invoice_id"])
 
 
 
@@ -695,7 +695,7 @@ def test_case_2_kleinunternehmer_tandemmaster(seeded_app):
         assert _q2(item.vat_amount) == Decimal("0.00")
         assert _q2(item.vat_rate) == Decimal("0.00")
 
-    _assert_common_endpoints(client, case["person_id"], case["seq"])
+    _assert_common_endpoints(client, case["person_id"], case["invoice_id"])
 
 
 
@@ -724,7 +724,7 @@ def test_case_3_gemischte_gutschrift_ku_und_normal(seeded_app):
         assert _q2(normal_item.vat_amount) == Decimal("-19.00")
         assert _q2(normal_item.vat_rate) == Decimal("19.00")
 
-    _assert_common_endpoints(client, case["person_id"], case["seq"])
+    _assert_common_endpoints(client, case["person_id"], case["invoice_id"])
 
 
 
@@ -760,7 +760,7 @@ def test_case_4_nachtraegliche_ku_aenderung_bei_unversandter_gutschrift(seeded_a
         assert _q2(item_after.vat_amount) == Decimal("0.00")
         assert _q2(item_after.vat_rate) == Decimal("0.00")
 
-    _assert_common_endpoints(client, case["person_id"], case["seq"])
+    _assert_common_endpoints(client, case["person_id"], case["invoice_id"])
 
 
 def test_preview_initial_ku_from_master_data_shows_0_percent(seeded_app):
@@ -847,7 +847,7 @@ def test_invoice_detail_contains_live_ku_recalc_hooks(seeded_app):
     client = seeded_app["client"]
     case = seeded_app["ids"]["case4"]
 
-    r = client.get(f"/billing/invoice/{case['seq']}")
+    r = client.get(f"/billing/invoice/{case['invoice_id']}")
     assert r.status_code == 200
     html = r.data.decode("utf-8", errors="ignore")
 
@@ -868,7 +868,7 @@ def test_invoice_detail_ku_position_notice_and_rates_rendered(seeded_app):
     case_ku = seeded_app["ids"]["case2"]
     case_regular = seeded_app["ids"]["case1"]
 
-    r_ku = client.get(f"/billing/invoice/{case_ku['seq']}")
+    r_ku = client.get(f"/billing/invoice/{case_ku['invoice_id']}")
     assert r_ku.status_code == 200
     html_ku = r_ku.data.decode("utf-8", errors="ignore")
     assert 'Kleinunternehmerregelung gem. § 19 UStG' in html_ku
@@ -876,7 +876,7 @@ def test_invoice_detail_ku_position_notice_and_rates_rendered(seeded_app):
     assert 'data-base-vat-rate="19.00"' in html_ku
     assert '>0.00</span>%' in html_ku
 
-    r_regular = client.get(f"/billing/invoice/{case_regular['seq']}")
+    r_regular = client.get(f"/billing/invoice/{case_regular['invoice_id']}")
     assert r_regular.status_code == 200
     html_regular = r_regular.data.decode("utf-8", errors="ignore")
     assert 'data-ku-eligible="1"' in html_regular
@@ -901,7 +901,7 @@ def test_case_5_regelbesteuertes_video(seeded_app):
         assert _q2(item.vat_amount) == Decimal("19.00")
         assert _q2(item.vat_rate) == Decimal("19.00")
 
-    _assert_common_endpoints(client, case["person_id"], case["seq"])
+    _assert_common_endpoints(client, case["person_id"], case["invoice_id"])
 
 
 def test_case_6_kleinunternehmer_video(seeded_app):
@@ -920,7 +920,7 @@ def test_case_6_kleinunternehmer_video(seeded_app):
         assert _q2(item.vat_amount) == Decimal("0.00")
         assert _q2(item.vat_rate) == Decimal("0.00")
 
-    _assert_common_endpoints(client, case["person_id"], case["seq"])
+    _assert_common_endpoints(client, case["person_id"], case["invoice_id"])
 
 
 def test_case_7_gemischte_rechnung_tandem_und_video_ku(seeded_app):
@@ -949,7 +949,7 @@ def test_case_7_gemischte_rechnung_tandem_und_video_ku(seeded_app):
         assert _q2(video_item.vat_amount) == Decimal("0.00")
         assert _q2(video_item.vat_rate) == Decimal("0.00")
 
-    _assert_common_endpoints(client, case["person_id"], case["seq"])
+    _assert_common_endpoints(client, case["person_id"], case["invoice_id"])
 
 
 def test_preview_initial_ku_from_video_master_data_shows_0_percent(seeded_app):
@@ -971,7 +971,7 @@ def test_invoice_detail_contains_live_ku_recalc_hooks_for_video(seeded_app):
     client = seeded_app["client"]
     case = seeded_app["ids"]["case8"]
 
-    r = client.get(f"/billing/invoice/{case['seq']}")
+    r = client.get(f"/billing/invoice/{case['invoice_id']}")
     assert r.status_code == 200
     html = r.data.decode("utf-8", errors="ignore")
 
@@ -1015,7 +1015,7 @@ def test_case_8_nachtraegliche_video_ku_aenderung_bei_unversandter_rechnung(seed
         assert _q2(item_after.vat_amount) == Decimal("0.00")
         assert _q2(item_after.vat_rate) == Decimal("0.00")
 
-    _assert_common_endpoints(client, case["person_id"], case["seq"])
+    _assert_common_endpoints(client, case["person_id"], case["invoice_id"])
 
 
 def test_case_9_mixed_credit_ku_and_7pct_footer_matches_positions_and_exports(seeded_app):
@@ -1043,7 +1043,7 @@ def test_case_9_mixed_credit_ku_and_7pct_footer_matches_positions_and_exports(se
         assert _q2(normal_item.vat_amount) == Decimal("2.29")
         assert _q2(normal_item.vat_rate) == Decimal("7.00")
 
-    r_detail = client.get(f"/billing/invoice/{case['seq']}")
+    r_detail = client.get(f"/billing/invoice/{case['invoice_id']}")
     assert r_detail.status_code == 200
     html = r_detail.data.decode("utf-8", errors="ignore")
 
@@ -1089,4 +1089,4 @@ def test_case_9_mixed_credit_ku_and_7pct_footer_matches_positions_and_exports(se
             break
     assert row_found, "Rechnung 7009 nicht im XLSX-Export gefunden"
 
-    _assert_common_endpoints(client, case["person_id"], case["seq"])
+    _assert_common_endpoints(client, case["person_id"], case["invoice_id"])

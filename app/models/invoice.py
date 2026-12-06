@@ -13,6 +13,11 @@ from app.constants import (
 
 class Invoice(db.Model):
     __tablename__ = "invoice"
+    __table_args__ = (
+        # Phase A: Eindeutigkeit der Rechnungsnummer je Rechnungsjahr.
+        # (Der bisherige globale Unique-Index auf seq_number bleibt vorerst bestehen.)
+        db.Index("ux_invoice_year_seq", "invoice_year", "seq_number", unique=True),
+    )
 
     # Abweichende Rechnungsanschrift (optional, überschreibt Personendaten)
     billing_address_name = db.Column(db.String(200), nullable=True)
@@ -34,6 +39,9 @@ class Invoice(db.Model):
 
     # Fortlaufende Rechnungsnummer (unabhängig von DB-id, wird beim Finalisieren vergeben)
     seq_number = db.Column(db.Integer, nullable=True, unique=True, index=True)
+    # Rechnungsjahr (Phase A): wird bei bestehenden, nummerierten Rechnungen aus
+    # created_at abgeleitet; fuer Entwuerfe NULL. Noch ohne fachliche Verwendung.
+    invoice_year = db.Column(db.Integer, nullable=True)
     document_type = db.Column(
         db.String(20), nullable=False, default="invoice", server_default="invoice"
     )

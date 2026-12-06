@@ -17,6 +17,8 @@ from flask_migrate import Migrate
 ROOT = Path(__file__).resolve().parents[2]
 SNAPSHOT = ROOT / "tests" / "fixtures" / "upgrade_schemas" / "20261205_legacy_archive_payload.sql"
 REVISION = "20261206_membership_data"
+# Nach einem Upgrade auf "heads" steht die Datenbank auf der aktuellen Head-Revision.
+HEAD_REVISION = "20261207_invoice_year"
 
 
 @pytest.fixture(autouse=True)
@@ -84,7 +86,7 @@ def test_existing_database_upgrade_preserves_values_and_old_invoices(tmp_path):
         with closing(sqlite3.connect(path)) as connection:
             assert connection.execute(
                 "SELECT version_num FROM alembic_version"
-            ).fetchone() == (REVISION,)
+            ).fetchone() == (HEAD_REVISION,)
             assert connection.execute(
                 "SELECT id, membership_type, membership_since FROM person ORDER BY id"
             ).fetchall() == [
@@ -159,7 +161,7 @@ def test_new_database_initialization_uses_current_schema(tmp_path, monkeypatch):
     app = create_app()
     try:
         with app.app_context():
-            assert db.session.execute(db.text("SELECT version_num FROM alembic_version")).scalar_one() == REVISION
+            assert db.session.execute(db.text("SELECT version_num FROM alembic_version")).scalar_one() == HEAD_REVISION
             new_member = Person(
                 first_name="New", last_name="Member", phone="123", weight_kg=70, is_member=True
             )
@@ -217,7 +219,7 @@ def test_startup_upgrade_preserves_backup_and_rolls_back_on_failure(
 
                 assert db.session.execute(
                     db.text("SELECT version_num FROM alembic_version")
-                ).scalar_one() == REVISION
+                ).scalar_one() == HEAD_REVISION
                 assert db.session.execute(
                     db.text("SELECT membership_type, membership_since FROM person WHERE id = 2")
                 ).one() == ("reduced", "2015-03-12")

@@ -46,6 +46,7 @@
 	<form method="post"
 				action="{{ url_for('billing.invoice_save', invoice_id=invoice.id) }}"
 				class="card p-3" style="max-width: 900px;">
+{{ return_url_hidden(return_url) }}
 		<div class="row g-3 align-items-end">
 			<div class="col-md-4">
 				<label for="draftPaymentMethod" class="form-label mb-1">Zahlungsart</label>
@@ -288,6 +289,7 @@
 {% if invoice.stage != 'draft' and invoice_has_ku_jump_positions and not invoice.email_sent_ok and not invoice.is_deleted %}
 <div class="no-print mb-3">
 	<form method="post" action="{{ url_for('billing.invoice_set_tandem_kleinunternehmer', invoice_id=invoice.id) }}" class="card p-3" style="max-width: 900px;">
+{{ return_url_hidden(return_url) }}
 		<div class="row g-3 align-items-end">
 			<div class="col-md-5">
 				<label for="invoiceIsTandemKleinunternehmer" class="form-label mb-1">Kleinunternehmer (§ 19 UStG)</label>
@@ -333,6 +335,7 @@
   <form id="invoiceEmailSendForm" method="post"
         action="{{ url_for('billing.invoice_send_email', invoice_id=invoice.id) }}"
         onsubmit="return sendEmailAjax(this, event);">
+{{ return_url_hidden(return_url) }}
 		{% if invoice.is_deleted and not is_admin %}
 			<button type="button"
 							class="btn btn-outline-secondary"
@@ -379,6 +382,7 @@
 	{% if is_admin and invoice.email_sent_ok and invoice.email_sent_at and not invoice.email_delivery_confirmed_at %}
 		<form method="post"
 					action="{{ url_for('billing.invoice_confirm_email_delivery', invoice_id=invoice.id) }}">
+{{ return_url_hidden(return_url) }}
 			<button class="btn btn-outline-warning btn-sm">
 				Eingang manuell bestätigen
 			</button>
@@ -760,6 +764,7 @@
 				{% if invoice_manual_items_editable %}
 				<td class="text-end no-print">
 				  <form method="post" action="{{ url_for('billing.invoice_manual_item_delete', invoice_id=invoice.id, item_id=item.id) }}" onsubmit="return confirm('Manuelle Position entfernen?');">
+{{ return_url_hidden(return_url) }}
 					<button type="submit" class="btn btn-outline-danger btn-sm" title="Position entfernen">✕</button>
 				  </form>
 				</td>
@@ -794,6 +799,7 @@
 	  <div class="collapse mt-2" id="addManualItemForm">
 		<div class="card card-body">
 		  <form method="post" action="{{ url_for('billing.invoice_manual_item_add', invoice_id=invoice.id) }}">
+{{ return_url_hidden(return_url) }}
 			<div class="row g-2 align-items-end">
 			  <div class="col-md-4">
 				<label class="form-label mb-1">Beschreibung</label>
@@ -1500,6 +1506,7 @@
 	 <form method="post"
 			action="{{ url_for('billing.invoice_mark_sepa_returned', invoice_id=invoice.id) }}"
 			class="mb-2">
+{{ return_url_hidden(return_url) }}
 		<button class="btn btn-outline-danger btn-sm">
 		 Rücklastschrift erfassen
 		</button>
@@ -1515,11 +1522,13 @@
 		<form method="post"
 			  action="{{ url_for('billing.invoice_mark_sepa_pending', invoice_id=invoice.id) }}"
 			  class="d-inline">
+{{ return_url_hidden(return_url) }}
 		 <button class="btn btn-outline-primary btn-sm">Erneut per SEPA einziehen</button>
 		</form>
 		<form method="post"
 			  action="{{ url_for('billing.invoice_mark_sepa_open', invoice_id=invoice.id) }}"
 			  class="d-inline">
+{{ return_url_hidden(return_url) }}
 		 <button class="btn btn-outline-secondary btn-sm">Auf offene Rechnung zurücksetzen</button>
 		</form>
 	 </div>
@@ -1529,6 +1538,7 @@
   <form method="post"
         action="{{ url_for('billing.invoice_unpay', invoice_id=invoice.id) }}"
         onsubmit="return confirm('Zahlung wirklich zurücksetzen?');">
+{{ return_url_hidden(return_url) }}
    <button class="btn btn-outline-danger btn-sm">
     Zahlung zurücksetzen (unbezahlt)
    </button>

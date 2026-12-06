@@ -536,78 +536,34 @@ def _invoice_display_number_for_detail(invoice: Invoice) -> int:
 
 
 def _invoice_route_number(invoice: Invoice) -> int:
-    """URL-Nummer immer aus der sichtbaren Rechnungsnummer ableiten."""
-    return _invoice_display_number_for_detail(invoice)
+    """URL-Schluessel der Rechnung ist ausschliesslich die DB-ID (invoice.id).
+
+    Die sichtbare Rechnungsnummer (seq_number / Entwurfsnummer) ist KEIN URL-Schluessel.
+    """
+    return int(invoice.id)
 
 
-def _get_invoice_by_display_number(invoice_number: int) -> Invoice | None:
-    invoice = (
-        Invoice.query
-        .options(
-            joinedload(Invoice.person),
-            selectinload(Invoice.items).joinedload(InvoiceItem.load_entry),
-        )
-        .filter(Invoice.seq_number == invoice_number)
-        .first()
-    )
-    if invoice is not None:
-        return invoice
+def _invoice_detail_url(invoice_id: int) -> str:
+    """Kanonische Detail-URL: /billing/invoice/<invoice.id>.
 
-    draft_map = _draft_virtual_display_numbers()
-    draft_id = None
-    for _draft_id, _display_number in draft_map.items():
-        if int(_display_number) == int(invoice_number):
-            draft_id = int(_draft_id)
-            break
+    Eine vorhandene und validierte return_url (Formular oder Query) bleibt erhalten.
+    """
+    return_url = (request.form.get("return_url") or request.args.get("return_url") or "").strip()
+    if return_url and validate_return_url(return_url):
+        return url_for("billing.invoice_detail", invoice_id=int(invoice_id), return_url=return_url)
+    return url_for("billing.invoice_detail", invoice_id=int(invoice_id))
 
-    if draft_id is None:
-        # Defensiver Fallback: Wenn URL genau auf die naechste freie Rechnungsnummer
-        # zeigt und ein Entwurf offen ist, diesen Entwurf oeffnen.
-        max_seq = db.session.query(db.func.max(Invoice.seq_number)).scalar() or 0
-        if int(invoice_number) == int(max_seq) + 1:
-            newest_draft = (
-                Invoice.query
-                .with_entities(Invoice.id)
-                .filter(
-                    Invoice.stage == "draft",
-                    Invoice.seq_number.is_(None),
-                )
-                .order_by(Invoice.created_at.desc(), Invoice.id.desc())
-                .first()
-            )
-            if newest_draft is not None:
-                draft_id = int(newest_draft[0])
 
-    if draft_id is None:
-        # Rueckwaertskompatibel: alte Links mit DB-id weiterhin aufloesen.
-        return (
-            Invoice.query
-            .options(
-                joinedload(Invoice.person),
-                selectinload(Invoice.items).joinedload(InvoiceItem.load_entry),
-            )
-            .get(invoice_number)
-        )
-
-    invoice = (
-        Invoice.query
-        .options(
-            joinedload(Invoice.person),
-            selectinload(Invoice.items).joinedload(InvoiceItem.load_entry),
-        )
-        .get(draft_id)
-    )
-    if invoice is not None:
-        return invoice
-
-    # Rueckwaertskompatibel: alte Links mit DB-id weiterhin aufloesen.
+def _get_invoice_for_detail(invoice_id: int) -> Invoice | None:
+    """Loest eine Rechnung ausschliesslich ueber ihre DB-ID auf (kein Nummern-Fallback)."""
     return (
         Invoice.query
         .options(
             joinedload(Invoice.person),
             selectinload(Invoice.items).joinedload(InvoiceItem.load_entry),
         )
-        .get(invoice_number)
+        .filter(Invoice.id == int(invoice_id))
+        .first()
     )
 
 
@@ -2182,7 +2138,7 @@ def manual_invoice_new():
         if draft_invoice_id and not _is_manual_draft_invoice(draft_invoice):
             flash("Dieser Entwurf kann nicht über das manuelle Eingabeformular bearbeitet werden.", "warning")
             if draft_invoice:
-                return redirect(url_for("billing.invoice_detail", invoice_id=draft_invoice.id))
+                return redirect(_invoice_detail_url(draft_invoice.id))
             return redirect(url_for("billing.manual_invoice_new"))
 
     if request.method == "GET" and draft_invoice:
@@ -2252,7 +2208,7 @@ def manual_invoice_new():
         if draft_invoice_id and not _is_manual_draft_invoice(draft_invoice):
             flash("Dieser Entwurf kann nicht bearbeitet werden.", "warning")
             if draft_invoice:
-                return redirect(url_for("billing.invoice_detail", invoice_id=draft_invoice.id))
+                return redirect(_invoice_detail_url(draft_invoice.id))
             return redirect(url_for("billing.manual_invoice_new"))
 
     form_data = _build_manual_form_data_from_request(
@@ -2458,7 +2414,7 @@ def manual_invoice_new():
         flash("Entwurf wurde aktualisiert.", "success")
     else:
         flash("Manuelle Rechnung wurde als Entwurf erstellt.", "success")
-    return redirect(url_for("billing.invoice_detail", invoice_id=_invoice_display_number_for_detail(invoice)))
+    return redirect(_invoice_detail_url(invoice.id))
 
 
 @bp.route("/invoice/<int:invoice_id>/edit", methods=["GET"])
@@ -2471,11 +2427,11 @@ def invoice_edit(invoice_id):
 
     if invoice.stage != "draft":
         flash("Nur Entwürfe können bearbeitet werden.", "warning")
-        return redirect(url_for("billing.invoice_detail", invoice_id=_invoice_display_number(invoice)))
+        return redirect(_invoice_detail_url(invoice.id))
 
     if not _is_manual_draft_invoice(invoice):
         flash("Dieser Entwurf ist kein manueller Rechnungsentwurf.", "warning")
-        return redirect(url_for("billing.invoice_detail", invoice_id=_invoice_display_number(invoice)))
+        return redirect(_invoice_detail_url(invoice.id))
 
     session["manual_edit_draft_invoice_id"] = invoice.id
     session["manual_edit_person_id"] = invoice.person_id
@@ -2505,7 +2461,7 @@ def invoice_manual_item_add(invoice_id):
 
     if invoice.stage != "draft" or invoice.is_deleted or invoice.document_type == "membership":
         flash("Manuelle Positionen können nur bei Rechnungsentwürfen hinzugefügt werden.", "warning")
-        return redirect(url_for("billing.invoice_detail", invoice_id=_invoice_display_number_for_detail(invoice)))
+        return redirect(_invoice_detail_url(invoice.id))
 
     description = (request.form.get("manual_item_description") or "").strip()
     quantity_raw = (request.form.get("manual_item_quantity") or "").strip()
@@ -2515,7 +2471,7 @@ def invoice_manual_item_add(invoice_id):
 
     if not description:
         flash("Bitte eine Beschreibung für die manuelle Position angeben.", "warning")
-        return redirect(url_for("billing.invoice_detail", invoice_id=_invoice_display_number_for_detail(invoice)))
+        return redirect(_invoice_detail_url(invoice.id))
 
     try:
         quantity = _parse_decimal_de(quantity_raw, allow_negative=True) if quantity_raw else Decimal("1.00")
@@ -2523,11 +2479,11 @@ def invoice_manual_item_add(invoice_id):
         vat_rate = _parse_decimal_de(vat_rate_raw) if vat_rate_raw else Decimal("0.00")
     except Exception:
         flash("Ungültige Zahlenwerte für die manuelle Position.", "warning")
-        return redirect(url_for("billing.invoice_detail", invoice_id=_invoice_display_number_for_detail(invoice)))
+        return redirect(_invoice_detail_url(invoice.id))
 
     if quantity == 0:
         flash("Menge darf nicht 0 sein.", "warning")
-        return redirect(url_for("billing.invoice_detail", invoice_id=_invoice_display_number_for_detail(invoice)))
+        return redirect(_invoice_detail_url(invoice.id))
 
     gross = (quantity * unit_price_gross).quantize(Decimal("0.01"))
     net, vat = BillingService.split_gross_into_net_and_vat(gross=gross, vat_rate=vat_rate)
@@ -2553,7 +2509,7 @@ def invoice_manual_item_add(invoice_id):
     db.session.commit()
 
     flash("Manuelle Position wurde hinzugefügt.", "success")
-    return redirect(url_for("billing.invoice_detail", invoice_id=_invoice_display_number_for_detail(invoice)))
+    return redirect(_invoice_detail_url(invoice.id))
 
 
 # ---------------------------------------------------------
@@ -2569,12 +2525,12 @@ def invoice_manual_item_delete(invoice_id, item_id):
 
     if invoice.stage != "draft" or invoice.is_deleted or invoice.document_type == "membership":
         flash("Manuelle Positionen können nur bei Rechnungsentwürfen entfernt werden.", "warning")
-        return redirect(url_for("billing.invoice_detail", invoice_id=_invoice_display_number_for_detail(invoice)))
+        return redirect(_invoice_detail_url(invoice.id))
 
     item = next((it for it in invoice.items if it.id == item_id), None)
     if not item or (getattr(item, "item_source", "") or "").strip().lower() != "manual":
         flash("Diese Position kann nicht entfernt werden.", "warning")
-        return redirect(url_for("billing.invoice_detail", invoice_id=_invoice_display_number_for_detail(invoice)))
+        return redirect(_invoice_detail_url(invoice.id))
 
     db.session.delete(item)
     db.session.flush()
@@ -2582,7 +2538,7 @@ def invoice_manual_item_delete(invoice_id, item_id):
     db.session.commit()
 
     flash("Manuelle Position wurde entfernt.", "success")
-    return redirect(url_for("billing.invoice_detail", invoice_id=_invoice_display_number_for_detail(invoice)))
+    return redirect(_invoice_detail_url(invoice.id))
 
 
 # ---------------------------------------------------------
@@ -3334,11 +3290,11 @@ def create_invoice_for_person(person_id):
     if split_output:
         flash(f"{len(created_invoices)} Belege wurden erstellt.", "success")
         if len(created_invoices) == 1:
-            return redirect(url_for("billing.invoice_detail", invoice_id=_invoice_display_number(created_invoices[0])))
+            return redirect(_invoice_detail_url(created_invoices[0].id))
         return redirect(url_for("billing.invoice_list"))
 
     flash("Rechnung wurde erstellt.", "success")
-    return redirect(url_for("billing.invoice_detail", invoice_id=_invoice_display_number(created_invoices[0])))
+    return redirect(_invoice_detail_url(created_invoices[0].id))
 
 
 # ---------------------------------------------------------
@@ -3350,9 +3306,8 @@ def invoice_detail(invoice_id):
     return_url = request.args.get('return_url', '')
     
     try:
-        # URL-Nummer: seq_number bevorzugt, dann id-Fallback,
-        # plus virtuelle Entwurfsnummern fuer konsistente Vorschauanzeige.
-        invoice = _get_invoice_by_display_number(invoice_id)
+        # URL-Schluessel ist ausschliesslich invoice.id (kein seq_number-/Entwurfsnummern-Fallback).
+        invoice = _get_invoice_for_detail(invoice_id)
 
         if not invoice:
             return "Invoice NOT FOUND", 404
@@ -3508,7 +3463,7 @@ def invoice_discard(invoice_id):
     if invoice.stage != "draft":
         flash("Nur Entwurfs-Rechnungen können verworfen werden.", "warning")
         return redirect(
-            url_for("billing.invoice_detail", invoice_id=_invoice_display_number(invoice))
+            _invoice_detail_url(invoice.id)
         )
 
     person_id = invoice.person_id
@@ -3540,7 +3495,7 @@ def invoice_set_transaction_fee(invoice_id):
             # Kein Redirect, kein Flash -> Template macht danach Partial Reload
             return ("", 204)
         flash(message, category)
-        return redirect(url_for("billing.invoice_detail", invoice_id=invoice_id))
+        return redirect(_invoice_detail_url(invoice_id))
 
     deny = _full_admin_required("billing.invoice_detail", invoice_id=invoice_id)
     if deny:
@@ -3650,16 +3605,16 @@ def invoice_save(invoice_id):
 
     if invoice.stage != "draft":
         flash("Rechnung ist bereits gespeichert.", "info")
-        return redirect(url_for("billing.invoice_detail", invoice_id=_invoice_display_number(invoice)))
+        return redirect(_invoice_detail_url(invoice.id))
 
     payment_method = (request.form.get("payment_method") or "").strip().lower()
     if payment_method not in {"", "cash", "card", "transfer", "wero", "sepa"}:
         flash("Ungültige Zahlungsart.", "warning")
-        return redirect(url_for("billing.invoice_detail", invoice_id=_invoice_display_number_for_detail(invoice)))
+        return redirect(_invoice_detail_url(invoice.id))
 
     if payment_method == "sepa" and not _invoice_allows_sepa(invoice):
         flash("SEPA-Lastschrift ist für diese Person nicht zulässig.", "warning")
-        return redirect(url_for("billing.invoice_detail", invoice_id=_invoice_display_number_for_detail(invoice)))
+        return redirect(_invoice_detail_url(invoice.id))
 
     prepaid_voucher_raw = request.form.get("prepaid_voucher_amount") or ""
     allow_prepaid = _invoice_allows_prepaid_voucher(invoice)
@@ -3670,7 +3625,7 @@ def invoice_save(invoice_id):
     )
     if prepaid_error:
         flash(prepaid_error, "warning")
-        return redirect(url_for("billing.invoice_detail", invoice_id=_invoice_display_number_for_detail(invoice)))
+        return redirect(_invoice_detail_url(invoice.id))
 
     invoice.payment_method = payment_method or None
     invoice.prepaid_voucher_amount = parsed_prepaid
@@ -3704,7 +3659,7 @@ def invoice_save(invoice_id):
     if invoice.document_type == "membership" and invoice.membership_year:
         return redirect(url_for("billing.membership_overview", year=invoice.membership_year))
     
-    return redirect(url_for("billing.invoice_detail", invoice_id=_invoice_display_number(invoice)))
+    return redirect(_invoice_detail_url(invoice.id))
 
 
 @bp.route("/invoice/<int:invoice_id>/set_tandem_kleinunternehmer", methods=["POST"])
@@ -3717,15 +3672,15 @@ def invoice_set_tandem_kleinunternehmer(invoice_id):
 
     if invoice.is_deleted:
         flash("Stornierte Rechnungen können nicht geändert werden.", "warning")
-        return redirect(url_for("billing.invoice_detail", invoice_id=_invoice_display_number_for_detail(invoice)))
+        return redirect(_invoice_detail_url(invoice.id))
 
     if not _invoice_has_ku_jump_positions(invoice):
         flash("Diese Rechnung enthält keine KU-fähigen Sprungpositionen.", "warning")
-        return redirect(url_for("billing.invoice_detail", invoice_id=_invoice_display_number_for_detail(invoice)))
+        return redirect(_invoice_detail_url(invoice.id))
 
     if getattr(invoice, "email_sent_ok", False):
         flash("Nach E-Mail-Versand ist diese steuerliche Einstellung gesperrt.", "warning")
-        return redirect(url_for("billing.invoice_detail", invoice_id=_invoice_display_number_for_detail(invoice)))
+        return redirect(_invoice_detail_url(invoice.id))
 
     invoice.is_tandem_kleinunternehmer = _parse_form_bool(
         request.form.get("invoice_is_tandem_kleinunternehmer"),
@@ -3743,7 +3698,7 @@ def invoice_set_tandem_kleinunternehmer(invoice_id):
     db.session.commit()
 
     flash("Kleinunternehmer-Status wurde aktualisiert.", "success")
-    return redirect(url_for("billing.invoice_detail", invoice_id=_invoice_display_number_for_detail(invoice)))
+    return redirect(_invoice_detail_url(invoice.id))
  
 # ---------------------------------------------------------
 # Rechnung per E-Mail versenden
@@ -4036,7 +3991,7 @@ def invoice_send_email(invoice_id):
         flash(msg, "danger")
         if is_ajax:
             return jsonify({'success': False, 'message': msg})
-        return redirect(url_for("billing.invoice_detail", invoice_id=_invoice_display_number(invoice)))
+        return redirect(_invoice_detail_url(invoice.id))
 
     # ✅ Nur gespeicherte Rechnungen dürfen versendet werden
     if invoice.stage != "final":
@@ -4044,7 +3999,7 @@ def invoice_send_email(invoice_id):
         flash(msg, "warning")
         if is_ajax:
             return jsonify({'success': False, 'message': msg})
-        return redirect(url_for("billing.invoice_detail", invoice_id=_invoice_display_number(invoice)))
+        return redirect(_invoice_detail_url(invoice.id))
 
     person = invoice.person
     if not person or not person.email:
@@ -4052,7 +4007,7 @@ def invoice_send_email(invoice_id):
         flash(msg, "warning")
         if is_ajax:
             return jsonify({'success': False, 'message': msg})
-        return redirect(url_for("billing.invoice_detail", invoice_id=_invoice_display_number(invoice)))
+        return redirect(_invoice_detail_url(invoice.id))
 
     # ✅ Prüfe, ob Rechnung bereits versendet wurde
     is_admin = session.get("is_admin", False)
@@ -4064,7 +4019,7 @@ def invoice_send_email(invoice_id):
         flash(msg, "warning")
         if is_ajax:
             return jsonify({'success': False, 'message': msg})
-        return redirect(url_for("billing.invoice_detail", invoice_id=_invoice_display_number(invoice)))
+        return redirect(_invoice_detail_url(invoice.id))
 
     # Starte asynchronen Versand
     set_progress(invoice_id, 'Versand wird gestartet...', 1)
@@ -4080,7 +4035,7 @@ def invoice_send_email(invoice_id):
         return jsonify({'success': True, 'message': 'E-Mail-Versand gestartet...'})
     else:
         flash("E-Mail-Versand gestartet...", "info")
-        return redirect(url_for("billing.invoice_detail", invoice_id=_invoice_display_number(invoice)))
+        return redirect(_invoice_detail_url(invoice.id))
 
 def _parse_cc_recipients(raw: str | None, primary_email: str | None = None) -> list[str]:
     recipients = [
@@ -4587,14 +4542,14 @@ def invoice_confirm_email_delivery(invoice_id):
 
     if not invoice.email_sent_ok or not invoice.email_sent_at:
         flash("Es gibt noch keinen bestätigbaren SMTP-Versand für diese Rechnung.", "warning")
-        return redirect(url_for("billing.invoice_detail", invoice_id=invoice_id))
+        return redirect(_invoice_detail_url(invoice_id))
 
     invoice.email_delivery_confirmed_at = now_berlin().replace(tzinfo=None)
     invoice.email_delivery_confirmed_by = "Admin"
     db.session.commit()
 
     flash("Eingang der E-Mail wurde manuell bestätigt.", "success")
-    return redirect(url_for("billing.invoice_detail", invoice_id=invoice_id))
+    return redirect(_invoice_detail_url(invoice_id))
 
 # ---------------------------------------------------------
 # Zahlungsart speichern (OHNE Rechnung als bezahlt zu markieren)
@@ -4613,7 +4568,7 @@ def invoice_set_payment_method(invoice_id):
     if getattr(invoice, "stage", "final") != "final":
         flash("Rechnung muss zuerst gespeichert werden.", "warning")
         return redirect(
-            url_for("billing.invoice_detail", invoice_id=invoice_id)
+            _invoice_detail_url(invoice_id)
         )
 
     # Bereits bezahlt: nur Admin darf Bezahlart ändern
@@ -4623,7 +4578,7 @@ def invoice_set_payment_method(invoice_id):
             "danger"
         )
         return redirect(
-            url_for("billing.invoice_detail", invoice_id=invoice_id)
+            _invoice_detail_url(invoice_id)
         )
 
     method = (request.form.get("payment_method") or "").strip().lower()
@@ -4631,12 +4586,12 @@ def invoice_set_payment_method(invoice_id):
     if method not in allowed:
         flash("Ungültige Zahlungsart.", "danger")
         return redirect(
-            url_for("billing.invoice_detail", invoice_id=invoice_id)
+            _invoice_detail_url(invoice_id)
         )
 
     if method == "sepa" and not _invoice_allows_sepa(invoice):
         flash("SEPA-Lastschrift ist für diese Person nicht zulässig.", "warning")
-        return redirect(url_for("billing.invoice_detail", invoice_id=invoice_id))
+        return redirect(_invoice_detail_url(invoice_id))
 
     prepaid_raw = request.form.get("prepaid_voucher_amount") or ""
     parsed_prepaid, prepaid_error = _parse_prepaid_amount(
@@ -4646,7 +4601,7 @@ def invoice_set_payment_method(invoice_id):
     )
     if prepaid_error:
         flash(prepaid_error, "warning")
-        return redirect(url_for("billing.invoice_detail", invoice_id=invoice_id))
+        return redirect(_invoice_detail_url(invoice_id))
 
     invoice.payment_method = method or None
     invoice.prepaid_voucher_amount = parsed_prepaid
@@ -4663,7 +4618,7 @@ def invoice_set_payment_method(invoice_id):
     else:
         flash("Zahlungsart gespeichert.", "success")
     return redirect(
-        url_for("billing.invoice_detail", invoice_id=invoice_id)
+        _invoice_detail_url(invoice_id)
     )
 
 
@@ -4680,7 +4635,7 @@ def invoice_mark_sepa_returned(invoice_id):
 
     if getattr(invoice, "stage", "final") != "final":
         flash("Nur gespeicherte Rechnungen können markiert werden.", "warning")
-        return redirect(url_for("billing.invoice_detail", invoice_id=invoice_id))
+        return redirect(_invoice_detail_url(invoice_id))
 
     current_state = _invoice_payment_state(invoice)
     if invoice.payment_method != "sepa" or current_state not in {
@@ -4688,13 +4643,13 @@ def invoice_mark_sepa_returned(invoice_id):
         INVOICE_PAYMENT_STATE_SEPA_EXPORTED,
     }:
         flash("Diese Aktion ist nur für SEPA-Rechnungen mit Zustand 'Bezahlt' oder 'SEPA exportiert' verfügbar.", "warning")
-        return redirect(url_for("billing.invoice_detail", invoice_id=invoice_id))
+        return redirect(_invoice_detail_url(invoice_id))
 
     _set_invoice_payment_state(invoice, INVOICE_PAYMENT_STATE_SEPA_RETURNED)
     db.session.commit()
 
     flash("Rücklastschrift erfasst.", "success")
-    return redirect(url_for("billing.invoice_detail", invoice_id=invoice_id))
+    return redirect(_invoice_detail_url(invoice_id))
 
 
 @bp.route("/invoice/<int:invoice_id>/mark_sepa_pending", methods=["POST"])
@@ -4710,17 +4665,17 @@ def invoice_mark_sepa_pending(invoice_id):
 
     if getattr(invoice, "stage", "final") != "final":
         flash("Nur gespeicherte Rechnungen können markiert werden.", "warning")
-        return redirect(url_for("billing.invoice_detail", invoice_id=invoice_id))
+        return redirect(_invoice_detail_url(invoice_id))
 
     if _invoice_payment_state(invoice) != INVOICE_PAYMENT_STATE_SEPA_RETURNED:
         flash("Diese Aktion ist nur für Rechnungen mit Rücklastschrift verfügbar.", "warning")
-        return redirect(url_for("billing.invoice_detail", invoice_id=invoice_id))
+        return redirect(_invoice_detail_url(invoice_id))
 
     _set_invoice_payment_state(invoice, INVOICE_PAYMENT_STATE_SEPA_PENDING)
     db.session.commit()
 
     flash("Rechnung wurde erneut für SEPA vorgemerkt.", "success")
-    return redirect(url_for("billing.invoice_detail", invoice_id=invoice_id))
+    return redirect(_invoice_detail_url(invoice_id))
 
 
 @bp.route("/invoice/<int:invoice_id>/mark_sepa_open", methods=["POST"])
@@ -4736,17 +4691,17 @@ def invoice_mark_sepa_open(invoice_id):
 
     if getattr(invoice, "stage", "final") != "final":
         flash("Nur gespeicherte Rechnungen können markiert werden.", "warning")
-        return redirect(url_for("billing.invoice_detail", invoice_id=invoice_id))
+        return redirect(_invoice_detail_url(invoice_id))
 
     if _invoice_payment_state(invoice) != INVOICE_PAYMENT_STATE_SEPA_RETURNED:
         flash("Diese Aktion ist nur für Rechnungen mit Rücklastschrift verfügbar.", "warning")
-        return redirect(url_for("billing.invoice_detail", invoice_id=invoice_id))
+        return redirect(_invoice_detail_url(invoice_id))
 
     _set_invoice_payment_state(invoice, INVOICE_PAYMENT_STATE_OPEN)
     db.session.commit()
 
     flash("Rechnung wurde auf offene Rechnung zurückgesetzt.", "success")
-    return redirect(url_for("billing.invoice_detail", invoice_id=invoice_id))
+    return redirect(_invoice_detail_url(invoice_id))
 
 
 @bp.route("/invoice/<int:invoice_id>/set_payment_state", methods=["POST"])
@@ -4762,21 +4717,21 @@ def invoice_set_payment_state(invoice_id):
 
     if getattr(invoice, "stage", "final") != "final":
         flash("Nur gespeicherte Rechnungen können einen Zahlungsstatus erhalten.", "warning")
-        return redirect(url_for("billing.invoice_detail", invoice_id=invoice_id))
+        return redirect(_invoice_detail_url(invoice_id))
 
     state = (request.form.get("payment_state") or "").strip().lower()
     if state not in INVOICE_PAYMENT_STATES:
         flash("Ungültiger Zahlungsstatus.", "warning")
-        return redirect(url_for("billing.invoice_detail", invoice_id=invoice_id))
+        return redirect(_invoice_detail_url(invoice_id))
 
     current_state = _invoice_payment_state(invoice)
     if not _is_allowed_payment_state_transition(current_state, state):
         flash("Unzulässiger Zahlungsstatus-Übergang.", "warning")
-        return redirect(url_for("billing.invoice_detail", invoice_id=invoice_id))
+        return redirect(_invoice_detail_url(invoice_id))
 
     if state in {INVOICE_PAYMENT_STATE_SEPA_PENDING, INVOICE_PAYMENT_STATE_SEPA_EXPORTED, INVOICE_PAYMENT_STATE_SEPA_RETURNED} and not _invoice_allows_sepa(invoice):
         flash("SEPA-Status ist für diese Person nicht zulässig.", "warning")
-        return redirect(url_for("billing.invoice_detail", invoice_id=invoice_id))
+        return redirect(_invoice_detail_url(invoice_id))
 
     _set_invoice_payment_state(invoice, state)
     db.session.commit()
@@ -4785,7 +4740,7 @@ def invoice_set_payment_state(invoice_id):
     return_url = (request.form.get("return_url") or "").strip()
     if return_url and validate_return_url(return_url):
         return redirect(return_url)
-    return redirect(url_for("billing.invoice_detail", invoice_id=invoice_id))
+    return redirect(_invoice_detail_url(invoice_id))
 
 
 # ---------------------------------------------------------
@@ -4804,13 +4759,13 @@ def invoice_pay(invoice_id, method):
     # ✅ Entwurf-Rechnungen dürfen nicht bezahlt werden
     if getattr(invoice, "stage", "final") != "final":
         flash("Rechnung muss zuerst gespeichert werden.", "warning")
-        return redirect(url_for("billing.invoice_detail", invoice_id=invoice_id))
+        return redirect(_invoice_detail_url(invoice_id))
 
     method = (method or "").strip().lower()
     allowed = {"cash", "card", "transfer", "wero"}
     if method not in allowed:
         flash("Ungültige Zahlungsart.", "danger")
-        return redirect(url_for("billing.invoice_detail", invoice_id=invoice_id))
+        return redirect(_invoice_detail_url(invoice_id))
 
     prepaid_raw = request.form.get("prepaid_voucher_amount") or ""
     parsed_prepaid, prepaid_error = _parse_prepaid_amount(
@@ -4820,14 +4775,14 @@ def invoice_pay(invoice_id, method):
     )
     if prepaid_error:
         flash(prepaid_error, "warning")
-        return redirect(url_for("billing.invoice_detail", invoice_id=invoice_id))
+        return redirect(_invoice_detail_url(invoice_id))
 
     invoice.prepaid_voucher_amount = parsed_prepaid
 
     # ✅ Regel bleibt: Nur Admin darf bei bereits bezahlten Rechnungen die Bezahlart ändern
     if invoice.is_paid and not session.get("is_admin"):
         flash("Nur Admin darf die Bezahlart bei bereits bezahlten Rechnungen ändern.", "danger")
-        return redirect(url_for("billing.invoice_detail", invoice_id=invoice_id))
+        return redirect(_invoice_detail_url(invoice_id))
 
     # Offene Rechnung: jeder Benutzer darf bezahlen (mark_paid)
     # Bereits bezahlt: Admin darf Zahlungsmethode ändern (ohne paid_at zu überschreiben)
@@ -4846,7 +4801,7 @@ def invoice_pay(invoice_id, method):
     return_url = (request.form.get("return_url") or "").strip()
     if return_url and validate_return_url(return_url):
         return redirect(return_url)
-    return redirect(url_for("billing.invoice_detail", invoice_id=invoice_id))
+    return redirect(_invoice_detail_url(invoice_id))
 
 
 # ---------------------------------------------------------
@@ -4866,12 +4821,12 @@ def invoice_mark_paid(invoice_id):
     # ✅ Entwurf-Rechnungen dürfen nicht bezahlt werden
     if getattr(invoice, "stage", "final") != "final":
         flash("Rechnung muss zuerst gespeichert werden.", "warning")
-        return redirect(url_for("billing.invoice_detail", invoice_id=invoice_id))
+        return redirect(_invoice_detail_url(invoice_id))
 
     payment_method = (request.form.get("payment_method") or "").strip().lower()
     if payment_method not in {"cash", "card", "transfer", "wero"}:
         flash("Bitte Zahlungsart auswählen.", "warning")
-        return redirect(url_for("billing.invoice_detail", invoice_id=invoice_id))
+        return redirect(_invoice_detail_url(invoice_id))
 
     prepaid_raw = request.form.get("prepaid_voucher_amount") or ""
     parsed_prepaid, prepaid_error = _parse_prepaid_amount(
@@ -4881,7 +4836,7 @@ def invoice_mark_paid(invoice_id):
     )
     if prepaid_error:
         flash(prepaid_error, "warning")
-        return redirect(url_for("billing.invoice_detail", invoice_id=invoice_id))
+        return redirect(_invoice_detail_url(invoice_id))
 
     invoice.prepaid_voucher_amount = parsed_prepaid
 
@@ -4892,7 +4847,7 @@ def invoice_mark_paid(invoice_id):
             "Nur Admin darf die Bezahlart bei bereits bezahlten Rechnungen ändern.",
             "danger"
         )
-        return redirect(url_for("billing.invoice_detail", invoice_id=invoice_id))
+        return redirect(_invoice_detail_url(invoice_id))
 
     was_paid = bool(invoice.is_paid)
     ok = BillingService.mark_invoice_paid(
@@ -4912,7 +4867,7 @@ def invoice_mark_paid(invoice_id):
     return_url = (request.form.get("return_url") or "").strip()
     if return_url and validate_return_url(return_url):
         return redirect(return_url)
-    return redirect(url_for("billing.invoice_detail", invoice_id=invoice_id))
+    return redirect(_invoice_detail_url(invoice_id))
 
 
 
@@ -4947,7 +4902,7 @@ def invoice_unpay(invoice_id):
 
     if not invoice.is_paid:
         flash("Rechnung ist bereits offen.", "info")
-        return redirect(url_for("billing.invoice_detail", invoice_id=invoice_id))
+        return redirect(_invoice_detail_url(invoice_id))
 
     # Zahlung aufheben (Invoice + Entries)
     _set_invoice_payment_state(invoice, INVOICE_PAYMENT_STATE_OPEN)
@@ -4955,7 +4910,7 @@ def invoice_unpay(invoice_id):
     db.session.commit()
 
     flash("Zahlung zurückgesetzt – Rechnung ist wieder OFFEN.", "warning")
-    return redirect(url_for("billing.invoice_detail", invoice_id=invoice_id))
+    return redirect(_invoice_detail_url(invoice_id))
 
 
 # --------------------------------------------------------------------------------------------
@@ -5007,7 +4962,7 @@ def invoice_hard_delete(invoice_id):
 
     if not is_dev_mode():
         flash("Hard-Delete ist im Produktivbetrieb nicht erlaubt.", "danger")
-        return redirect(url_for("billing.invoice_detail", invoice_id=invoice_id))
+        return redirect(_invoice_detail_url(invoice_id))
 
     invoice = Invoice.query.get_or_404(invoice_id)
     _release_invoice_entries(invoice)
@@ -5030,7 +4985,7 @@ def invoice_recalculate(invoice_id):
 
     if not is_dev_mode():
         flash("Neu berechnen ist nur im DEV-Modus erlaubt.", "danger")
-        return redirect(url_for("billing.invoice_detail", invoice_id=invoice_id))
+        return redirect(_invoice_detail_url(invoice_id))
 
     ok = BillingService.recalculate_invoice(invoice_id)
     if ok:
@@ -5038,7 +4993,7 @@ def invoice_recalculate(invoice_id):
     else:
         flash("Rechnung konnte nicht neu berechnet werden.", "warning")
 
-    return redirect(url_for("billing.invoice_detail", invoice_id=invoice_id))
+    return redirect(_invoice_detail_url(invoice_id))
 
 
 # ---------------------------------------------------------
