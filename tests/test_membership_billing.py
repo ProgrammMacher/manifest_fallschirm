@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+import re
 import smtplib
 import socket
 
@@ -480,7 +481,13 @@ def test_membership_pdf_uses_existing_renderer_and_specific_labels(billing_app, 
     )
     assert "Mitgliedsbeitragszahler" in text
     assert "2026-Beitragsrechnung 2027" in text
-    assert "Überweisung innerhalb von zwei Wochen nach Erhalt" in text
+    assert re.search(r"2026-Beitragsrechnung 2027 #\d+", text)
+    assert "function" not in text
+    # Doppelte Zahlungsinformation entfaellt, die Zahlungsbedingung bleibt
+    assert "Zahlung:" not in text
+    assert "Überweisung innerhalb von zwei Wochen nach Erhalt" not in text
+    assert "Bankverbindung:" in text
+    assert "Zahlungsbedingung:" in text
     assert "zwei Wochen nach Erhalt der Beitragsrechnung" in text
     assert "Rechnungsempfänger" not in text
     # Layout nur für Mitgliedsbeitragsrechnungen: prominenter Titel, vereinfachte Tabelle
@@ -505,6 +512,95 @@ def test_membership_pdf_uses_existing_renderer_and_specific_labels(billing_app, 
     assert "<th>Einheit</th>" in normal_html
     assert "Rechnungsnr. + Springer" in normal_html
     assert "Verwendungszweck wird automatisch übernommen" not in normal_html
+
+
+def test_membership_pdf_loads_static_stylesheets_and_fits_one_page(billing_app, monkeypatch):
+    import logging
+    from app.models.billing_config import BillingConfig
+    from app.models.invoice import Invoice
+    from app.services import billing_service
+    from app.services.billing_service import BillingService
+    from weasyprint import HTML
+
+    app, ids = billing_app
+    client = _client(app)
+    _create(client, 2027, [ids[0]])
+    pages = {}
+    captured = {}
+    original_write_pdf = HTML.write_pdf
+    original_render = billing_service.render_template
+
+    def spy_write_pdf(self, *args, **kwargs):
+        pages["count"] = len(self.render(presentational_hints=True).pages)
+        return original_write_pdf(self, *args, **kwargs)
+
+    def capture(*args, **kwargs):
+        rendered = original_render(*args, **kwargs)
+        captured["html"] = rendered
+        return rendered
+
+    class _Collect(logging.Handler):
+        def __init__(self):
+            super().__init__(level=logging.WARNING)
+            self.messages = []
+
+        def emit(self, record):
+            self.messages.append(record.getMessage())
+
+    collector = _Collect()
+    weasy_logger = logging.getLogger("weasyprint")
+    weasy_logger.addHandler(collector)
+    monkeypatch.setattr(HTML, "write_pdf", spy_write_pdf)
+    monkeypatch.setattr(billing_service, "render_template", capture)
+    try:
+        # Gleicher Kontext wie der Sammelversand (POST im Billing-Blueprint)
+        with app.test_request_context("/billing/membership/send", method="POST"):
+            invoice = Invoice.query.filter_by(document_type="membership").one()
+            pdf = BillingService.render_invoice_pdf(invoice, billing_config=BillingConfig.query.first())
+    finally:
+        weasy_logger.removeHandler(collector)
+    assert pdf.startswith(b"%PDF-")
+    # /static/... (Bootstrap, styles.css) muss aufgeloest werden
+    assert not [m for m in collector.messages if "Failed to load stylesheet" in m], collector.messages
+    # Die Rechnungsnummer ist eine Zahl und nicht die Context-Processor-Funktion
+    assert re.search(r"Beitragsrechnung 2027 #\d+", captured["html"])
+    assert "function" not in captured["html"].split("Rechnungsnummer:")[1][:200]
+    # Mitgliedsbeitragsrechnungen haben wenig Inhalt und bleiben auf einer Seite
+    assert pages["count"] == 1
+
+
+def test_pdf_static_url_fetcher_blocks_paths_outside_static(billing_app, monkeypatch, caplog):
+    import logging
+    from app.models.billing_config import BillingConfig
+    from app.models.invoice import Invoice
+    from app.services.billing_service import BillingService
+    from weasyprint import HTML
+
+    app, ids = billing_app
+    client = _client(app)
+    _create(client, 2027, [ids[0]])
+    original_init = HTML.__init__
+    captured = {}
+
+    def spy_init(self, *args, **kwargs):
+        captured["fetcher"] = kwargs.get("url_fetcher")
+        return original_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(HTML, "__init__", spy_init)
+    with app.test_request_context("/billing/membership/send", method="POST"):
+        invoice = Invoice.query.filter_by(document_type="membership").one()
+        BillingService.render_invoice_pdf(invoice, billing_config=BillingConfig.query.first())
+    fetcher = captured["fetcher"]
+    assert fetcher is not None
+    ok = fetcher("file:///static/pwa/css/styles.css")
+    try:
+        assert ok.headers.get_content_type() == "text/css"
+    finally:
+        ok.close()
+    with pytest.raises(Exception):
+        fetcher("file:///static/../__init__.py")
+    with pytest.raises(Exception):
+        fetcher("file:///etc/hosts")
 
 
 def test_membership_invoice_detail_uses_membership_specific_layout(billing_app):

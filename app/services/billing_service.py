@@ -1734,6 +1734,8 @@ class BillingService:
         # Import lokal, um zyklische Modulimporte beim App-Start zu vermeiden.
         from app.routes.billing import (
             _invoice_allows_prepaid_voucher,
+            _invoice_display_number_for_detail,
+            _invoice_document_label,
             _invoice_onsite_amount,
             _invoice_prepaid_amount,
             _invoice_payment_state,
@@ -1802,6 +1804,8 @@ class BillingService:
         html = render_template(
             "billing/invoice_detail.html",
             invoice=invoice,
+            invoice_display_number=_invoice_display_number_for_detail(invoice),
+            invoice_doc_label=_invoice_document_label(invoice),
             invoice_purpose=invoice_purpose,
             billing_config=billing_config,
             epc_qr_data_uri=epc_qr_data_uri,
@@ -1830,10 +1834,27 @@ class BillingService:
 
         # WeasyPrint nur bei echtem PDF-Render laden, damit der App-Start nicht
         # unnötig GTK/GIO initialisiert.
-        from weasyprint import HTML
+        from pathlib import Path
+        from urllib.parse import unquote, urlsplit
+        from weasyprint import HTML, URLFetcher
+
+        # base.html bindet Bootstrap/styles.css ueber absolute Pfade (/static/...) ein.
+        # Diese werden hier auf app/static/ abgebildet; alles andere laeuft wie gewohnt.
+        static_root = os.path.realpath(os.path.join(base_dir, "static"))
+        default_fetcher = URLFetcher()
+
+        def _static_url_fetcher(url, *args, **kwargs):
+            parsed = urlsplit(url)
+            if parsed.scheme == "file" and parsed.path.startswith("/static/"):
+                candidate = os.path.realpath(
+                    os.path.join(static_root, *unquote(parsed.path[len("/static/"):]).split("/"))
+                )
+                if os.path.commonpath([static_root, candidate]) == static_root and os.path.isfile(candidate):
+                    url = Path(candidate).as_uri()
+            return default_fetcher.fetch(url, *args, **kwargs)
 
         # WeasyPrint: HTML+CSS -> PDF Bytes
-        pdf_bytes = HTML(string=html, base_url=base_dir).write_pdf(
+        pdf_bytes = HTML(string=html, base_url=base_dir, url_fetcher=_static_url_fetcher).write_pdf(
             stylesheets=None,  # Use default styles
             presentational_hints=True,
             optimize_size=('fonts', 'images'),  # Optimize for size

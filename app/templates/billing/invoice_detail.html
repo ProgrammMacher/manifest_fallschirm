@@ -625,8 +625,11 @@
 
           <!-- Zahlungsdaten links -->
           <td style="width:50%; vertical-align:top;">
+            {% set payment_methods_clean = (billing_config.payment_methods_text or "")|string|trim %}
+            {% if not is_membership_invoice and payment_methods_clean and payment_methods_clean|lower not in ["none", "null"] %}
             <strong>Zahlung:</strong><br>
-            {{ 'Überweisung innerhalb von zwei Wochen nach Erhalt' if is_membership_invoice else billing_config.payment_methods_text }}<br><br>
+            {{ payment_methods_clean }}<br><br>
+            {% endif %}
 
             <strong>Bankverbindung:</strong><br>
             {{ billing_config.bank_name }}<br>
@@ -1773,6 +1776,7 @@
 		max-width: 100%;
 		margin-left: auto;
 		text-align: center;
+		white-space: normal;
 	  }
 
 	  .epc-qr-title,
@@ -1915,8 +1919,8 @@
 		}
 
 		.epc-qr {
-		  width: 28mm !important;
-		  height: 28mm !important;
+		  width: 20mm !important;
+		  height: 20mm !important;
 		}
 
 		.membership-doc-title-main {
