@@ -550,6 +550,22 @@ def create_app(*, selected_database: str | None = None, project_development: boo
     @app.context_processor
     def inject_navigation():
         return {"nav_items": NAV_ITEMS}
+    
+    # ---------------------------------------------------------
+    # ✅ Context-Processor: Return-URL Navigation Helper
+    # ---------------------------------------------------------
+    @app.context_processor
+    def inject_navigation_helpers():
+        from app.helpers.navigation import (
+            create_return_url,
+            get_return_url,
+            validate_return_url
+        )
+        return {
+            "create_return_url": create_return_url,
+            "get_return_url": get_return_url,
+            "validate_return_url": validate_return_url
+        }
 
     @app.context_processor
     def inject_license_meta():

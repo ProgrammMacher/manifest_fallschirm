@@ -1,0 +1,176 @@
+{#
+Vereinfachte Navigation-Makros für Return-URL Funktionalität.
+Lineare Kette ohne Rekursion und ohne URL-Zerlegung.
+#}
+
+{% macro detail_link(endpoint, id, text='', title='', icon='', css_class='') %}
+  {# Detail-Link mit Return-URL - Ultimative korrekte Version #}
+  
+  {# 1. Ziel-URL #}
+  {% set target_url = url_for(endpoint, id=id) %}
+  
+  {# 2. Return-URL: Direkt aus request.args nehmen ODER aktuelle URL erzeugen #}
+  {% set return_url = request.args.get('return_url', '') if request else '' %}
+  
+  {# 3. Falls keine return_url vorhanden: Aktuelle URL ohne return_url Parameter erzeugen #}
+  {% if not return_url and request %}
+    {# Einfache Methode: request.path + alle Query-Parameter außer 'return_url' #}
+    {% set base_url = request.path %}
+    {% set query_params = [] %}
+    
+    {# Durch alle Query-Parameter iterieren (nicht multi=True, da wir jeden Parameter nur einmal wollen) #}
+    {% for key in request.args %}
+      {% if key != 'return_url' %}
+        {% set value = request.args.get(key) %}
+        {% if value %}
+          {# Key und Value separat encoden #}
+          {% set _ = query_params.append(key|urlencode + '=' + value|urlencode) %}
+        {% endif %}
+      {% endif %}
+    {% endfor %}
+    
+    {% if query_params %}
+      {% set return_url = base_url + '?' + query_params|join('&') %}
+    {% else %}
+      {% set return_url = base_url %}
+    {% endif %}
+  {% endif %}
+  
+  {# 4. Fallback #}
+  {% if not return_url %}
+    {% set return_url = '/persons/' %}
+  {% endif %}
+  
+  {# 5. Finale URL bauen #}
+  {% if '?' in target_url %}
+    {% set final_url = target_url + '&return_url=' + return_url|urlencode %}
+  {% else %}
+    {% set final_url = target_url + '?return_url=' + return_url|urlencode %}
+  {% endif %}
+  
+  {# 6. Default-Werte #}
+  {% if not css_class %}{% set css_class = 'btn btn-sm btn-outline-secondary' %}{% endif %}
+  {% if not title %}{% set title = 'Details anzeigen' %}{% endif %}
+  
+  {# 7. HTML-Link rendern #}
+  <a href="{{ final_url }}"
+     class="{{ css_class }}"
+     title="{{ title }}">
+    {% if icon %}<i class="{{ icon }}"></i>{% endif %}
+    {{ text if text else 'Detail' }}
+  </a>
+{% endmacro %}
+
+{% macro edit_link(endpoint, id, text='', title='', css_class='') %}
+  {# Edit-Link mit Return-URL - Gleiche Logik wie detail_link #}
+  
+  {# 1. Ziel-URL #}
+  {% set target_url = url_for(endpoint, id=id) %}
+  
+  {# 2. Return-URL: Direkt aus request.args nehmen ODER aktuelle URL erzeugen #}
+  {% set return_url = request.args.get('return_url', '') if request else '' %}
+  
+  {# 3. Falls keine return_url vorhanden: Aktuelle URL ohne return_url Parameter erzeugen #}
+  {% if not return_url and request %}
+    {# Einfache Methode: request.path + alle Query-Parameter außer 'return_url' #}
+    {% set base_url = request.path %}
+    {% set query_params = [] %}
+    
+    {# Durch alle Query-Parameter iterieren #}
+    {% for key in request.args %}
+      {% if key != 'return_url' %}
+        {% set value = request.args.get(key) %}
+        {% if value %}
+          {# Key und Value separat encoden #}
+          {% set _ = query_params.append(key|urlencode + '=' + value|urlencode) %}
+        {% endif %}
+      {% endif %}
+    {% endfor %}
+    
+    {% if query_params %}
+      {% set return_url = base_url + '?' + query_params|join('&') %}
+    {% else %}
+      {% set return_url = base_url %}
+    {% endif %}
+  {% endif %}
+  
+  {# 4. Fallback #}
+  {% if not return_url %}
+    {% set return_url = '/persons/' %}
+  {% endif %}
+  
+  {# 5. Finale URL bauen #}
+  {% if '?' in target_url %}
+    {% set final_url = target_url + '&return_url=' + return_url|urlencode %}
+  {% else %}
+    {% set final_url = target_url + '?return_url=' + return_url|urlencode %}
+  {% endif %}
+  
+  {# 6. Default-Werte #}
+  {% if not css_class %}{% set css_class = 'btn btn-sm btn-outline-warning' %}{% endif %}
+  {% if not title %}{% set title = 'Bearbeiten' %}{% endif %}
+  
+  {# 7. HTML-Link rendern #}
+  <a href="{{ final_url }}"
+     class="{{ css_class }}"
+     title="{{ title }}">
+    <i class="bi bi-pencil-square"></i>
+    {{ text if text else 'Bearbeiten' }}
+  </a>
+{% endmacro %}
+
+{% macro return_url_hidden() %}
+  {# Hidden-Field für Return-URL in Formularen #}
+  {# Priorität: 1. Template-Parameter, 2. request.args, 3. request.form #}
+  {% set found_url = '' %}
+  
+  {# Prüfe ob return_url als Parameter übergeben wurde #}
+  {% if return_url is defined %}
+    {# 1. Explizit von Route übergeben (z.B. nach Validierungsfehler) #}
+    {# Auch leerer String ist gültig! #}
+    {% set found_url = return_url %}
+  {% endif %}
+  
+  {# Falls nicht per Template-Parameter, prüfe andere Quellen #}
+  {% if not found_url and request %}
+    {# 2. Aus GET-Parametern (normale Navigation) #}
+    {% set found_url = request.args.get('return_url', '') %}
+    
+    {# 3. Aus POST-Parametern (falls GET leer) #}
+    {% if not found_url %}
+      {% set found_url = request.form.get('return_url', '') %}
+    {% endif %}
+  {% endif %}
+  
+  <input type="hidden" name="return_url" value="{{ found_url }}">
+{% endmacro %}
+
+{% macro back_button(default_endpoint='', css_class='') %}
+  {# Zurück-Button mit Return-URL Unterstützung - Vereinfacht #}
+  
+  {# 1. Return-URL aus request.args nehmen #}
+  {% set return_url = request.args.get('return_url', '') if request else '' %}
+  
+  {# 2. CSS-Klasse #}
+  {% if not css_class %}
+    {% set css_class = 'btn btn-outline-secondary' %}
+  {% endif %}
+  
+  {# 3. Entscheidung: return_url, default_endpoint oder history.back() #}
+  {% if return_url %}
+    {# Direkt verwenden wenn vorhanden #}
+    <a href="{{ return_url }}" class="{{ css_class }}">
+      <i class="bi bi-arrow-left"></i> Zurück
+    </a>
+  {% elif default_endpoint %}
+    {# Default-Endpunkt verwenden #}
+    <a href="{{ url_for(default_endpoint) }}" class="{{ css_class }}">
+      <i class="bi bi-arrow-left"></i> Zurück
+    </a>
+  {% else %}
+    {# JavaScript Fallback #}
+    <button type="button" class="{{ css_class }}" onclick="history.back()">
+      <i class="bi bi-arrow-left"></i> Zurück
+    </button>
+  {% endif %}
+{% endmacro %}

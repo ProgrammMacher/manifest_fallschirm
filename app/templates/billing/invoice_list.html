@@ -3,6 +3,7 @@
 {% block header %}Rechnungen – Übersicht{% endblock %}
 
 {% block content %}
+{% from "macros/navigation.html" import detail_link %}
 <div class="container" id="invoiceListRoot"
      data-sepa-download-export-id="{{ request.args.get('sepa_download_export_id', '') }}"
      data-sepa-download-file-name="{{ request.args.get('sepa_download_export_id', '') }}">
@@ -713,10 +714,10 @@
                     <span class="payment-reminder-button-label">Erinnerung senden</span>
                   </button>
                 {% endif %}
-                <a href="{{ url_for('billing.invoice_detail', invoice_id=inv_no) }}"
-                   class="btn btn-sm btn-outline-primary d-inline-flex align-items-center justify-content-center gap-1">
-                  <i class="bi bi-search"></i> {% if inv.document_type == 'membership' %}Details / PDF{% else %}Details{% endif %}
-                </a>
+                {{ detail_link('billing.invoice_detail', inv_no, 
+                    text=('Details / PDF' if inv.document_type == 'membership' else 'Details'),
+                    icon='bi bi-search',
+                    css_class='btn btn-sm btn-outline-primary d-inline-flex align-items-center justify-content-center gap-1') }}
               </div>
             </td>
           </tr>
@@ -1321,6 +1322,42 @@
       exportUrl.search = url.search;  // gleiche Parameter wie PDF
       exportLink.href = exportUrl.toString();
     });
+
+    syncUrlState(url);
+  }
+
+  // Filterzustand in der Adresszeile halten (nur Abweichungen vom Standard).
+  function syncUrlState(fullUrl) {
+    try {
+      const params = new URLSearchParams(fullUrl.search);
+      const defaults = { period: "all", invoice_source: "all", sort: "inv_desc", delta_scope: "visible" };
+      Object.keys(defaults).forEach(key => {
+        if (params.get(key) === defaults[key]) params.delete(key);
+      });
+      const query = params.toString();
+      const target = window.location.pathname + (query ? "?" + query : "");
+      if (target !== window.location.pathname + window.location.search) {
+        window.history.replaceState(null, "", target);
+      }
+    } catch (err) {
+      // Adresszeile ist rein komfortabel: Fehler duerfen die Liste nicht stoeren.
+    }
+  }
+
+  // Detail-Links: vor der Navigation den aktuellen URL-Zustand als return_url setzen.
+  function refreshDetailReturnUrl(event) {
+    const link = event.target && event.target.closest ? event.target.closest("a[href]") : null;
+    if (!link || !tbody.contains(link)) return;
+    let linkUrl;
+    try {
+      linkUrl = new URL(link.getAttribute("href"), window.location.origin);
+    } catch (err) {
+      return;
+    }
+    if (linkUrl.origin !== window.location.origin) return;
+    if (!/^\/billing\/invoice\/\d+$/.test(linkUrl.pathname)) return;
+    linkUrl.searchParams.set("return_url", window.location.pathname + window.location.search);
+    link.setAttribute("href", linkUrl.pathname + linkUrl.search + linkUrl.hash);
   }
 
   function setIndicators() {
@@ -1794,6 +1831,9 @@
     updateDeltaPanel();
     updatePdfLink();
   });
+
+  tbody.addEventListener("click", refreshDetailReturnUrl);
+  tbody.addEventListener("auxclick", refreshDetailReturnUrl);
 
   // Init
   buildPersonDropdown();

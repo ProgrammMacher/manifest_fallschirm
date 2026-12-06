@@ -315,7 +315,7 @@ Badge „Beitragsjahr <Jahr>“ statt „Manuelle Rechnung“. Der PDF-Dateiname
 `Beitragsrechnung_<Jahr>_<Beitragsjahr>_Nr_<Nr>.pdf`.
 
 Zur Darstellung der Beitragsrechnung in Detailansicht und PDF (Titelblock
-„MITGLIEDSBEITRAGSBESCHEID“, vereinfachte Positionstabelle, QR-Hinweistext)
+„MITGLIEDSBEITRAGSBERECHNUNG“, vereinfachte Positionstabelle, QR-Hinweistext)
 siehe Abschnitt 11.
 
 Die Karte „Mitgliedsbeiträge“ steht am Ende von `/billing/overview`.
@@ -338,7 +338,7 @@ bleiben vollständig unverändert (eigenes `{% else %}` je Block).
 
 Für Mitgliedsbeiträge wird zusätzlich dargestellt:
 
-- Prominenter Titelblock **„MITGLIEDSBEITRAGSBESCHEID“** mit „Beitragsjahr
+- Prominenter Titelblock **„MITGLIEDSBEITRAGSBERECHNUNG“** mit „Beitragsjahr
   {Jahr}“, Beitragstyp (Normal/Ermäßigt) und „n/12 Monate“ – direkt aus den
   vorhandenen Snapshot-Feldern (`membership_year`, `membership_type_snapshot`,
   `membership_months`), ohne neue Berechnung.

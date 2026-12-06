@@ -220,11 +220,11 @@ def test_membership_checkboxes_stay_selectable_for_unsent_invoices(billing_app):
         db.session.get(Person, ids[1]).email = None
         db.session.commit()
     html = client.get("/billing/membership?year=2027").get_data(as_text=True)
-    # Finale, noch nicht versendete Rechnung ohne E-Mail-Adresse: Zeile bleibt für
-    # „Speichern & versenden“ auswählbar; der fehlende Versand wird pro Person gemeldet.
+    # Finale, noch nicht versendete Rechnung: Checkbox sollte deaktiviert sein
+    # Eine finale Rechnung kann nicht mehr bearbeitet werden, unabhängig vom Versandstatus.
     assert "Für dieses Beitragsjahr ist bereits eine Beitragsrechnung vorhanden." not in html
-    assert "Noch nicht versendet" in html
-    assert _form_values(html, "person_id") == [str(ids[0]), str(ids[1])]
+    assert "Rechnung bereits gespeichert." in html
+    assert _form_values(html, "person_id") == [str(ids[0])]  # Nur Person 1 ist noch auswählbar
 
 
 def test_preview_batch_duplicate_cancel_and_recreate(billing_app):
@@ -483,8 +483,8 @@ def test_membership_pdf_uses_existing_renderer_and_specific_labels(billing_app, 
     assert "Überweisung innerhalb von zwei Wochen nach Erhalt" in text
     assert "zwei Wochen nach Erhalt der Beitragsrechnung" in text
     assert "Rechnungsempfänger" not in text
-    # Layout nur für Mitgliedsbeitragsbescheide: prominenter Titel, vereinfachte Tabelle
-    assert "MITGLIEDSBEITRAGSBESCHEID" in text
+    # Layout nur für Mitgliedsbeitragsrechnungen: prominenter Titel, vereinfachte Tabelle
+    assert "MITGLIEDSBEITRAGSBERECHNUNG" in text
     assert "Beitragsjahr 2027" in text
     assert "9/12 Monate" in text
     assert "Mitgliedsbeitrag gesamt" in text
@@ -499,7 +499,7 @@ def test_membership_pdf_uses_existing_renderer_and_specific_labels(billing_app, 
     assert "Rechnungsempfänger" in normal_html
     assert "Mitgliedsbeitragszahler" not in normal_html
     # Normale Rechnungen behalten das Standard-Layout unverändert
-    assert "MITGLIEDSBEITRAGSBESCHEID" not in normal_html
+    assert "MITGLIEDSBEITRAGSBERECHNUNG" not in normal_html
     assert "membership-items-table" not in normal_html
     assert "Summe manuelle Positionen" in normal_html
     assert "<th>Einheit</th>" in normal_html
@@ -517,7 +517,7 @@ def test_membership_invoice_detail_uses_membership_specific_layout(billing_app):
         invoice = Invoice.query.filter_by(document_type="membership").one()
         display = invoice.id
     html = client.get(f"/billing/invoice/{display}").get_data(as_text=True)
-    assert "MITGLIEDSBEITRAGSBESCHEID" in html
+    assert "MITGLIEDSBEITRAGSBERECHNUNG" in html
     assert "Beitragsjahr 2027" in html
     assert "9/12 Monate" in html
     assert "Normal" in html

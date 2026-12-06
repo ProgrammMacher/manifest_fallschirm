@@ -5,6 +5,8 @@
 
 {% block content %}
 
+{% from "macros/navigation.html" import detail_link, edit_link %}
+
 <style>
     /* Griff rechts an jeder Spalte */
     th {
@@ -570,11 +572,7 @@
 
                             {% if session.is_admin %}
                             <!-- EDIT -->
-                            <a href="{{ url_for('person.edit_person', id=p.id) }}"
-                               class="btn btn-sm btn-outline-primary"
-                               title="Bearbeiten">
-                                <i class="bi bi-pencil"></i>
-                            </a>
+                            {{ edit_link('person.edit_person', p.id, text='', title='Bearbeiten', css_class='btn btn-sm btn-outline-primary') }}
 
                             <!-- ARCHIVE -->
                             {% if p.is_active %}
@@ -621,11 +619,7 @@
                             {% endif %}
                             {% else %}
                             <!-- NUR ANSICHT -->
-                            <a href="{{ url_for('person.detail', id=p.id) }}"
-                               class="btn btn-sm btn-outline-secondary"
-                               title="Nur Ansicht">
-                                <i class="bi bi-eye"></i>
-                            </a>
+                            {{ detail_link('person.detail', p.id, text='', title='Nur Ansicht', icon='bi bi-eye', css_class='btn btn-sm btn-outline-secondary') }}
                             {% endif %}
 
                         </td>

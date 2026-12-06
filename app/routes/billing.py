@@ -22,6 +22,7 @@ import threading
 from app import db, now_local, create_app
 now_berlin = now_local  # Alias für Abwärtskompatibilität
 from app.helpers.email_progress import set_progress, get_progress, clear_progress, mark_complete, get_active_job_ids
+from app.helpers.navigation import validate_return_url
 from app.models.person import Person
 from app.models.invoice import Invoice
 from app.models.invoice_item import InvoiceItem
@@ -1831,16 +1832,26 @@ def membership_overview():
                 error = str(exc)
         invoice = existing.get(person.id)
         email_status = _invoice_email_status(invoice) if invoice is not None else None
+        
+        # Logik für Checkbox-Auswahl:
+        # 1. Keine Rechnung vorhanden: aktiv, wenn keine Fehler
+        # 2. Rechnung vorhanden:
+        #    - Wenn Entwurf: aktiv (kann gespeichert/versendet werden)
+        #    - Wenn final: inaktiv (bereits gespeichert)
+        #    - Wenn versendet oder Versand läuft: inaktiv
         if invoice is None:
             # Noch kein Beleg vorhanden: „Erstellen“ und „Speichern & versenden“ sind beide möglich,
             # sofern die Beitragsberechnung fehlerfrei ist.
             selection_disabled_reason = error
+        elif invoice.stage == "final":
+            # Finale Rechnung: bereits gespeichert, keine Bearbeitung mehr möglich
+            selection_disabled_reason = "Rechnung bereits gespeichert."
         elif email_status in {"sent_confirmed", "sent_unconfirmed"}:
             selection_disabled_reason = "Diese Beitragsrechnung wurde bereits versendet."
         elif email_status == "pending":
             selection_disabled_reason = "Der E-Mail-Versand läuft bereits."
         else:
-            # Entwurf oder finale, noch nicht versendete Rechnung: „Speichern & versenden“ ist möglich.
+            # Nur Entwürfe ohne aktiven Versand: „Speichern & versenden“ ist möglich.
             selection_disabled_reason = None
         rows.append({
             "person": person,
@@ -3335,6 +3346,9 @@ def create_invoice_for_person(person_id):
 # ---------------------------------------------------------
 @bp.route("/invoice/<int:invoice_id>")
 def invoice_detail(invoice_id):
+    # Return-URL für Navigation bewahren
+    return_url = request.args.get('return_url', '')
+    
     try:
         # URL-Nummer: seq_number bevorzugt, dann id-Fallback,
         # plus virtuelle Entwurfsnummern fuer konsistente Vorschauanzeige.
@@ -3446,6 +3460,7 @@ def invoice_detail(invoice_id):
             invoice=invoice,
             invoice_display_number=invoice_display_number,
             invoice_purpose=invoice_purpose,
+            return_url=return_url,  # Return-URL für Navigation
             billing_config=billing_config,
             epc_qr_data_uri=epc_qr_data_uri,
             logo_data_uri=logo_data_uri,
@@ -3684,6 +3699,11 @@ def invoice_save(invoice_id):
     db.session.commit()
 
     flash("Rechnung wurde gespeichert.", "success")
+    
+    # Bei Mitgliedsbeitragsrechnungen zurück zur Jahresübersicht
+    if invoice.document_type == "membership" and invoice.membership_year:
+        return redirect(url_for("billing.membership_overview", year=invoice.membership_year))
+    
     return redirect(url_for("billing.invoice_detail", invoice_id=_invoice_display_number(invoice)))
 
 
@@ -4762,6 +4782,9 @@ def invoice_set_payment_state(invoice_id):
     db.session.commit()
 
     flash(f"Zahlungsstatus aktualisiert: {PAYMENT_STATE_LABELS.get(state, state)}", "success")
+    return_url = (request.form.get("return_url") or "").strip()
+    if return_url and validate_return_url(return_url):
+        return redirect(return_url)
     return redirect(url_for("billing.invoice_detail", invoice_id=invoice_id))
 
 
@@ -4820,6 +4843,9 @@ def invoice_pay(invoice_id, method):
     else:
         flash("Rechnung konnte nicht als bezahlt markiert werden.", "warning")
 
+    return_url = (request.form.get("return_url") or "").strip()
+    if return_url and validate_return_url(return_url):
+        return redirect(return_url)
     return redirect(url_for("billing.invoice_detail", invoice_id=invoice_id))
 
 
@@ -4883,6 +4909,9 @@ def invoice_mark_paid(invoice_id):
     else:
         flash("Rechnung konnte nicht als bezahlt markiert werden.", "warning")
 
+    return_url = (request.form.get("return_url") or "").strip()
+    if return_url and validate_return_url(return_url):
+        return redirect(return_url)
     return redirect(url_for("billing.invoice_detail", invoice_id=invoice_id))
 
 

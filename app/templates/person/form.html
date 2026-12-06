@@ -21,6 +21,8 @@
 
 {% block content %}
 
+{% from "macros/navigation.html" import return_url_hidden, back_button %}
+
 {% if field_errors %}
 <div id="form-error-summary" class="alert alert-danger mb-4" role="alert">
     <strong>Das Formular enthält Fehler. Bitte prüfen Sie die markierten Felder.</strong>
@@ -31,6 +33,9 @@
       action="{% if is_edit %}{{ url_for('person.edit_person', id=person.id) }}{% else %}{{ url_for('person.new_person') }}{% endif %}"
       enctype="multipart/form-data"
       novalidate>
+
+<!-- Return-URL für Navigation -->
+{{ return_url_hidden(return_url) }}
 
 {% if not is_edit and form_data and form_data.get('mobile_draft_id') %}
 <input type="hidden" name="mobile_draft_id" value="{{ form_data.get('mobile_draft_id') }}">
@@ -590,9 +595,7 @@
 
     <!-- FORMULAR-AKTIONEN -->
     <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 bg-light border-top border-bottom px-3 py-4 mt-5 mb-4">
-        <a href="{{ url_for('person.list_persons') }}" class="btn btn-secondary btn-lg px-4 py-3 fs-5">
-            Abbrechen
-        </a>
+        {{ back_button('person.list_persons', css_class='btn btn-secondary btn-lg px-4 py-3 fs-5') }}
 
         {% if is_edit %}
         <a href="{{ url_for('person.waiver_pdf', id=person.id) }}"

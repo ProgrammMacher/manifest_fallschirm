@@ -6,6 +6,7 @@ from datetime import date
 from app.security.admin import admin_required
 from app.services.person_export_service import PersonExportService
 from app.models.person import Person
+from app.helpers.navigation import get_return_url
 
 bp_export_person = Blueprint("export_person", __name__, url_prefix="/export/persons")
 
@@ -147,4 +148,4 @@ def export_persons_excel():
 
     except Exception as e:
         flash(f"Fehler beim Erstellen der Excel-Datei: {e}", "danger")
-        return redirect(url_for("person.list_persons"))
+        return redirect(get_return_url("person.list_persons"))

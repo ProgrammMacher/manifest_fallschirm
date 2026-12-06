@@ -7,6 +7,7 @@
 {% block header %}{% if not is_membership_invoice %}{{ invoice_doc_label }} {% endif %}{{ inv_label }}{% endblock %}
 
 {% block content %}
+{% from "macros/navigation.html" import back_button, return_url_hidden %}
 
 
 
@@ -33,6 +34,11 @@
 {% endif %}
 
 {% if not invoice.is_deleted %}
+<!-- Zurück-Button mit Return-URL Unterstützung -->
+<div class="mb-3">
+  {{ back_button('billing.invoice_list', css_class='btn btn-outline-secondary') }}
+</div>
+
 <div class="no-print mb-3">
   {% set draft_payment_method = invoice.payment_method or ('sepa' if invoice.stage == 'draft' and invoice_allows_sepa else '') %}
 
@@ -225,6 +231,7 @@
 	</div>
 
 	<form method="post" id="paidOkForm" class="d-inline-block">
+		{{ return_url_hidden(return_url) }}
 		<button type="submit"
 						id="markPaidBtn"
 						class="btn btn-danger fw-bold"
@@ -420,15 +427,11 @@
 {% endif %}
 
 {# -------------------------------------------------- #}
-{# Zurück zur Rechnungsübersicht
+{# Zurück zur Rechnungsübersicht - Mit Return-URL Unterstützung #}
 {# -------------------------------------------------- #}
 
 <div class="no-print mb-3 d-flex gap-2">
-  <a href="{{ url_for('billing.invoice_list') }}"
-     class="btn btn-outline-secondary">
-    <i class="bi bi-arrow-left"></i>
-    Zurück zur Rechnungsübersicht
-  </a>
+  {{ back_button('billing.invoice_list', css_class='btn btn-outline-secondary') }}
   <a href="{{ url_for('billing.persons_overview') }}"
      class="btn btn-outline-secondary">
     <i class="bi bi-people"></i>
@@ -602,9 +605,9 @@
     </table>
 
     {% if is_membership_invoice %}
-    <!-- Prominenter Beleg-Titel – nur für Mitgliedsbeitragsbescheide (normale Rechnungen unverändert) -->
+    <!-- Prominenter Beleg-Titel – nur für Mitgliedsbeitragsrechnungen (normale Rechnungen unverändert) -->
     <div class="membership-doc-title">
-      <div class="membership-doc-title-main">MITGLIEDSBEITRAGSBESCHEID</div>
+      <div class="membership-doc-title-main">MITGLIEDSBEITRAGSBERECHNUNG</div>
       <div class="membership-doc-title-sub">
         Beitragsjahr {{ invoice.membership_year }}
         · {{ 'Normal' if invoice.membership_type_snapshot == 'normal' else ('Ermäßigt' if invoice.membership_type_snapshot == 'reduced' else (invoice.membership_type_snapshot or '—')) }}
@@ -1409,6 +1412,7 @@
 	</div>
 
 	<form method="post" id="paidOkForm" class="d-inline-block">
+		{{ return_url_hidden(return_url) }}
 		<button type="submit"
 						id="markPaidBtn"
 						class="btn btn-danger fw-bold"
@@ -1445,6 +1449,7 @@
   <form method="post"
         action="{{ url_for('billing.invoice_set_payment_method', invoice_id=invoice.id) }}"
         class="mb-2">
+		{{ return_url_hidden(return_url) }}
    <label class="form-label mb-1">Zahlungsart ändern</label>
    <div class="d-flex gap-2">
     <select name="payment_method" class="form-select form-select-sm">
@@ -1472,6 +1477,7 @@
 	 <form method="post"
 			action="{{ url_for('billing.invoice_set_payment_state', invoice_id=invoice.id) }}"
 			class="mb-2">
+		{{ return_url_hidden(return_url) }}
 		<label class="form-label mb-1">Zahlungsstatus ändern</label>
 		<div class="d-flex gap-2">
 		 <select name="payment_state" class="form-select form-select-sm">
@@ -1787,7 +1793,7 @@
 	  font-size: 11pt;
 	}
 
-	/* Mitgliedsbeitragsbescheid – prominenter Titel (nur bei document_type=membership gerendert) */
+	/* Mitgliedsbeitragsrechnung – prominenter Titel (nur bei document_type=membership gerendert) */
 	.membership-doc-title {
 	  margin: 2mm 0 1mm 0;
 	}

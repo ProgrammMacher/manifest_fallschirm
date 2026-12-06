@@ -9,6 +9,7 @@ from datetime import timedelta
 
 from flask import Blueprint, jsonify, render_template, request, redirect, url_for, flash, send_file
 from sqlalchemy import or_, and_, case
+from app.helpers.navigation import get_return_url
 from datetime import datetime, date
 from app import db
 from app.models.person import Person  # WICHTIG: Model kommt aus models/, nicht hier definieren!
@@ -754,6 +755,7 @@ def new_person():
                 field_errors=field_errors,
                 form_data=request.form,
                 format_iban_for_display=_format_iban_for_display,
+                return_url=request.form.get("return_url", ""),  # Return-URL erhalten
             )
 
         p = Person(**data)
@@ -778,11 +780,12 @@ def new_person():
                 field_errors={},
                 form_data=request.form,
                 format_iban_for_display=_format_iban_for_display,
+                return_url=request.form.get("return_url", ""),  # Return-URL erhalten
             ), 500
         for warning in warnings:
             flash(warning, "warning")
         flash("Person erfolgreich angelegt.", "success")
-        return redirect(url_for("person.list_persons"))
+        return redirect(get_return_url("person.list_persons"))
 
     mobile_draft = _submitted_mobile_draft(request.args.get("mobile_draft_id"))
     if request.args.get("mobile_draft_id") and mobile_draft is None:
@@ -828,6 +831,7 @@ def edit_person(id):
                 field_errors=field_errors,
                 form_data=request.form,
                 format_iban_for_display=_format_iban_for_display,
+                return_url=request.form.get("return_url", ""),  # Return-URL erhalten
             )
 
         previous_name = person.current_name
@@ -848,7 +852,7 @@ def edit_person(id):
         for warning in warnings:
             flash(warning, "warning")
         flash("Person erfolgreich aktualisiert.", "success")
-        return redirect(url_for("person.list_persons"))
+        return redirect(get_return_url("person.list_persons"))
 
     return render_template(
         "person/form.html",
@@ -889,7 +893,7 @@ def archive_person(id):
 
     if person.is_archived:
         flash("Person ist bereits archiviert.", "info")
-        return redirect(url_for("person.list_persons"))
+        return redirect(get_return_url("person.list_persons"))
 
     try:
         person.archive(reason="archived_via_ui")
@@ -899,7 +903,7 @@ def archive_person(id):
         db.session.rollback()
         flash("Archivierung fehlgeschlagen. Bitte erneut versuchen.", "danger")
 
-    return redirect(url_for("person.list_persons"))
+    return redirect(get_return_url("person.list_persons"))
 
 
 # ---------------------------------------------------------
@@ -912,7 +916,7 @@ def restore_person(id):
 
     if person.is_active:
         flash("Person ist bereits aktiv.", "info")
-        return redirect(url_for("person.list_persons"))
+        return redirect(get_return_url("person.list_persons"))
 
     try:
         person.restore()
@@ -922,7 +926,7 @@ def restore_person(id):
         db.session.rollback()
         flash("Wiederherstellung fehlgeschlagen.", "danger")
 
-    return redirect(url_for("person.list_persons", filter="archived"))
+    return redirect(get_return_url("person.list_persons", filter="archived"))
 
 
 # ---------------------------------------------------------
@@ -945,7 +949,7 @@ def hard_delete_person(id):
         db.session.rollback()
         flash("Endgültiges Löschen fehlgeschlagen. Bitte erneut versuchen.", "danger")
 
-    return redirect(url_for("person.list_persons"))
+    return redirect(get_return_url("person.list_persons"))
 
 
 # ---------------------------------------------------------
@@ -968,7 +972,7 @@ def delete_person(id):
         db.session.rollback()
         flash("Aktion fehlgeschlagen. Bitte erneut versuchen.", "danger")
 
-    return redirect(url_for("person.list_persons"))
+    return redirect(get_return_url("person.list_persons"))
 
 
 # ---------------------------------------------------------

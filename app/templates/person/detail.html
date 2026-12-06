@@ -5,6 +5,8 @@
 
 {% block content %}
 
+{% from "macros/navigation.html" import edit_link, return_url_hidden %}
+
 <div class="card shadow-sm">
     <div class="card-body">
 
@@ -24,10 +26,7 @@
             <div class="d-flex gap-2">
 
                 <!-- EDIT -->
-                <a href="{{ url_for('person.edit_person', id=person.id) }}"
-                   class="btn btn-primary">
-                    <i class="bi bi-pencil-square"></i> Bearbeiten
-                </a>
+                {{ edit_link('person.edit_person', person.id, text='Bearbeiten', css_class='btn btn-primary') }}
 
                 <!-- ARCHIVE -->
                 {% if person.is_active %}
