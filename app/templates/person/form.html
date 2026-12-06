@@ -4,7 +4,14 @@
 {% set display_mandate_reference = form_data.get('sepa_mandate_reference') if form_data else ((person.sepa_mandate_reference or ('DZ-%06d' % person.id)) if is_edit else '') %}
 
 {% macro v(name, fallback='') -%}
-    {{ (form_data.get(name) if form_data else fallback) or fallback }}
+    {%- set val = (form_data.get(name) if form_data else fallback) or fallback -%}
+    {{- '' if val is none else val -}}
+{%- endmacro %}
+
+{# Bankfelder: Python-None und historische "None"/"null"-Texte als leer anzeigen #}
+{% macro bank_v(name, fallback='') -%}
+    {%- set val = v(name, fallback)|trim -%}
+    {{- '' if val|lower in ['none', 'null'] else val -}}
 {%- endmacro %}
 
 {% macro sel(name, fallback_bool=False) -%}
@@ -479,13 +486,13 @@
                 <div class="col-md-6">
                     <label class="form-label fw-bold">BIC</label>
                     <input type="text" name="bic" class="form-control"
-                           value="{{ v('bic', person.bic if person else '') }}">
+                           value="{{ bank_v('bic', person.bic if person else '') }}">
                 </div>
 
                 <div class="col-md-6">
                     <label class="form-label fw-bold">Kontoinhaber</label>
                     <input type="text" name="account_holder" class="form-control {% if field_errors.get('account_holder') %}is-invalid{% endif %}"
-                           value="{{ v('account_holder', person.account_holder if person else '') }}">
+                           value="{{ bank_v('account_holder', person.account_holder if person else '') }}">
                     {% if field_errors.get('account_holder') %}
                     <div class="invalid-feedback">{{ field_errors.get('account_holder') }}</div>
                     {% endif %}

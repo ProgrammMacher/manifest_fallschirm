@@ -163,7 +163,21 @@ class Person(db.Model):
     def normalize_iban(value: Optional[str]) -> str:
         if value is None:
             return ""
-        return "".join(str(value).split()).upper()
+        normalized = "".join(str(value).split()).upper()
+        # Historische Platzhalter ("None"/"null") gelten als leer.
+        if normalized in {"NONE", "NULL"}:
+            return ""
+        return normalized
+
+    @staticmethod
+    def normalize_bank_text(value: Optional[str]) -> str:
+        """Bereinigt Freitext-Bankfelder (BIC, Kontoinhaber): None/"none"/"null" -> leer."""
+        if value is None:
+            return ""
+        raw = str(value).strip()
+        if raw.casefold() in {"none", "null"}:
+            return ""
+        return raw
 
     @staticmethod
     def normalize_sepa_mandate_reference(value: Optional[str]) -> str:

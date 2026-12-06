@@ -196,8 +196,8 @@ def _collect_and_validate(form):
     emergency_email = (form.get("emergency_email") or "").strip()
 
     iban = _normalize_iban(form.get("iban"))
-    bic = (form.get("bic") or "").strip()
-    account_holder = (form.get("account_holder") or "").strip()
+    bic = Person.normalize_bank_text(form.get("bic"))
+    account_holder = Person.normalize_bank_text(form.get("account_holder"))
     sepa_enabled = is_true(form.get("sepa_enabled"))
     sepa_mandate_reference = Person.normalize_sepa_mandate_reference(form.get("sepa_mandate_reference"))
     sepa_mandate_date_raw = (form.get("sepa_mandate_date") or "").strip()
