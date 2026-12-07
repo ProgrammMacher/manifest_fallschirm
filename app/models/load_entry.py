@@ -5,7 +5,7 @@ from typing import Optional
 
 from sqlalchemy import event
 
-from app import db
+from app import db, now_local
 from app.helpers.status_code import normalize_status_code
 
 
@@ -71,7 +71,7 @@ class LoadEntry(db.Model):
     preis_berechnet = db.Column(db.Float, nullable=True)
 
     created_at = db.Column(
-        db.DateTime, nullable=False, default=datetime.utcnow, server_default=db.func.now()
+        db.DateTime, nullable=False, default=lambda: now_local().replace(tzinfo=None),
     )
 
     @property
@@ -100,11 +100,11 @@ class LoadEntry(db.Model):
         elif self.preis_berechnet is not None:
             self.final_price = self.preis_berechnet
         self.billed = True
-        self.billed_at = datetime.utcnow()
+        self.billed_at = now_local().replace(tzinfo=None)
 
     def mark_paid(self) -> None:
         self.paid = True
-        self.paid_at = datetime.utcnow()
+        self.paid_at = now_local().replace(tzinfo=None)
 
     def __repr__(self) -> str:
         return (

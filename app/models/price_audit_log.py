@@ -1,7 +1,7 @@
 # C:\manifest_fallschirm\app\models\price_audit_log.py
 
 from datetime import datetime
-from app import db
+from app import db, now_local
 
 
 class PriceAuditLog(db.Model):
@@ -13,8 +13,7 @@ class PriceAuditLog(db.Model):
     timestamp = db.Column(
         db.DateTime,
         nullable=False,
-        default=datetime.utcnow,
-        server_default=db.func.now()
+        default=lambda: now_local().replace(tzinfo=None),
     )
 
     # Benutzer, der die Änderung ausgelöst hat

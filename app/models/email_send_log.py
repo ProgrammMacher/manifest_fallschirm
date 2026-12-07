@@ -1,7 +1,7 @@
 import json
 from datetime import datetime
 
-from app import db
+from app import db, now_local
 
 
 class EmailSendLog(db.Model):
@@ -15,8 +15,7 @@ class EmailSendLog(db.Model):
     sent_at = db.Column(
         db.DateTime,
         nullable=False,
-        default=datetime.utcnow,
-        server_default=db.func.now(),
+        default=lambda: now_local().replace(tzinfo=None),
     )
     subject = db.Column(db.String(500), nullable=True)
     body_preview = db.Column(db.Text, nullable=True)  # erste 500 Zeichen

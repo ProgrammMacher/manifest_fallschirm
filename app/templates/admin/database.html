@@ -24,7 +24,7 @@
           <div class="p-3 rounded border bg-light">
             <div class="fw-semibold"><i class="bi bi-shield-check text-success"></i> Letztes Backup</div>
             <div class="small text-muted mt-1">
-              {{ last_backup.created_at_utc|datetimeformat_display_from_utc if last_backup else "—" }}
+              {{ last_backup.created_at|datetimeformat_display if last_backup else "—" }}
             </div>
             {% if last_backup and last_backup.file %}
               <div class="small text-muted mt-1">
@@ -41,7 +41,7 @@
               {{ last_archive.year if last_archive else "—" }}
             </div>
             <div class="small text-muted mt-1">
-              {{ last_archive.created_at_utc|datetimeformat_display_from_utc if last_archive and last_archive.created_at_utc else "—" }}
+              {{ last_archive.created_at|datetimeformat_display if last_archive and last_archive.created_at else "—" }}
             </div>
           </div>
         </div>
@@ -53,7 +53,7 @@
               {{ last_import.status if last_import else "—" }}
             </div>
             <div class="small text-muted mt-1">
-              {{ last_import.finished_at_utc|datetimeformat_display_from_utc if last_import and last_import.finished_at_utc else "—" }}
+              {{ last_import.finished_at|datetimeformat_display if last_import and last_import.finished_at else "—" }}
             </div>
           </div>
         </div>

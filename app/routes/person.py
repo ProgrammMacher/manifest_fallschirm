@@ -11,7 +11,7 @@ from flask import Blueprint, jsonify, render_template, request, redirect, url_fo
 from sqlalchemy import or_, and_, case
 from app.helpers.navigation import get_return_url
 from datetime import datetime, date
-from app import db
+from app import db, now_local
 from app.models.person import Person  # WICHTIG: Model kommt aus models/, nicht hier definieren!
 from app.models.mobile_person_intake_draft import (
     MOBILE_PERSON_INTAKE_MODE_JUMPER,
@@ -588,7 +588,7 @@ def mobile_intake_new():
     draft = create_draft(
         mode=mode,
         submission_token_hash=token_hash,
-        expires_at=datetime.utcnow() + timedelta(minutes=30),
+        expires_at=now_local().replace(tzinfo=None) + timedelta(minutes=30),
     )
     return render_template(
         "person/mobile_intake_qr.html",

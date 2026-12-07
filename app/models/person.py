@@ -6,7 +6,7 @@ from typing import Optional
 
 from sqlalchemy.orm import validates
 
-from app import db
+from app import db, now_local
 
 
 class Person(db.Model):
@@ -123,12 +123,11 @@ class Person(db.Model):
     )
     newsletter_unsubscribe_token = db.Column(db.String(64), nullable=True, index=True)
 
-    # Zeitstempel (intern UTC, Anzeige in Berlin)
+    # Zeitstempel (lokale Rechnerzeit)
     created_at = db.Column(
         db.DateTime,
         nullable=False,
-        default=datetime.utcnow,
-        server_default=db.func.now()
+        default=lambda: now_local().replace(tzinfo=None),
     )
 
     # Enthaftung
@@ -272,7 +271,7 @@ class Person(db.Model):
     # ✅ Bugfix: Signature/Typing wieder syntaktisch korrekt (ohne Funktionsänderung)
     def archive(self, reason: Optional[str] = None) -> None:
         if self.deleted_at is None:
-            self.deleted_at = datetime.utcnow()
+            self.deleted_at = now_local().replace(tzinfo=None)
             self.deleted_reason = reason or None
 
     def restore(self) -> None:

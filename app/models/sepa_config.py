@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from app import db
+from app import db, now_local
 
 
 class SepaConfig(db.Model):
@@ -13,5 +13,5 @@ class SepaConfig(db.Model):
     creditor_bic = db.Column(db.String(11), nullable=False, default="", server_default="")
     creditor_country = db.Column(db.String(2), nullable=False, default="DE", server_default="DE")
     pain_version = db.Column(db.String(30), nullable=False, default="pain.008.001.02", server_default="pain.008.001.02")
-    created_at = db.Column(db.DateTime, nullable=False, default=db.func.now(), server_default=db.func.now())
-    updated_at = db.Column(db.DateTime, nullable=False, default=db.func.now(), server_default=db.func.now())
+    created_at = db.Column(db.DateTime, nullable=False, default=lambda: now_local().replace(tzinfo=None))
+    updated_at = db.Column(db.DateTime, nullable=False, default=lambda: now_local().replace(tzinfo=None))

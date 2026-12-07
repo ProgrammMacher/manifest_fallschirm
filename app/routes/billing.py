@@ -2079,7 +2079,7 @@ def manual_invoice_new():
         person.street_and_number = (street or "").strip() or None
         person.zip_code = (zip_code or "").strip() or None
         person.city = (city or "").strip() or None
-        person.deleted_at = datetime.utcnow()
+        person.deleted_at = now_local().replace(tzinfo=None)
         person.deleted_reason = "System-Platzhalter für manuelle Rechnungen"
         person.comment = "Automatisch erzeugter Rechnungsempfänger für manuelle Rechnung"
         if person.full_name.strip() != collapsed_name:

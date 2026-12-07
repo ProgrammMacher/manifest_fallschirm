@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Optional
 
-from app import db
+from app import db, now_local
 
 
 class Aircraft(db.Model):
@@ -60,8 +60,7 @@ class Aircraft(db.Model):
     created_at = db.Column(
         db.DateTime,
         nullable=False,
-        default=datetime.utcnow,
-        server_default=db.func.now(),
+        default=lambda: now_local().replace(tzinfo=None),
     )
 
     # -----------------------------
@@ -86,7 +85,7 @@ class Aircraft(db.Model):
         Das Objekt bleibt in DB, wird aber als archiviert markiert.
         """
         if self.deleted_at is None:
-            self.deleted_at = datetime.utcnow()
+            self.deleted_at = now_local().replace(tzinfo=None)
         self.deleted_reason = (reason or "archived")
 
     def restore(self) -> None:

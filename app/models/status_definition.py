@@ -2,7 +2,7 @@
 from datetime import datetime
 from decimal import Decimal
 from sqlalchemy import CheckConstraint
-from app import db
+from app import db, now_local
 
 
 class StatusDefinition(db.Model):
@@ -46,8 +46,7 @@ class StatusDefinition(db.Model):
     valid_from = db.Column(
         db.DateTime,
         nullable=False,
-        default=datetime.utcnow,
-        server_default=db.func.now()
+        default=lambda: now_local().replace(tzinfo=None),
     )
     valid_to = db.Column(db.DateTime, nullable=True)
 

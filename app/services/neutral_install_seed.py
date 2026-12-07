@@ -230,7 +230,8 @@ def seed_neutral_installation() -> bool:
         db.session.add_all(Flugplatz(**row) for row in _AIRFIELDS)
         db.session.add_all(Aircraft(**row) for row in _AIRCRAFT)
 
-        now = datetime.utcnow()
+        from app import now_local
+        now = now_local().replace(tzinfo=None)
         active_codes = {
             row.code
             for row in StatusDefinition.query.filter_by(is_active=True).all()

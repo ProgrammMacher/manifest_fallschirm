@@ -495,7 +495,7 @@ class BillingService:
                     or getattr(load, "scheduled_time", None)
                     or getattr(load, "created_at", None)
                     or getattr(entry, "created_at", None)
-                    or datetime.utcnow()
+                    or _local_now_naive()
                 )
                 period_obj = BillingService.get_active_price_period(day=dt.date())
 
@@ -562,7 +562,7 @@ class BillingService:
             or getattr(load, "scheduled_time", None)
             or getattr(load, "created_at", None)
             or getattr(entry, "created_at", None)
-            or datetime.utcnow()
+            or _local_now_naive()
         )
         day = dt.date()
 
@@ -630,7 +630,7 @@ class BillingService:
         dt = None
         if ld:
             dt = getattr(ld, "actual_time", None) or getattr(ld, "scheduled_time", None) or getattr(ld, "created_at", None)
-        return (dt or getattr(entry, "created_at", None) or datetime.utcnow()).date()
+        return (dt or getattr(entry, "created_at", None) or _local_now_naive()).date()
 
     @staticmethod
     def _rent_category_from_status(status_code: str) -> Optional[str]:

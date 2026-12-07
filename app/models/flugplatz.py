@@ -1,6 +1,6 @@
 # C:\manifest_fallschirm\app\models\flugplatz.py
 
-from app import db
+from app import db, now_local
 from datetime import datetime
 
 class Flugplatz(db.Model):
@@ -63,7 +63,7 @@ class Flugplatz(db.Model):
     # Softdelete
     # ---------------------------------------------------------
     def archive(self, reason="archived_via_ui"):
-        self.deleted_at = datetime.utcnow()
+        self.deleted_at = now_local().replace(tzinfo=None)
         self.deleted_reason = reason
 
     def restore(self):

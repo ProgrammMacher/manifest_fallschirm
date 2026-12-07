@@ -5,7 +5,7 @@ from decimal import Decimal
 
 from sqlalchemy import event, inspect
 
-from app import db
+from app import db, now_local
 
 
 class SepaExport(db.Model):
@@ -16,8 +16,7 @@ class SepaExport(db.Model):
     created_at = db.Column(
         db.DateTime,
         nullable=False,
-        default=datetime.utcnow,
-        server_default=db.func.now(),
+        default=lambda: now_local().replace(tzinfo=None),
         index=True,
     )
     created_by = db.Column(db.String(100), nullable=False)

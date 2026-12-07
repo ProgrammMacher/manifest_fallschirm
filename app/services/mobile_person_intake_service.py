@@ -4,7 +4,7 @@ from datetime import datetime
 import hashlib
 import secrets
 
-from app import db
+from app import db, now_local
 from app.models.mobile_person_intake_draft import (
     MOBILE_PERSON_INTAKE_MODES,
     MOBILE_PERSON_INTAKE_STATUS_ACCEPTED,
@@ -14,6 +14,11 @@ from app.models.mobile_person_intake_draft import (
     MOBILE_PERSON_INTAKE_STATUS_SUBMITTED,
     MobilePersonIntakeDraft,
 )
+
+
+def _now_local_naive() -> datetime:
+    """Lokale Rechnerzeit als naive datetime (DB-Speicherformat)."""
+    return now_local().replace(tzinfo=None)
 
 
 SUBMISSION_FIELDS = {
@@ -80,7 +85,7 @@ def expire_draft_if_needed(
     *,
     now: datetime | None = None,
 ) -> bool:
-    now = now or datetime.utcnow()
+    now = now or _now_local_naive()
     if (
         draft.status == MOBILE_PERSON_INTAKE_STATUS_OPEN
         and draft.expires_at <= now
@@ -150,7 +155,7 @@ def submit_draft(
             setattr(draft, field_name, value)
 
     draft.submission_idempotency_key_hash = idempotency_key_hash
-    draft.submitted_at = submitted_at or datetime.utcnow()
+    draft.submitted_at = submitted_at or _now_local_naive()
     _transition_draft_status(draft, MOBILE_PERSON_INTAKE_STATUS_SUBMITTED)
     db.session.commit()
     return draft
@@ -169,7 +174,7 @@ def accept_draft(
 
     _transition_draft_status(draft, MOBILE_PERSON_INTAKE_STATUS_ACCEPTED)
     draft.reviewed_by = reviewed_by
-    draft.reviewed_at = reviewed_at or datetime.utcnow()
+    draft.reviewed_at = reviewed_at or _now_local_naive()
     draft.person_id = person_id
     if commit:
         db.session.commit()
@@ -188,14 +193,14 @@ def discard_draft(
 
     _transition_draft_status(draft, MOBILE_PERSON_INTAKE_STATUS_DISCARDED)
     draft.reviewed_by = reviewed_by
-    draft.reviewed_at = reviewed_at or datetime.utcnow()
+    draft.reviewed_at = reviewed_at or _now_local_naive()
     draft.rejection_reason = rejection_reason or None
     db.session.commit()
     return draft
 
 
 def expire_open_drafts(*, now: datetime | None = None) -> int:
-    now = now or datetime.utcnow()
+    now = now or _now_local_naive()
     drafts = MobilePersonIntakeDraft.query.filter(
         MobilePersonIntakeDraft.status == MOBILE_PERSON_INTAKE_STATUS_OPEN,
         MobilePersonIntakeDraft.expires_at <= now,

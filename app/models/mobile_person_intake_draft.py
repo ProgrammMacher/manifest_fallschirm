@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from app import db
+from app import db, now_local
 
 
 MOBILE_PERSON_INTAKE_MODE_TANDEM_GUEST = "tandem_guest"
@@ -47,8 +47,7 @@ class MobilePersonIntakeDraft(db.Model):
     created_at = db.Column(
         db.DateTime,
         nullable=False,
-        default=datetime.utcnow,
-        server_default=db.func.now(),
+        default=lambda: now_local().replace(tzinfo=None),
         index=True,
     )
     submitted_at = db.Column(db.DateTime, nullable=True, index=True)

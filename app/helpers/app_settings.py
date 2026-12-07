@@ -29,7 +29,7 @@ _LOCK = threading.Lock()
 def _to_project_relative(path: str) -> str:
     """
     Konvertiert absolute Pfade innerhalb des Projekts in projektrelative Pfade.
-    Externe Pfade bleiben unverändert.
+    Externe Pfade bleiben unverÃ¤ndert.
     """
     if not path:
         return path
@@ -44,7 +44,7 @@ def _to_project_relative(path: str) -> str:
 
 
 def _normalize_record_paths(record: Dict[str, Any]) -> Dict[str, Any]:
-    """Normalisiert mögliche Pfadfelder in gespeicherten Metadaten."""
+    """Normalisiert mÃ¶gliche Pfadfelder in gespeicherten Metadaten."""
     normalized = dict(record)
     file_path = normalized.get("file")
     if isinstance(file_path, str):
@@ -64,9 +64,10 @@ def _normalize_record_paths(record: Dict[str, Any]) -> Dict[str, Any]:
     return normalized
 
 
-def _utc_now_iso_seconds() -> str:
-    """UTC-Zeitstempel ohne Sekundenbruchteile."""
-    return datetime.utcnow().isoformat(timespec="seconds")
+def _now_iso_seconds() -> str:
+    """Lokaler Zeitstempel ohne Sekundenbruchteile."""
+    from app import now_local
+    return now_local().replace(tzinfo=None).isoformat(timespec="seconds")
 
 
 def _settings_path() -> str:
@@ -85,8 +86,8 @@ def _ensure_parent_dir(path: str) -> None:
 
 def _load_all() -> Dict[str, Any]:
     """
-    Lädt die komplette Settings-Datei als Dict.
-    Defensiv: nie crashen, bei Fehlern leeres Dict zurückgeben.
+    LÃ¤dt die komplette Settings-Datei als Dict.
+    Defensiv: nie crashen, bei Fehlern leeres Dict zurÃ¼ckgeben.
     """
     path = _settings_path()
     if not os.path.exists(path):
@@ -105,7 +106,7 @@ def _load_all() -> Dict[str, Any]:
 def _atomic_write(path: str, data: Dict[str, Any]) -> None:
     """
     Atomisches Schreiben:
-    - schreibt in eine temporäre Datei im gleichen Ordner
+    - schreibt in eine temporÃ¤re Datei im gleichen Ordner
     - ersetzt dann die Zieldatei via os.replace()
     """
     _ensure_parent_dir(path)
@@ -133,7 +134,7 @@ def set_setting(key: str, value: Any) -> None:
     with _LOCK:
         data = _load_all()
         data[key] = value
-        data["_last_updated_utc"] = _utc_now_iso_seconds()
+        data["_last_updated"] = _now_iso_seconds()
         _atomic_write(_settings_path(), data)
 
 
@@ -142,33 +143,33 @@ def delete_setting(key: str) -> None:
         data = _load_all()
         if key in data:
             del data[key]
-            data["_last_updated_utc"] = _utc_now_iso_seconds()
+            data["_last_updated"] = _now_iso_seconds()
             _atomic_write(_settings_path(), data)
 
 
 def ensure_defaults() -> None:
     """
     OPTIONAL: Stellt sicher, dass Basis-Keys existieren.
-    Überschreibt KEINE existierenden Werte.
+    Ãœberschreibt KEINE existierenden Werte.
     """
     with _LOCK:
         data = _load_all()
-        if "_last_updated_utc" not in data:
-            data["_last_updated_utc"] = _utc_now_iso_seconds()
+        if "_last_updated" not in data:
+            data["_last_updated"] = _now_iso_seconds()
         if KEY_NETWORK_CHECK_DISABLED not in data:
             data[KEY_NETWORK_CHECK_DISABLED] = False
         _atomic_write(_settings_path(), data)
 
 
 # -----------------------------
-# Konventionen für dieses Projekt
+# Konventionen fÃ¼r dieses Projekt
 # -----------------------------
 KEY_NETWORK_CHECK_DISABLED = "network_check_disabled"
 KEY_PUBLISHED_DISPLAY = "published_display"
 KEY_MANUAL_WIFI_CONFIG = "manual_wifi_config"
 KEY_MANUAL_WIFI_CONFIG = "manual_wifi_config"
 
-# Neue Keys für DB-Operationen / Import-Historie
+# Neue Keys fÃ¼r DB-Operationen / Import-Historie
 KEY_DATABASE_OPERATIONS = "database_operations"
 KEY_IMPORT_HISTORY = "import_history"
 
@@ -176,7 +177,7 @@ DBOP_LAST_BACKUP = "last_backup"
 DBOP_LAST_ARCHIVE = "last_archive"
 DBOP_LAST_IMPORT = "last_import"
 
-IMPORT_HISTORY_MAX = 20  # letzte N Einträge behalten
+IMPORT_HISTORY_MAX = 20  # letzte N EintrÃ¤ge behalten
 
 
 def get_network_check_disabled() -> bool:
@@ -192,7 +193,7 @@ def get_published_display() -> Optional[Dict[str, Any]]:
     Struktur:
     {
       "url": "http://192.168.178.31:5000/loads/display",
-      "published_at_utc": "2026-04-03T12:58:52",
+      "published_at": "2026-04-03T12:58:52",
       "published_by": "admin"
     }
     """
@@ -205,7 +206,7 @@ def set_published_display(url: str, published_by: str = "unknown") -> None:
         KEY_PUBLISHED_DISPLAY,
         {
             "url": url,
-            "published_at_utc": _utc_now_iso_seconds(),
+            "published_at": _now_iso_seconds(),
             "published_by": published_by or "unknown",
         },
     )
@@ -222,7 +223,7 @@ def get_manual_wifi_config() -> Optional[Dict[str, Any]]:
       "ssid": "E.I.V.",
       "password": "secret",
       "is_open_network": false,
-      "updated_at_utc": "2026-04-16T10:15:00"
+      "updated_at": "2026-04-16T10:15:00"
     }
     """
     val = get_setting(KEY_MANUAL_WIFI_CONFIG, None)
@@ -240,7 +241,7 @@ def set_manual_wifi_config(
             "ssid": (ssid or "").strip(),
             "password": password if password is not None else None,
             "is_open_network": bool(is_open_network),
-            "updated_at_utc": _utc_now_iso_seconds(),
+            "updated_at": _now_iso_seconds(),
         },
     )
 
@@ -250,7 +251,7 @@ def clear_manual_wifi_config() -> None:
 
 
 # -----------------------------
-# Neue Helper für Backup / Archiv / Import
+# Neue Helper fÃ¼r Backup / Archiv / Import
 # -----------------------------
 
 def _get_database_operations(data: Dict[str, Any]) -> Dict[str, Any]:
@@ -264,7 +265,7 @@ def _set_database_operations(data: Dict[str, Any], ops: Dict[str, Any]) -> None:
 
 def get_database_operations() -> Dict[str, Any]:
     """
-    Gibt das dict 'database_operations' zurück oder {}.
+    Gibt das dict 'database_operations' zurÃ¼ck oder {}.
     """
     val = get_setting(KEY_DATABASE_OPERATIONS, {})
     return val if isinstance(val, dict) else {}
@@ -293,7 +294,7 @@ def record_database_backup(file_path: str, created_by: str = "admin") -> None:
     Speichert Metadaten zur letzten Sicherung.
     Beispiel:
     database_operations.last_backup = {
-      "created_at_utc": "...",
+      "created_at": "...",
             "file": "data\\backup\\manifest_2026-04-05.db",
       "created_by": "admin"
     }
@@ -302,12 +303,12 @@ def record_database_backup(file_path: str, created_by: str = "admin") -> None:
         data = _load_all()
         ops = _get_database_operations(data)
         ops[DBOP_LAST_BACKUP] = {
-            "created_at_utc": _utc_now_iso_seconds(),
+            "created_at": _now_iso_seconds(),
             "file": _to_project_relative(file_path),
             "created_by": created_by or "unknown",
         }
         _set_database_operations(data, ops)
-        data["_last_updated_utc"] = _utc_now_iso_seconds()
+        data["_last_updated"] = _now_iso_seconds()
         _atomic_write(_settings_path(), data)
 
 
@@ -317,7 +318,7 @@ def record_database_archive(year: int, file_path: str, created_by: str = "admin"
     Beispiel:
     database_operations.last_archive = {
       "year": 2026,
-      "created_at_utc": "...",
+      "created_at": "...",
             "file": "data\\archive\\manifest_2026.db",
       "created_by": "admin"
     }
@@ -327,12 +328,12 @@ def record_database_archive(year: int, file_path: str, created_by: str = "admin"
         ops = _get_database_operations(data)
         ops[DBOP_LAST_ARCHIVE] = {
             "year": int(year),
-            "created_at_utc": _utc_now_iso_seconds(),
+            "created_at": _now_iso_seconds(),
             "file": _to_project_relative(file_path),
             "created_by": created_by or "unknown",
         }
         _set_database_operations(data, ops)
-        data["_last_updated_utc"] = _utc_now_iso_seconds()
+        data["_last_updated"] = _now_iso_seconds()
         _atomic_write(_settings_path(), data)
 
 
@@ -351,13 +352,13 @@ def record_import_result(
       "import_id": "...",
       "status": "success|partial_success|failed",
       "mode": "multi_db_merge|year_import|archive_restore",
-      "finished_at_utc": "...",
+      "finished_at": "...",
       "created_by": "admin",
       "sources": [...],
       "log_file": "temp/import_log_....txt"
     }
 
-    import_history = [ ... ] (max. IMPORT_HISTORY_MAX Einträge)
+    import_history = [ ... ] (max. IMPORT_HISTORY_MAX EintrÃ¤ge)
     """
     with _LOCK:
         data = _load_all()
@@ -367,7 +368,7 @@ def record_import_result(
             "import_id": import_id,
             "status": status,
             "mode": mode,
-            "finished_at_utc": _utc_now_iso_seconds(),
+            "finished_at": _now_iso_seconds(),
             "created_by": created_by or "unknown",
         }
         if sources:
@@ -387,13 +388,13 @@ def record_import_result(
             history = history[-IMPORT_HISTORY_MAX:]
 
         data[KEY_IMPORT_HISTORY] = history
-        data["_last_updated_utc"] = _utc_now_iso_seconds()
+        data["_last_updated"] = _now_iso_seconds()
         _atomic_write(_settings_path(), data)
 
 
 def get_import_history() -> List[Dict[str, Any]]:
     """
-    Gibt die Import-Historie zurück (ggf. leer).
+    Gibt die Import-Historie zurÃ¼ck (ggf. leer).
     """
     val = get_setting(KEY_IMPORT_HISTORY, [])
     if not isinstance(val, list):
