@@ -64,3 +64,10 @@ Stand: 07.12.2026. Basis: Phase D2 abgeschlossen. Keine Migration, keine Datenko
 - Mischdaten (alte UTC, neue lokal) – bewusst akzeptiert, keine Korrektur
 - `db.func.now()` entfernt – keine automatische SQLite-Zeit mehr, Python-Default greift
 - app_settings JSON-Schlüssel umbenannt – alte Metadaten verfallen (unkritisch)
+
+
+T2 bewusst verworfen.
+
+Begründung:
+Kein betrieblicher Nutzen.
+Nur architektonischer Schönheitsgewinn.
