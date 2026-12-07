@@ -64,6 +64,20 @@ def _normalize_record_paths(record: Dict[str, Any]) -> Dict[str, Any]:
     return normalized
 
 
+def _parse_record_datetimes(record: Dict[str, Any], *fields: str) -> Dict[str, Any]:
+    """Parst ISO-Zeitfelder aus JSON-Metadaten in datetime-Objekte."""
+    normalized = _normalize_record_paths(record)
+    for field in fields:
+        value = normalized.get(field)
+        if not isinstance(value, str):
+            continue
+        try:
+            normalized[field] = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            normalized[field] = None
+    return normalized
+
+
 def _now_iso_seconds() -> str:
     """Lokaler Zeitstempel ohne Sekundenbruchteile."""
     from app import now_local
@@ -274,19 +288,19 @@ def get_database_operations() -> Dict[str, Any]:
 def get_last_backup() -> Optional[Dict[str, Any]]:
     ops = get_database_operations()
     val = ops.get(DBOP_LAST_BACKUP)
-    return _normalize_record_paths(val) if isinstance(val, dict) else None
+    return _parse_record_datetimes(val, "created_at") if isinstance(val, dict) else None
 
 
 def get_last_archive() -> Optional[Dict[str, Any]]:
     ops = get_database_operations()
     val = ops.get(DBOP_LAST_ARCHIVE)
-    return _normalize_record_paths(val) if isinstance(val, dict) else None
+    return _parse_record_datetimes(val, "created_at") if isinstance(val, dict) else None
 
 
 def get_last_import() -> Optional[Dict[str, Any]]:
     ops = get_database_operations()
     val = ops.get(DBOP_LAST_IMPORT)
-    return _normalize_record_paths(val) if isinstance(val, dict) else None
+    return _parse_record_datetimes(val, "finished_at") if isinstance(val, dict) else None
 
 
 def record_database_backup(file_path: str, created_by: str = "admin") -> None:
@@ -399,4 +413,7 @@ def get_import_history() -> List[Dict[str, Any]]:
     val = get_setting(KEY_IMPORT_HISTORY, [])
     if not isinstance(val, list):
         return []
-    return [_normalize_record_paths(item) if isinstance(item, dict) else item for item in val]
+    return [
+        _parse_record_datetimes(item, "finished_at") if isinstance(item, dict) else item
+        for item in val
+    ]

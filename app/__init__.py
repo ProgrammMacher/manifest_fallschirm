@@ -71,9 +71,19 @@ def now_local() -> datetime:
 # Alias für Abwärtskompatibilität (wird schrittweise entfernt)
 now_berlin = now_local
 
-def _to_local(dt: datetime) -> datetime | None:
+def _to_local(dt: datetime | str | None) -> datetime | None:
     """Datetime in die Systemtimezone konvertieren."""
     if dt is None:
+        return None
+    if isinstance(dt, str):
+        raw = dt.strip()
+        if not raw:
+            return None
+        try:
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if not isinstance(dt, datetime):
         return None
     if dt.tzinfo is None:
         return dt.replace(tzinfo=APP_TIMEZONE)
@@ -485,14 +495,14 @@ def create_app(*, selected_database: str | None = None, project_development: boo
         if not value:
             return ""
         dt = _to_local(value)
-        return dt.strftime("%Y-%m-%dT%H:%M")
+        return dt.strftime("%Y-%m-%dT%H:%M") if dt else ""
 
     def datetimeformat_display(value, fmt="%d.%m.%Y um %H:%M"):
         """Formatiert lokale DateTime für Anzeige."""
         if not value:
             return ""
         dt = _to_local(value)
-        return dt.strftime(fmt)
+        return dt.strftime(fmt) if dt else ""
 
     def datetimeformat_display_from_utc(value, fmt="%d.%m.%Y um %H:%M"):
         """

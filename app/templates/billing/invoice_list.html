@@ -304,8 +304,6 @@
     </div>
   </div>
 
-  {% if invoices %}
-
     <!-- =============================== -->
     <!-- Filter / Suche -->
     <!-- =============================== -->
@@ -444,6 +442,7 @@
       </div>
     </div>
 
+  {% if invoices %}
     <!-- =============================== -->
     <!-- Tabelle -->
     <!-- =============================== -->
@@ -1067,7 +1066,7 @@
 
   {% else %}
     <div class="alert alert-info">
-      Es sind noch keine Rechnungen vorhanden.
+      Keine Rechnungen entsprechen den aktuellen Filtern.
     </div>
   {% endif %}
 
@@ -1143,8 +1142,7 @@
 
   const thSortable = $$("[data-sort-key]");
 
-  // Wenn keine Tabelle vorhanden ist (z.B. keine invoices), sauber abbrechen
-  if (!tbody || rows.length === 0) return;
+  // Filter auch dann initialisieren, wenn die aktuelle Anfrage keine Rechnungen liefert.
   if (!inputText || !selectStatus || !selectSort || !resetBtn || !inputPerson || !inputPersonId || !selectPay) return;
 
   // --- Autocomplete-Liste an BODY (damit sie nicht abgeschnitten wird) ---
@@ -1834,7 +1832,11 @@
   });
 
   inputText.addEventListener("input", applyFilters);
-  selectStatus.addEventListener("change", applyFilters);
+  // Zahlungsstatus wird serverseitig gefiltert: URL aktualisieren und Liste neu laden.
+  selectStatus.addEventListener("change", () => {
+    updatePdfLink();
+    window.location.reload();
+  });
   selectPay.addEventListener("change", applyFilters);
   if (selectEmail) selectEmail.addEventListener("change", applyFilters);
   if (selectContentStatus) selectContentStatus.addEventListener("change", applyFilters);
@@ -1885,8 +1887,10 @@
     if (hadInvoiceYear) window.location.reload();
   });
 
-  tbody.addEventListener("click", refreshDetailReturnUrl);
-  tbody.addEventListener("auxclick", refreshDetailReturnUrl);
+  if (tbody) {
+    tbody.addEventListener("click", refreshDetailReturnUrl);
+    tbody.addEventListener("auxclick", refreshDetailReturnUrl);
+  }
 
   // Init
   buildPersonDropdown();
