@@ -3686,6 +3686,8 @@ def _build_statistics_context(args):
 
     jumper_by_id: dict[int, dict] = {}
     for r in matched_entries:
+        if not r.get("entry_id"):
+            continue
         pid = r.get("person_id")
         pname = r.get("person") or ""
         if not pid:
