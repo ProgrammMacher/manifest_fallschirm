@@ -179,6 +179,78 @@ def test_apparently_complete_masters_still_require_business_review(tmp_path):
         assert any("nicht vollständig automatisch überprüfbar" in warning for warning in warnings)
 
 
+def test_migration_notice_is_pending_once_per_database_and_acknowledged_by_event(tmp_path):
+    from app.helpers.migration_notice import (
+        acknowledge_migration_notice,
+        get_pending_migration_notice,
+        queue_migration_notice,
+    )
+
+    runtime_home = tmp_path / "ProgramData" / "ManifestFallschirm"
+    first_db = tmp_path / "one" / "manifest.db"
+    second_db = tmp_path / "two" / "manifest.db"
+    event = queue_migration_notice(
+        str(runtime_home), str(first_db),
+        source_versions=["old"], target_versions=["new"],
+        applied_revisions=["revision_1"], app_version="1.3",
+        report_path=str(tmp_path / "one" / "upgrade_report.txt"),
+    )
+
+    assert get_pending_migration_notice(str(runtime_home), str(first_db)) == event
+    assert get_pending_migration_notice(str(runtime_home), str(second_db)) is None
+    assert not acknowledge_migration_notice(str(runtime_home), str(first_db), "wrong-event")
+    assert get_pending_migration_notice(str(runtime_home), str(first_db)) == event
+    assert acknowledge_migration_notice(str(runtime_home), str(first_db), event["event_id"])
+    assert get_pending_migration_notice(str(runtime_home), str(first_db)) is None
+
+
+def test_acknowledged_migration_event_is_not_requeued_on_normal_start(tmp_path):
+    from app.helpers.migration_notice import (
+        acknowledge_migration_notice,
+        get_pending_migration_notice,
+        queue_migration_notice,
+    )
+
+    runtime_home = tmp_path / "ProgramData" / "ManifestFallschirm"
+    database = tmp_path / "manifest.db"
+    event_args = {
+        "source_versions": ["old"],
+        "target_versions": ["new"],
+        "applied_revisions": ["revision_1"],
+        "app_version": "1.3",
+        "report_path": str(tmp_path / "upgrade_report.txt"),
+    }
+    first = queue_migration_notice(str(runtime_home), str(database), **event_args)
+    assert acknowledge_migration_notice(str(runtime_home), str(database), first["event_id"])
+
+    queue_migration_notice(str(runtime_home), str(database), **event_args)
+    assert get_pending_migration_notice(str(runtime_home), str(database)) is None
+
+
+def test_multiple_unacknowledged_migrations_are_preserved_in_order(tmp_path):
+    from app.helpers.migration_notice import (
+        acknowledge_migration_notice,
+        get_pending_migration_notice,
+        queue_migration_notice,
+    )
+
+    runtime_home = tmp_path / "ProgramData" / "ManifestFallschirm"
+    database = tmp_path / "manifest.db"
+    common = {"app_version": "1.3", "report_path": str(tmp_path / "upgrade_report.txt")}
+    first = queue_migration_notice(
+        str(runtime_home), str(database), source_versions=["a"], target_versions=["b"],
+        applied_revisions=["r1"], **common,
+    )
+    second = queue_migration_notice(
+        str(runtime_home), str(database), source_versions=["b"], target_versions=["c"],
+        applied_revisions=["r2"], **common,
+    )
+
+    assert get_pending_migration_notice(str(runtime_home), str(database)) == first
+    assert acknowledge_migration_notice(str(runtime_home), str(database), first["event_id"])
+    assert get_pending_migration_notice(str(runtime_home), str(database)) == second
+
+
 def test_startup_upgrade_writes_report_and_preserves_customer_masters(tmp_path, monkeypatch):
     from app import create_app, db
     from app.models.billing_config import BillingPrice, BillingPricePeriod
@@ -215,17 +287,25 @@ def test_startup_upgrade_writes_report_and_preserves_customer_masters(tmp_path, 
         assert BillingPrice.query.filter_by(status_code="Partner-Verein").count() == 0
         assert PricingSpecialStatus.query.filter_by(name="Kundenspezial").count() == 1
         assert updated.config["DATABASE_UPGRADE_CLASSIFICATION"] == "Upgradefähig mit Warnung"
+        migration_event = updated.config["DATABASE_MIGRATION_EVENT"]
+        assert migration_event is not None
+        assert migration_event["applied_revisions"]
+        from app.helpers.migration_notice import get_pending_migration_notice
+        assert get_pending_migration_notice(str(home), str(path)) == migration_event
         db.session.remove()
         db.engine.dispose()
     report = (path.parent / "upgrade_report.txt").read_text(encoding="utf-8")
     assert "Ursprungsversion: 20261203_special_status_active_only" in report
-    assert "Zielversion: 20261205_legacy_archive_payload" in report
+    assert "Zielversion: 20261208_invoice_number_per_year" in report
     assert "20261204_aircraft_payload" in report
     assert "20261205_legacy_archive_payload" in report
+    assert "20261208_invoice_number_per_year" in report
     assert "Kundenspezial" in report and "Sonderpreis 0 EUR" in report
     assert len(list((path.parent / "backup").glob("*.db"))) == 1
     restarted = create_app()
     with restarted.app_context():
+        assert restarted.config["PENDING_DATABASE_MIGRATION_NOTICE"] == migration_event
+        assert restarted.config["DATABASE_MIGRATION_EVENT"] is None
         db.session.remove()
         db.engine.dispose()
     history = (path.parent / "upgrade_report.txt").read_text(encoding="utf-8")

@@ -20,6 +20,8 @@ def run_safe_startup_migrations(db_path: str, migrations_dir: str, *,
     from alembic import command
     from alembic.script import ScriptDirectory
     from flask_migrate import Migrate
+    from app.helpers.migration_notice import queue_migration_notice
+    from app.version import APP_VERSION
 
     backup_path = None
     committed = False
@@ -28,6 +30,14 @@ def run_safe_startup_migrations(db_path: str, migrations_dir: str, *,
         connection = db.session.connection()
         source_versions = MigrationContext.configure(connection).get_current_heads()
         applied = []
+        driver_connection = connection.connection.driver_connection
+        data_changes_before = connection.exec_driver_sql(
+            "SELECT total_changes()"
+        ).scalar_one()
+        schema_before = tuple(connection.exec_driver_sql(
+            "SELECT type, name, tbl_name, sql FROM sqlite_master "
+            "WHERE type IN ('table', 'index', 'trigger', 'view') ORDER BY type, name"
+        ).all())
         if "migrate" not in current_app.extensions:
             Migrate(current_app, db)
         config = current_app.extensions["migrate"].migrate.get_config(migrations_dir)
@@ -79,6 +89,14 @@ def run_safe_startup_migrations(db_path: str, migrations_dir: str, *,
             if missing:
                 raise RuntimeError("Unvollständiges Datenbankschema: " + ", ".join(missing))
         target_versions = MigrationContext.configure(connection).get_current_heads()
+        data_changed = connection.exec_driver_sql(
+            "SELECT total_changes()"
+        ).scalar_one() > data_changes_before
+        schema_after = tuple(connection.exec_driver_sql(
+            "SELECT type, name, tbl_name, sql FROM sqlite_master "
+            "WHERE type IN ('table', 'index', 'trigger', 'view') ORDER BY type, name"
+        ).all())
+        schema_changed = schema_after != schema_before
         if set(target_versions) != expected_versions:
             raise RuntimeError(
                 f"Unerwartete Datenbankversion nach dem Upgrade: {target_versions}; "
@@ -114,9 +132,41 @@ def run_safe_startup_migrations(db_path: str, migrations_dir: str, *,
             else:
                 report.append("- keine")
         report.append("\nStartup-SQL-Prüfungen wurden ausgeführt.")
-        db.session.commit()
-        committed = True
         report_path = Path(db_path).resolve().parent / "upgrade_report.txt"
+        migration_event = None
+        queued_migration_event_id = None
+        if applied or data_changed or schema_changed:
+            try:
+                migration_event = queue_migration_notice(
+                    current_app.config["RUNTIME_HOME_ROOT"],
+                    db_path,
+                    source_versions=source_versions,
+                    target_versions=target_versions,
+                    applied_revisions=applied,
+                    app_version=APP_VERSION,
+                    report_path=str(report_path),
+                )
+                queued_migration_event_id = migration_event["event_id"]
+            except (OSError, ValueError) as exc:
+                current_app.logger.exception(
+                    "Migration wurde übernommen, aber der einmalige Hinweisstatus konnte nicht gespeichert werden"
+                )
+                raise RuntimeError(
+                    "Die Migration wurde übernommen, aber der Migrationshinweis konnte nicht "
+                    f"zuverlässig gespeichert werden: {exc}"
+                ) from exc
+        try:
+            db.session.commit()
+            committed = True
+        except Exception:
+            db.session.rollback()
+            if queued_migration_event_id:
+                from app.helpers.migration_notice import remove_pending_migration_notice
+
+                remove_pending_migration_notice(
+                    current_app.config["RUNTIME_HOME_ROOT"], db_path, queued_migration_event_id
+                )
+            raise
         temporary_path = None
         try:
             previous = report_path.read_text(encoding="utf-8") if report_path.exists() else ""
@@ -135,6 +185,7 @@ def run_safe_startup_migrations(db_path: str, migrations_dir: str, *,
         current_app.config["DATABASE_UPGRADE_CLASSIFICATION"] = classification
         current_app.config["DATABASE_UPGRADE_WARNINGS"] = warnings
         current_app.config["DATABASE_UPGRADE_REPORT"] = str(report_path)
+        current_app.config["DATABASE_MIGRATION_EVENT"] = migration_event
         if warnings:
             current_app.logger.warning("Datenbankprüfung: %s Hinweise; Bericht: %s", len(warnings), report_path)
         current_app.logger.info("Datenbankmigration abgeschlossen; Sicherung: %s", backup_path)
@@ -352,6 +403,7 @@ def ensure_partner_verein_status_and_prices() -> None:
                    sort_order = 15
              WHERE code = 'Partner-Verein'
                AND is_active = 1
+               AND (label IS NOT 'Partner-Verein' OR sort_order IS NOT 15)
             """
         )
     )
@@ -385,6 +437,7 @@ def ensure_partner_verein_status_and_prices() -> None:
                    sort_order = 31
              WHERE code = 'Auffüller Partner-Verein'
                AND is_active = 1
+               AND (label IS NOT 'Auffüller eines Tandemloads - Partner Verein' OR sort_order IS NOT 31)
             """
         )
     )
@@ -586,6 +639,12 @@ def ensure_billing_config_partner_canopy_rent_columns() -> None:
                        SET canopy_rent_partner_member_eur = COALESCE(canopy_rent_member_eur, canopy_rent_partner_member_eur),
                            canopy_rent_partner_member_max_count = COALESCE(canopy_rent_member_max_count, canopy_rent_partner_member_max_count),
                            canopy_rent_partner_member_vat_rate = COALESCE(canopy_rent_member_vat_rate, canopy_rent_partner_member_vat_rate)
+                     WHERE (canopy_rent_member_eur IS NOT NULL
+                            AND canopy_rent_partner_member_eur IS NOT canopy_rent_member_eur)
+                        OR (canopy_rent_member_max_count IS NOT NULL
+                            AND canopy_rent_partner_member_max_count IS NOT canopy_rent_member_max_count)
+                        OR (canopy_rent_member_vat_rate IS NOT NULL
+                            AND canopy_rent_partner_member_vat_rate IS NOT canopy_rent_member_vat_rate)
                     """
                 )
             )
@@ -597,6 +656,9 @@ def ensure_billing_config_partner_canopy_rent_columns() -> None:
                        SET canopy_rent_partner_member_eur = COALESCE(canopy_rent_partner_member_eur, 15),
                            canopy_rent_partner_member_max_count = COALESCE(canopy_rent_partner_member_max_count, 3),
                            canopy_rent_partner_member_vat_rate = COALESCE(canopy_rent_partner_member_vat_rate, 7)
+                     WHERE canopy_rent_partner_member_eur IS NULL
+                        OR canopy_rent_partner_member_max_count IS NULL
+                        OR canopy_rent_partner_member_vat_rate IS NULL
                     """
                 )
             )
@@ -647,7 +709,8 @@ def ensure_billing_config_manual_invoice_mail_text_column() -> None:
         text(
             "UPDATE billing_config "
             "   SET mail_body_template_manual = COALESCE(NULLIF(TRIM(mail_body_template_manual), ''), :default_text) "
-            " WHERE mail_body_template_manual IS NULL OR TRIM(mail_body_template_manual) = ''"
+            " WHERE (mail_body_template_manual IS NULL OR TRIM(mail_body_template_manual) = '') "
+            "AND mail_body_template_manual IS NOT :default_text"
         ),
         {
             "default_text": (
@@ -787,8 +850,9 @@ def ensure_payment_reminder_schema() -> None:
 
         db.session.execute(
             text(
-                "UPDATE billing_config SET payment_reminder_body_template = :body "
-                "WHERE payment_reminder_body_template IS NULL OR TRIM(payment_reminder_body_template) = ''"
+            "UPDATE billing_config SET payment_reminder_body_template = :body "
+            "WHERE (payment_reminder_body_template IS NULL OR TRIM(payment_reminder_body_template) = '') "
+            "AND payment_reminder_body_template IS NOT :body"
             ),
             {
                 "body": (
@@ -813,7 +877,8 @@ def ensure_payment_reminder_schema() -> None:
         ))
     db.session.execute(text(
         "UPDATE invoice SET email_first_sent_at = email_sent_at "
-        "WHERE email_first_sent_at IS NULL AND email_sent_at IS NOT NULL"
+        "WHERE email_first_sent_at IS NULL AND email_sent_at IS NOT NULL "
+        "AND email_first_sent_at IS NOT email_sent_at"
     ))
     db.session.flush()
 
@@ -1010,7 +1075,11 @@ def ensure_invoice_payment_state_column() -> None:
                    WHEN lower(COALESCE(payment_method, '')) = 'sepa' THEN 'sepa_pending'
                    ELSE 'open'
                END
-             WHERE payment_state IS NULL OR payment_state = '' OR payment_state = 'open'
+             WHERE payment_state IS NOT CASE
+                   WHEN COALESCE(is_paid, 0) = 1 THEN 'paid'
+                   WHEN lower(COALESCE(payment_method, '')) = 'sepa' THEN 'sepa_pending'
+                   ELSE 'open'
+                 END
             """
         )
     )

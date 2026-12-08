@@ -79,6 +79,7 @@ def test_fresh_install_has_only_neutral_master_data(fresh_install_app):
 
     app = fresh_install_app
     with app.app_context():
+        assert app.config["PENDING_DATABASE_MIGRATION_NOTICE"] is None
         assert Flugplatz.query.count() == 6
         assert Aircraft.query.count() == 9
         assert BillingPricePeriod.query.count() == 1
@@ -554,6 +555,7 @@ def test_manifest_launcher_uses_readiness_polling_not_fixed_sleep():
     assert "STARTUP_READY_TIMEOUT_SECONDS" in launcher_text
     assert "_show_native_notice" in launcher_text
     assert "_show_native_error" in launcher_text
+    assert "/pwa/health" in launcher_text
     assert "LOG_FILE" in launcher_text
 
 
@@ -561,14 +563,15 @@ def _launcher_text() -> str:
     return (PROJECT_ROOT / "manifest_launcher.py").read_text(encoding="utf-8")
 
 
-def test_manifest_launcher_startup_notice_has_no_short_fixed_timeout():
-    """Das Startfenster darf nicht mehr nach 3,5 s verschwinden, sondern nur
-    ueber ein deutlich laengeres Sicherheitsnetz (>= 40 s)."""
+def test_manifest_launcher_startup_notice_is_informational_not_a_message_box():
     launcher_text = _launcher_text()
-    assert "3500" not in launcher_text
-    match = re.search(r"^STARTUP_NOTICE_TIMEOUT_MS\s*=\s*(\d+)", launcher_text, re.MULTILINE)
-    assert match, "STARTUP_NOTICE_TIMEOUT_MS fehlt"
-    assert int(match.group(1)) >= 40000
+    assert "MessageBoxTimeoutW" not in launcher_text
+    assert "STARTUP_NOTICE_TIMEOUT_MS" not in launcher_text
+    assert '"STATIC", message' in launcher_text
+    assert "CreateWindowExW" in launcher_text
+    assert "GetMessageW" in launcher_text
+    assert "PostMessageW" in launcher_text
+    assert "Button(" not in launcher_text
 
 
 def test_manifest_launcher_closes_startup_notice_on_readiness_before_browser():
@@ -580,7 +583,7 @@ def test_manifest_launcher_closes_startup_notice_on_readiness_before_browser():
     body = body.split("# Sauberer Shutdown", 1)[0]
 
     ready_branch, timeout_branch = body.split("log.error(", 1)
-    assert "port_in_use(PORT)" in ready_branch
+    assert "/pwa/health" in ready_branch
     assert "_close_startup_notice()" in ready_branch
     assert ready_branch.index("_close_startup_notice()") < ready_branch.index("open_browser()")
 
@@ -596,6 +599,33 @@ def test_manifest_launcher_closes_startup_notice_when_server_already_running():
     assert already_running.index("_close_startup_notice()") < already_running.index("open_browser()")
 
 
+def test_launcher_migration_notice_is_not_triggered_by_database_warnings():
+    launcher_text = _launcher_text()
+    helper = launcher_text.split("def _show_pending_migration_notice", 1)[1]
+    helper = helper.split("\n\ntry:", 1)[0]
+    assert "get_pending_migration_notice" in helper
+    assert "DATABASE_UPGRADE_CLASSIFICATION" not in helper
+    assert "DATABASE_UPGRADE_WARNINGS" not in helper
+    assert "acknowledge_migration_notice" in helper
+    assert "event[\"event_id\"]" in helper
+
+
+def test_database_startup_distinguishes_fresh_install_from_existing_database():
+    app_text = (PROJECT_ROOT / "app" / "__init__.py").read_text(encoding="utf-8")
+    assert "if database_was_missing:" in app_text
+    assert "clear_database_migration_notices(RUNTIME_HOME_ROOT, db_path)" in app_text
+    assert 'app.config["PENDING_DATABASE_MIGRATION_NOTICE"] = None' in app_text
+
+
+def test_startup_migration_notice_uses_programdata_marker_not_new_db_table():
+    notice_text = (PROJECT_ROOT / "app" / "helpers" / "migration_notice.py").read_text(encoding="utf-8")
+    assert '_FILENAME = "migration_notice.json"' in notice_text
+    assert 'Path(runtime_home) / "data" / _FILENAME' in notice_text
+    assert "tempfile.NamedTemporaryFile" in notice_text
+    assert "temporary_path.replace(path)" in notice_text
+    assert "CREATE TABLE" not in notice_text
+
+
 def _load_launcher_notice_helpers() -> dict:
     """Fuehrt nur den Kopfteil von manifest_launcher.py (Startfenster-Helfer)
     aus; der Rest des Launchers (Secrets, Lizenz, create_app) wird nicht
@@ -607,41 +637,32 @@ def _load_launcher_notice_helpers() -> dict:
     return namespace
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Native Windows-MessageBox")
+@pytest.mark.skipif(os.name != "nt", reason="Native Windows status window")
 def test_startup_notice_stays_open_until_closed_programmatically():
     import threading
     import time
 
     ns = _load_launcher_notice_helpers()
-    assert ns["STARTUP_NOTICE_TIMEOUT_MS"] >= 40000
-
     thread = threading.Thread(
         target=ns["_show_native_notice"],
-        args=("MANIFeST OU Test-Startfenster",),
+        args=("MANIFeST OU Test-Startfenster", "MANIFeST OU"),
         daemon=True,
     )
     thread.start()
 
-    # Muss deutlich laenger als die frueheren 3,5 s offen bleiben koennen:
-    # hier nur 4,5 s warten (Fenster darf nicht von selbst verschwinden).
-    time.sleep(4.5)
+    time.sleep(1.0)
     still_open = thread.is_alive()
-
-    started = time.monotonic()
     ns["_close_startup_notice"]()
     thread.join(timeout=5)
-    close_duration = time.monotonic() - started
 
     try:
-        assert still_open, "Startfenster ist von selbst verschwunden (alter Fix-Timeout?)"
+        assert still_open, "Statusfenster wurde vor dem Ready-Signal geschlossen"
         assert not thread.is_alive(), "Startfenster wurde nicht programmatisch geschlossen"
-        assert close_duration < 3.0
     finally:
-        # Sicherheitsnetz, falls ein Assert fehlschlaegt und das Fenster offen blieb.
         ns["_close_startup_notice"]()
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Native Windows-MessageBox")
+@pytest.mark.skipif(os.name != "nt", reason="Native Windows status window")
 def test_close_startup_notice_before_window_exists_is_safe_and_prevents_window():
     import threading
 
@@ -652,7 +673,7 @@ def test_close_startup_notice_before_window_exists_is_safe_and_prevents_window()
 
     thread = threading.Thread(
         target=ns["_show_native_notice"],
-        args=("MANIFeST OU Test-Startfenster",),
+        args=("MANIFeST OU Test-Startfenster", "MANIFeST OU"),
         daemon=True,
     )
     thread.start()

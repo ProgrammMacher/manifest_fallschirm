@@ -195,6 +195,10 @@ def create_app(*, selected_database: str | None = None, project_development: boo
     db_path = select_database_path(
         PROJECT_ROOT, RUNTIME_HOME_ROOT, DATA_DIR, env_db_path or None, selected_database,
         project_development=project_development,
+        ignore_legacy_candidates=(
+            os.environ.get("MANIFEST_ENV", "").strip().lower() == "dev"
+            and not project_development
+        ),
     )
 
     database_was_missing = db_path == ":memory:" or not os.path.exists(db_path)
@@ -221,6 +225,8 @@ def create_app(*, selected_database: str | None = None, project_development: boo
     # ---------------------------------------------------------
     app.config.update(
         SQLALCHEMY_DATABASE_URI=f"sqlite:///{db_path}",
+        DATABASE_PATH=db_path,
+        RUNTIME_HOME_ROOT=RUNTIME_HOME_ROOT,
         SQLALCHEMY_TRACK_MODIFICATIONS=False,
 
         # 🔐 Flask Session / Sicherheit
@@ -445,6 +451,24 @@ def create_app(*, selected_database: str | None = None, project_development: boo
                 from app.services.neutral_install_seed import seed_neutral_installation
 
                 seed_neutral_installation()
+
+        from app.helpers.migration_notice import (
+            clear_database_migration_notices,
+            get_pending_migration_notice,
+        )
+
+        try:
+            if database_was_missing:
+                clear_database_migration_notices(RUNTIME_HOME_ROOT, db_path)
+                app.config["PENDING_DATABASE_MIGRATION_NOTICE"] = None
+            else:
+                app.config["PENDING_DATABASE_MIGRATION_NOTICE"] = get_pending_migration_notice(
+                    RUNTIME_HOME_ROOT, db_path
+                )
+        except (OSError, ValueError) as exc:
+            app.logger.error("Migrationshinweisstatus konnte nicht verarbeitet werden: %s", exc)
+            app.config["MIGRATION_NOTICE_STATUS_ERROR"] = str(exc)
+            app.config["PENDING_DATABASE_MIGRATION_NOTICE"] = None
 
     # ---------------------------------------------------------
     # Blueprints importieren

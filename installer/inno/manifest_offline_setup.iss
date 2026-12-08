@@ -388,6 +388,9 @@ var
   resultCode: Integer;
   execOk: Boolean;
 begin
+  WizardForm.StatusLabel.Caption := 'Installation wird eingeleitet ...';
+  WizardForm.StatusLabel.Update;
+  WizardForm.Update;
   Result := '';
   if not FileExists(ProgramDataSecretsPath('')) then
   begin
@@ -435,6 +438,9 @@ begin
     end;
   end;
 
+  WizardForm.StatusLabel.Caption := 'Installationsdateien werden vorbereitet ...';
+  WizardForm.StatusLabel.Update;
+  WizardForm.Update;
   try
     ExtractTemporaryFiles('{app}\runtime\python\*');
     ExtractTemporaryFiles('{app}\app\*');
@@ -443,6 +449,10 @@ begin
     Result := 'Installationsdateien fuer die Runtime-Pruefung konnten nicht entpackt werden: ' + GetExceptionMessage;
     exit;
   end;
+
+  WizardForm.StatusLabel.Caption := 'Laufzeitumgebung wird geprüft ...';
+  WizardForm.StatusLabel.Update;
+  WizardForm.Update;
 
   tempRoot := ExpandConstant('{tmp}') + '\{app}';
   pythonExe := tempRoot + '\runtime\python\python.exe';
@@ -469,6 +479,9 @@ begin
   end;
   paramsLine := '-s -B "' + scriptPath + '" --secrets-path "' + ProgramDataSecretsPath('') +
     '" --error-file "' + errorPath + '"';
+  WizardForm.StatusLabel.Caption := 'Lizenz und Konfiguration werden vorbereitet ...';
+  WizardForm.StatusLabel.Update;
+  WizardForm.Update;
   try
     execOk := Exec(pythonExe, paramsLine, tempRoot, SW_HIDE, ewWaitUntilTerminated, resultCode);
   finally

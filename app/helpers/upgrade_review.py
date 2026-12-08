@@ -56,7 +56,8 @@ def database_candidates(project_root: str, runtime_home: str, data_dir: str,
 
 def select_database_path(project_root: str, runtime_home: str, data_dir: str,
                          explicit_path: str | None, selected_path: str | None = None,
-                         *, project_development: bool = False) -> str:
+                         *, project_development: bool = False,
+                         ignore_legacy_candidates: bool = False) -> str:
     if project_development:
         return str(Path(project_root) / "data" / "manifest.db")
     candidates = database_candidates(project_root, runtime_home, data_dir, explicit_path)
@@ -65,13 +66,23 @@ def select_database_path(project_root: str, runtime_home: str, data_dir: str,
         if selected not in candidates:
             raise RuntimeError(f"Ausgewählte Datenbank ist nicht mehr verfügbar: {selected}")
         return str(selected)
-    if explicit_path and explicit_path != ":memory:":
-        # Wenn ein expliziter Pfad angegeben ist, diesen vorrangig verwenden
-        selected = Path(explicit_path).resolve()
-        return str(selected)
+    if ignore_legacy_candidates:
+        candidates = [candidate for candidate in candidates if candidate == Path(explicit_path).resolve()] \
+            if explicit_path and explicit_path != ":memory:" else []
     if explicit_path == ":memory:":
         # Im Speichermodus: Wenn andere Datenbanken existieren, trotzdem :memory: verwenden
         return explicit_path
+    if explicit_path and explicit_path != ":memory:":
+        selected = Path(explicit_path).resolve()
+        if selected.exists():
+            if len(candidates) > 1:
+                raise DatabaseChoiceRequired(candidates)
+            return str(selected)
+
+        alternatives = [candidate for candidate in candidates if candidate != selected]
+        if alternatives:
+            raise DatabaseChoiceRequired(alternatives)
+        return str(selected)
     if len(candidates) > 1:
         raise DatabaseChoiceRequired(candidates)
     if candidates:
