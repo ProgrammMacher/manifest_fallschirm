@@ -388,9 +388,16 @@ var
   resultCode: Integer;
   execOk: Boolean;
 begin
-  WizardForm.StatusLabel.Caption := 'Installation wird eingeleitet ...';
+  WizardForm.StatusLabel.Caption := 'MANIFeST OU wird für die Installation vorbereitet …';
   WizardForm.StatusLabel.Update;
   WizardForm.Update;
+  WizardForm.PreparingLabel.Caption :=
+    'MANIFeST OU wird installiert' #13#10 +
+    'Die Installation prüft Lizenz und lokale Laufzeitkonfiguration, bevor die' #13#10 +
+    'Programmdateien auf den Rechner übertragen werden.' #13#10 +
+    'Dieser Vorgang kann auf manchen Rechnern einen Moment dauern.' #13#10 +
+    'Der Installer arbeitet – bitte warten Sie und brechen Sie die' #13#10 +
+    'Installation nicht ab.';
   Result := '';
   if not FileExists(ProgramDataSecretsPath('')) then
   begin
@@ -438,7 +445,7 @@ begin
     end;
   end;
 
-  WizardForm.StatusLabel.Caption := 'Installationsdateien werden vorbereitet ...';
+  WizardForm.StatusLabel.Caption := 'Erforderliche Prüfdateien werden bereitgestellt – bitte warten …';
   WizardForm.StatusLabel.Update;
   WizardForm.Update;
   try
@@ -450,7 +457,7 @@ begin
     exit;
   end;
 
-  WizardForm.StatusLabel.Caption := 'Laufzeitumgebung wird geprüft ...';
+  WizardForm.StatusLabel.Caption := 'Lizenz und Laufzeitkonfiguration werden geprüft …';
   WizardForm.StatusLabel.Update;
   WizardForm.Update;
 
@@ -479,7 +486,7 @@ begin
   end;
   paramsLine := '-s -B "' + scriptPath + '" --secrets-path "' + ProgramDataSecretsPath('') +
     '" --error-file "' + errorPath + '"';
-  WizardForm.StatusLabel.Caption := 'Lizenz und Konfiguration werden vorbereitet ...';
+  WizardForm.StatusLabel.Caption := 'Installationsdaten werden geprüft und gespeichert …';
   WizardForm.StatusLabel.Update;
   WizardForm.Update;
   try
