@@ -414,13 +414,15 @@ def create_app(*, selected_database: str | None = None, project_development: boo
     )
     from app.models.email_config import EmailConfig
     from app.models.email_send_log import EmailSendLog
+    # SEPA-Link-Modell vor Invoice laden: Invoice referenziert es als
+    # SQLAlchemy-Stringbeziehung, die bei Mapper-Konfiguration aufgelöst wird.
+    from app.models.sepa_export import SepaExport, SepaExportInvoice
     from app.models.invoice import Invoice
     from app.models.invoice_item import InvoiceItem
     from app.models.invoice_payment_reminder import InvoicePaymentReminder
     from app.models.mobile_person_intake_draft import MobilePersonIntakeDraft
     from app.models.price_audit_log import PriceAuditLog
     from app.models.sepa_config import SepaConfig
-    from app.models.sepa_export import SepaExport, SepaExportInvoice
 
     # ---------------------------------------------------------
     # Tabellen erzeugen (DEV)

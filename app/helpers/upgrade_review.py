@@ -60,6 +60,11 @@ def select_database_path(project_root: str, runtime_home: str, data_dir: str,
                          ignore_legacy_candidates: bool = False) -> str:
     if project_development:
         return str(Path(project_root) / "data" / "manifest.db")
+    # In-memory callers (including isolated build/regression checks) explicitly
+    # opt out of persistent databases. Return before probing any machine-wide
+    # candidates so installed databases cannot influence this startup.
+    if explicit_path == ":memory:":
+        return explicit_path
     candidates = database_candidates(project_root, runtime_home, data_dir, explicit_path)
     if selected_path:
         selected = Path(selected_path).resolve()
@@ -69,9 +74,6 @@ def select_database_path(project_root: str, runtime_home: str, data_dir: str,
     if ignore_legacy_candidates:
         candidates = [candidate for candidate in candidates if candidate == Path(explicit_path).resolve()] \
             if explicit_path and explicit_path != ":memory:" else []
-    if explicit_path == ":memory:":
-        # Im Speichermodus: Wenn andere Datenbanken existieren, trotzdem :memory: verwenden
-        return explicit_path
     if explicit_path and explicit_path != ":memory:":
         selected = Path(explicit_path).resolve()
         if selected.exists():

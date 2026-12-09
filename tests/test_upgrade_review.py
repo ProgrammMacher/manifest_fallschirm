@@ -83,6 +83,20 @@ def test_project_development_start_ignores_other_databases_and_explicit_path(
     assert local.exists() is project_exists
 
 
+def test_in_memory_database_path_does_not_probe_existing_candidates(tmp_path, monkeypatch):
+    monkeypatch.setenv("PROGRAMDATA", str(tmp_path / "programdata"))
+
+    def fail_if_searched(*_args):
+        raise AssertionError("In-memory startup must not inspect machine databases")
+
+    monkeypatch.setattr(upgrade_review, "database_candidates", fail_if_searched)
+    selected = upgrade_review.select_database_path(
+        str(tmp_path / "project"), str(tmp_path / "runtime"),
+        str(tmp_path / "runtime" / "data"), ":memory:",
+    )
+    assert selected == ":memory:"
+
+
 def test_run_py_requests_project_development_database(monkeypatch):
     import app
 

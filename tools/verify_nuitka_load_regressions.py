@@ -99,7 +99,9 @@ class LoadRegressionTests(unittest.TestCase):
             home = Path(tmp)
             settings = {
                 "MANIFEST_RUNTIME_HOME": str(home),
-                "MANIFEST_DB_PATH": str(home / "data" / "manifest.db"),
+                # The regression exercises routing/model behavior, not SQLite
+                # persistence. In-memory mode prevents any system DB discovery.
+                "MANIFEST_DB_PATH": ":memory:",
                 "MANIFEST_SECRETS_PATH": str(home / "secrets" / "auth_config.json"),
                 "MANIFEST_AUTO_CREATE_DB": "1",
                 "MANIFEST_AUTO_DB_UPGRADE": "0",
