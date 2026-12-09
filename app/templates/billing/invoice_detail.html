@@ -554,45 +554,41 @@
 			  {% endif %}
               </div>
 
-            <!-- Social-QRs direkt unter Adresse -->
-            <div style="margin-top:4mm;">
-              {% if billing_config.qr_instagram_filename %}
-								{% if billing_config.instagram_url %}
-									<a href="{{ billing_config.instagram_url }}" target="_blank" rel="noopener noreferrer">
-										<img src="{{ qr_instagram_data_uri or url_for('static', filename='img/qr/' ~ billing_config.qr_instagram_filename) }}"
-												 class="social-qr" alt="QR Instagram">
-									</a>
-								{% else %}
-									<img src="{{ qr_instagram_data_uri or url_for('static', filename='img/qr/' ~ billing_config.qr_instagram_filename) }}"
-											 class="social-qr" alt="QR Instagram">
-								{% endif %}
-              {% endif %}
-              {% if billing_config.qr_facebook_filename %}
-								{% if billing_config.facebook_url %}
-									<a href="{{ billing_config.facebook_url }}" target="_blank" rel="noopener noreferrer">
-										<img src="{{ qr_facebook_data_uri or url_for('static', filename='img/qr/' ~ billing_config.qr_facebook_filename) }}"
-												 class="social-qr" alt="QR Facebook">
-									</a>
-								{% else %}
-									<img src="{{ qr_facebook_data_uri or url_for('static', filename='img/qr/' ~ billing_config.qr_facebook_filename) }}"
-											 class="social-qr" alt="QR Facebook">
-								{% endif %}
-              {% endif %}
-              {% if billing_config.qr_website_filename %}
-								{% if billing_config.website %}
-									<a href="{{ billing_config.website }}" target="_blank" rel="noopener noreferrer">
-										<img src="{{ qr_website_data_uri or url_for('static', filename='img/qr/' ~ billing_config.qr_website_filename) }}"
-												 class="social-qr" alt="QR Website">
-									</a>
-								{% else %}
-									<img src="{{ qr_website_data_uri or url_for('static', filename='img/qr/' ~ billing_config.qr_website_filename) }}"
-											 class="social-qr" alt="QR Website">
-								{% endif %}
-              {% endif %}
-            </div>
+            <!-- Social-QRs bleiben als Vereinsidentität im Rechnungskopf. -->
+            <table class="invoice-social-qr-table" style="margin:3mm 0 0 auto; border-collapse:collapse;">
+              <tr>
+                {% if billing_config.qr_instagram_filename %}
+                <td class="invoice-social-qr-cell">
+                  {% if billing_config.instagram_url %}<a href="{{ billing_config.instagram_url }}" target="_blank" rel="noopener noreferrer">{% endif %}
+                    <img src="{{ qr_instagram_data_uri or url_for('static', filename='img/qr/' ~ billing_config.qr_instagram_filename) }}"
+                         class="social-qr" alt="QR Instagram">
+                  {% if billing_config.instagram_url %}</a>{% endif %}
+                  <div class="social-qr-label">Instagram</div>
+                </td>
+                {% endif %}
+                {% if billing_config.qr_facebook_filename %}
+                <td class="invoice-social-qr-cell">
+                  {% if billing_config.facebook_url %}<a href="{{ billing_config.facebook_url }}" target="_blank" rel="noopener noreferrer">{% endif %}
+                    <img src="{{ qr_facebook_data_uri or url_for('static', filename='img/qr/' ~ billing_config.qr_facebook_filename) }}"
+                         class="social-qr" alt="QR Facebook">
+                  {% if billing_config.facebook_url %}</a>{% endif %}
+                  <div class="social-qr-label">Facebook</div>
+                </td>
+                {% endif %}
+                {% if billing_config.qr_website_filename %}
+                <td class="invoice-social-qr-cell">
+                  {% if billing_config.website %}<a href="{{ billing_config.website }}" target="_blank" rel="noopener noreferrer">{% endif %}
+                    <img src="{{ qr_website_data_uri or url_for('static', filename='img/qr/' ~ billing_config.qr_website_filename) }}"
+                         class="social-qr" alt="QR Website">
+                  {% if billing_config.website %}</a>{% endif %}
+                  <div class="social-qr-label">Webseite</div>
+                </td>
+                {% endif %}
+              </tr>
+            </table>
 
             <!-- RECHNUNGSMETADATEN – auf Höhe der Empfängeradresse -->
-            <div style="margin-top:18mm; font-size:9pt;">
+            <div style="margin-top:12mm; font-size:9pt;">
               <strong>Rechnungsnummer:</strong>
 			  {{ invoice_number_text }}<br>
               <strong>Rechnungsdatum:</strong>
@@ -616,7 +612,9 @@
       <div class="membership-doc-title-sub">
         Beitragsjahr {{ invoice.membership_year }}
         · {{ 'Normal' if invoice.membership_type_snapshot == 'normal' else ('Ermäßigt' if invoice.membership_type_snapshot == 'reduced' else (invoice.membership_type_snapshot or '—')) }}
+        {% if invoice.membership_months is none or invoice.membership_months != 12 %}
         · {{ invoice.membership_months if invoice.membership_months is not none else '–' }}/12 Monate
+        {% endif %}
       </div>
     </div>
     {% endif %}
@@ -648,18 +646,20 @@
           </td>
 
           <!-- EPC-Zahlungs-QR rechts -->
-					<td class="epc-qr-cell" style="width:50%; vertical-align:top; text-align:right;">
+          <td class="epc-qr-cell" style="width:50%; vertical-align:top; text-align:right;">
             {% if epc_qr_data_uri %}
 							<div class="epc-qr-block">
-								<div class="epc-qr-title" style="font-size:9pt; font-weight:700; margin-bottom:4px;">
-                  {{ 'Mitgliedsbeitrag per QR überweisen' if is_membership_invoice else 'Zahlung per QR (EPC-SEPA)' }}
-                </div>
-                <img src="{{ epc_qr_data_uri }}"
-                     class="epc-qr"
-                     alt="Zahlung per QR (EPC)">
-								<div class="epc-qr-note" style="font-size:8pt; color:#555;">
-                  {{ 'Scan mit Banking-App · Verwendungszweck wird automatisch übernommen' if is_membership_invoice else 'Scan mit Banking-App · Zweck: Rechnungsnr. + Springer' }}
-                </div>
+                <table class="epc-qr-layout" style="width:100%; border-collapse:collapse;">
+                  <tr>
+                    <td class="epc-qr-image-cell">
+                      <img src="{{ epc_qr_data_uri }}" class="epc-qr" alt="Zahlung per QR (EPC)">
+                    </td>
+                    <td class="epc-qr-note" style="font-size:8pt; color:#555;">
+                      <strong class="epc-qr-title">{{ 'Mitgliedsbeitrag per QR überweisen' if is_membership_invoice else 'Zahlung per QR (EPC-SEPA)' }}</strong><br>
+                      {{ 'Scan mit Banking-App · Verwendungszweck wird automatisch übernommen' if is_membership_invoice else 'Scan mit Banking-App · Zweck: Rechnungsnr. + Springer' }}
+                    </td>
+                  </tr>
+                </table>
               </div>
             {% endif %}
           </td>
@@ -677,12 +677,13 @@
 	<div class="pdf-hide-zero-section{% if m.gross == 0 %} is-zero{% endif %}">
 	<h5 class="fw-bold mt-3">Mitgliedsbeitrag {{ invoice.membership_year }}</h5>
 	<div class="table-responsive mb-2">
+	  {% set show_membership_period = invoice.membership_months is none or invoice.membership_months != 12 %}
 	  <table class="table table-striped align-middle membership-items-table">
 		<thead class="table-light">
 		  <tr>
 			<th>Beschreibung</th>
 			<th>Beitragstyp</th>
-			<th>Zeitraum</th>
+			{% if show_membership_period %}<th>Zeitraum</th>{% endif %}
 			<th class="text-end">Jahresbeitrag €</th>
 			<th class="text-end col-vat">MwSt €</th>
 			<th class="text-end">Betrag €</th>
@@ -694,7 +695,7 @@
 			  <tr>
 				<td class="desc-wrap">{{ item.description or 'Mitgliedsbeitrag' }}</td>
 				<td>{{ 'Normal' if invoice.membership_type_snapshot == 'normal' else ('Ermäßigt' if invoice.membership_type_snapshot == 'reduced' else '–') }}</td>
-				<td>{{ invoice.membership_months if invoice.membership_months is not none else '–' }}/12 Monate</td>
+				{% if show_membership_period %}<td>{{ invoice.membership_months if invoice.membership_months is not none else '–' }}/12 Monate</td>{% endif %}
 				<td class="text-end">{% if item.price_source_eur is not none %}{{ "{:,.2f}".format(item.price_source_eur).replace(',', 'X').replace('.', ',').replace('X', '.') }} €{% else %}–{% endif %}</td>
 				<td class="text-end col-vat">
 				  <div>{{ "{:,.2f}".format(item.vat_amount or 0).replace(',', 'X').replace('.', ',').replace('X', '.') }}</div>
@@ -706,13 +707,13 @@
 		  {% endfor %}
 		  {% if not m.found %}
 			<tr>
-			  <td colspan="6" class="text-muted">Keine Position vorhanden.</td>
+			  <td colspan="{{ 6 if show_membership_period else 5 }}" class="text-muted">Keine Position vorhanden.</td>
 			</tr>
 		  {% endif %}
 		</tbody>
 		<tfoot>
 		  <tr class="table-light fw-bold">
-			<td colspan="4" class="text-end">Mitgliedsbeitrag gesamt</td>
+			<td colspan="{{ 4 if show_membership_period else 3 }}" class="text-end">Mitgliedsbeitrag gesamt</td>
 			<td class="text-end col-vat col-netvat-foot">{{ "{:,.2f}".format(m.vat).replace(',', 'X').replace('.', ',').replace('X', '.') }}</td>
 			<td class="text-end">{{ "{:,.2f}".format(m.gross).replace(',', 'X').replace('.', ',').replace('X', '.') }}</td>
 		  </tr>
@@ -1750,30 +1751,43 @@
 	  /* ==== Rechnung: Logo/QR-Feintuning (Header + Zahlung) ==== */
 	  .invoice-logo { max-height: 75px; width: auto; }
 
-	  /* Social-QRs – HTML-Ansicht */
-	  .social-qr,
-	  .invoice-social-qr .social-qr {
-	    width: 56px;          /* ca. +20 % */
-	    height: 56px;
-	    object-fit: contain;
-	    margin-left: 6mm;     /* Abstand zwischen QRs */
+	  /* Social-QRs bleiben im Rechnungskopf, mit getrennten Scan-Zonen. */
+	  .invoice-social-qr-table {
+	    width: auto;
+	    margin-left: auto;
 	  }
-
-	  /* Desktop: Social-QRs bewusst kompakter als mobil */
+	  .invoice-social-qr-cell {
+	    padding: 0 16px;
+	    text-align: center;
+	    vertical-align: top;
+	  }
+	  .social-qr {
+	    display: block;
+	    width: 56px;
+	    height: 56px;
+	    margin: 0 auto;
+	    object-fit: contain;
+	  }
 	  @media (min-width: 992px) {
-	    .social-qr,
-	    .invoice-social-qr .social-qr {
-	      width: 40px;
-	      height: 40px;
-	      margin-left: 4mm;
+	    .social-qr {
+	      width: 48px;
+	      height: 48px;
 	    }
+	  }
+	  .social-qr-label {
+	    margin-top: 1mm;
+	    color: #555;
+	    font-size: 7pt;
+	    line-height: 1.1;
+	    text-align: center;
+	    overflow-wrap: anywhere;
 	  }
 
 
 	  /* EPC-QR */
 	  .epc-qr {
-		width: 90px;
-		height: 90px;
+		width: 112px;
+		height: 112px;
 		object-fit: contain;
 	  }
 
@@ -1783,11 +1797,27 @@
 
 	  .epc-qr-block {
 		display: block;
-		width: 42mm;
+		width: 68mm;
 		max-width: 100%;
 		margin-left: auto;
-		text-align: center;
+		text-align: right;
 		white-space: normal;
+	  }
+
+	  .epc-qr-layout {
+		width: 100%;
+	  }
+
+	  .epc-qr-image-cell {
+		width: 28mm;
+		padding-right: 2mm;
+		vertical-align: middle;
+	  }
+
+	  .epc-qr-note {
+		vertical-align: middle;
+		text-align: left;
+		line-height: 1.3;
 	  }
 
 	  .epc-qr-title,
@@ -1921,17 +1951,34 @@
 		  max-height: 28mm !important;
 		}
 
-		/* Social-QRs – PDF/Druck */
-		.social-qr,
-		.invoice-social-qr .social-qr {
-		  width: 19mm !important;   /* ca. +20 % */
-		  height: 19mm !important;
-		  margin-left: 6mm !important;
+		/* Social-QRs – PDF/Druck; Gesamtbreite der drei Zellen bleibt kompakt. */
+		.invoice-social-qr-table {
+		  width: auto !important;
+		  margin-left: auto !important;
+		  table-layout: fixed !important;
+		}
+		.invoice-social-qr-cell {
+		  width: 25mm !important;
+		  padding: 0 3mm !important;
+		  text-align: center !important;
+		}
+		.social-qr {
+		  display: block !important;
+		  width: 22mm !important;
+		  height: 22mm !important;
+		  margin: 0 auto !important;
+		}
+		.social-qr-label {
+		  margin-top: 1mm !important;
+		  font-size: 7pt !important;
+		  line-height: 1.1 !important;
+		  text-align: center !important;
+		  white-space: normal !important;
 		}
 
 		.epc-qr {
-		  width: 20mm !important;
-		  height: 20mm !important;
+		  width: 28mm !important;
+		  height: 28mm !important;
 		}
 
 		.membership-doc-title-main {
@@ -1947,8 +1994,27 @@
 		}
 
 		.epc-qr-block {
-		  width: 44mm !important;
+		  width: 68mm !important;
 		  margin-left: auto !important;
+		}
+
+		.epc-qr-layout {
+		  width: 100% !important;
+		  table-layout: fixed !important;
+		}
+
+		.epc-qr-image-cell {
+		  width: 30mm !important;
+		  padding-right: 2mm !important;
+		  vertical-align: middle !important;
+		}
+
+		.epc-qr-note {
+		  padding-left: 1mm !important;
+		  white-space: normal !important;
+		  overflow-wrap: anywhere !important;
+		  text-align: left !important;
+		  vertical-align: middle !important;
 		}
 
 		/* ===============================

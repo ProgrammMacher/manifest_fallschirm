@@ -629,6 +629,26 @@ def test_membership_invoice_detail_uses_membership_specific_layout(billing_app):
     assert "Rechnungsnr. + Springer" not in html
 
 
+def test_full_year_membership_hides_redundant_period_column(billing_app):
+    from app.models.invoice import Invoice
+
+    app, ids = billing_app
+    client = _client(app)
+    _create(client, 2027, [ids[1]])  # Erika: Eintritt am 01.01. -> 12/12 Monate
+    with app.app_context():
+        invoice = Invoice.query.filter_by(document_type="membership").one()
+        display = invoice.id
+
+    html = client.get(f"/billing/invoice/{display}").get_data(as_text=True)
+    table_start = html.index('<table class="table table-striped align-middle membership-items-table">')
+    table_end = html.index("</table>", table_start)
+    membership_table = html[table_start:table_end]
+
+    assert "12/12 Monate" in html
+    assert "Zeitraum" not in membership_table
+    assert "MITGLIEDSBEITRAGSBERECHNUNG" in html
+
+
 def test_membership_qr_uses_same_single_line_purpose(billing_app, monkeypatch):
     import base64
 
