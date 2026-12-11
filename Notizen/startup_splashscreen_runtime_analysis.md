@@ -510,3 +510,89 @@ Die Meldungen aus `b14dd86d` sind im aktuellen Code bereits eingebaut und rufen 
   unsichtbarer Starts und keine Garantie, dass ein Windows-Frame compositor-
   sichtbar war. Solche Aussagen erfordern Messungen an der installierten EXE
   und am realen Installer.
+
+---
+
+## 11. Wiedererkennungswert und Icon-/Logo-Konsistenz (10.12.2026)
+
+### 11.1 Auslöser und Erwartungshaltung
+
+Der typische Benutzer startet MANIFeST OU per Doppelklick auf das Desktop- oder
+Startmenü-Icon. Der Installer verknüpft dieses Icon mit:
+- `{autodesktop}\MANIFeST OU` → `{app}\start_manifest_prod.vbs`
+- `{group}\MANIFeST OU` → `{app}\start_manifest_prod.vbs`
+
+Das Icon beider Verknüpfungen ist `{app}\app\static\img\manifest_ou.ico`
+(`manifest_offline_setup.iss`, Zeilen 87–89).
+
+Der Benutzer erwartet unmittelbar nach dem Doppelklick eine sichtbare Reaktion.
+Die VBS-Datei startet `pythonw.exe` mit `SW_HIDE` – es erscheint kein
+Konsolenfenster. Die erste sichtbare Rückmeldung ist der Splash-Screen.
+
+### 11.2 Aktuelle Icon-/Logo-Kette
+
+| Element | Verwendete Grafik | Herkunft |
+|---|---|---|
+| Desktop-/Startmenü-Icon | `manifest_ou.ico` | Gebaut aus `HU_Bleistift.png` via `tools/build_manifest_icon.py` |
+| Installer-Setup-Icon | `manifest_ou.ico` | Dasselbe File |
+| Splash-Fenster-Icon (Titelleiste) | `manifest_ou.ico` | Dasselbe File (16×16 + 32×32, Zeilen 178–184) |
+| Splash-Fenster-Titel | `"MANIFeST OU"` | Hartcodiert (Zeile 16) |
+| **Splash-Logo (Fensterinhalt)** | **`Head_Logo.png`** | **Andere Datei** (Zeile 152) |
+| Web-App-Logo (Templates) | `HU_Bleistift.png` | Basis des Icons |
+| Installer-Wizard-Bild | `manifest_wizard.bmp` + `manifest_wizard_small.png` | Eigenständige Wizard-Grafiken |
+
+### 11.3 Befund: Logo-Inkonsistenz
+
+Das im Splash-Fenster groß dargestellte Logo (`Head_Logo.png`) ist **nicht** die
+Quelldatei des Desktop-Icons (`HU_Bleistift.png`). `Head_Logo.png` (266 KB) dient
+als Standard-Logo für Rechnungsausgaben (`app/routes/pricing.py`, Zeile 1037).
+`HU_Bleistift.png` ist das durchgängige Web-UI-Logo und die Basis von
+`manifest_ou.ico`.
+
+Der Benutzer klickt auf ein Icon, das aus `HU_Bleistift.png` abgeleitet ist,
+sieht im Splash aber eine andere Grafik. Die Wiedererkennung ist dadurch
+geschwächt – insbesondere wenn `Head_Logo.png` und `HU_Bleistift.png` optisch
+deutlich voneinander abweichen (was ohne Bildvergleich nicht abschließend
+beurteilt werden kann, aber aufgrund unterschiedlicher Dateigrößen und
+Verwendungszwecke wahrscheinlich ist).
+
+**Positiv:** Fenster-Icon und Fenster-Titel stimmen mit Desktop-Icon und
+Anwendungsname überein. Diese Elemente liefern bereits Wiedererkennung.
+
+### 11.4 Empfehlung
+
+**Empfohlen:** Das Splash-Logo von `Head_Logo.png` auf dieselbe Grafik umstellen,
+die auch dem Icon zugrunde liegt, also `HU_Bleistift.png`.
+
+- **Aufwand:** 1 Zeichen in `manifest_launcher.py` Zeile 152 (`\"Head_Logo.png\"`
+  → `\"HU_Bleistift.png\"`).
+- **Risiko:** Kein – `HU_Bleistift.png` ist bereis im selben Verzeichnis
+  vorhanden und wird im Build mit ausgeliefert.
+- **Wirkung:** Der Benutzer sieht im Splash exakt die gleiche Grafik, deren
+  Icon-Variante er angeklict hat. Die Wiedererkennung ist sofort gegeben.
+- **Fallbak:** Der ICO-Fallbak in Zeilen 185–188 bleibt erhalten.
+
+Diese Änderung kann unabhängig von der Splash-Synchronisation (Abschnitt 10)
+erfolgen und ist mit allen geschützten Fixes kompatibel.
+
+### 11.5 Startreaktionszeit
+
+Die Zeit zwichen Doppelclick und sichtbarem Splash beträgt nach Cudeanalyse
+~130–400 ms (nicht gemessen). In dieser Zeit laufen:
+- Python-Interpreter-Start
+- `import os, sys, threading, time`
+- `Thread.start()`
+- Im Splash-Thread: `import ctypes`, DLL-Laden, GDI+-Initialisierung,
+  PNG-Laden, Fenstererstellung, `ShowWindow`
+
+Für den Benutzer ist diese Verzögerung in der Regel nicht als \"keine Reaktion\"
+wahrnehmbar – das Fenster erscheint im Bereich einer normalen
+Anwendungsstart-Latenz. Das in Abschnitt 10 empfohlene Ready-Event kann die
+Sichtbarkeit zusätzlich absichern.
+
+### 11.6 Abgrenzung zur Entwicklerumgebung
+
+In der Entwicklerumgebung (`python manifest_launcher.py` aus dem Projektordner)
+wird kein Splash benötigt – der Entwickler startet bewusst und hat die Konsole
+im Blick. Die Erkennungs-Logo-Änderung betrifft nur den installierten
+Produktivbetrieb. `_IS_DEV` / `MANIFEST_ENV` bleiben unverämndert.

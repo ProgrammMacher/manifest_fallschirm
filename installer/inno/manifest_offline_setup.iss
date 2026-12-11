@@ -114,6 +114,7 @@ var
   LicensePage: TInputQueryWizardPage;
   PasswordPage: TInputQueryWizardPage;
   PasswordFrames: array[0..3] of TPanel;
+  PreparationInfoLabel: TNewStaticText;
 
 function SetEnvironmentVariable(lpName, lpValue: String): Boolean;
   external 'SetEnvironmentVariableW@kernel32.dll stdcall';
@@ -272,6 +273,25 @@ begin
     'Bitte beide Passwoerter sicher aufbewahren: Sie werden fuer administrative ' +
     'Funktionen benoetigt. Sie sind nur als Hash gespeichert und nicht anzeigbar. Bei Verlust ' +
     'ist eine erneute Runtime-Konfiguration erforderlich.';
+
+  PreparationInfoLabel := TNewStaticText.Create(WizardForm);
+  PreparationInfoLabel.Parent := WizardForm;
+  PreparationInfoLabel.Left := ScaleX(20);
+  PreparationInfoLabel.Top := WizardForm.PageNameLabel.Top + WizardForm.PageNameLabel.Height + ScaleY(40);
+  PreparationInfoLabel.Width := WizardForm.ClientWidth - ScaleX(40);
+  PreparationInfoLabel.AutoSize := False;
+  PreparationInfoLabel.WordWrap := True;
+  PreparationInfoLabel.Font.Size := 11;
+  PreparationInfoLabel.Font.Style := [fsBold];
+  PreparationInfoLabel.Visible := False;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if CurPageID = wpPreparing then
+    PreparationInfoLabel.Visible := True
+  else if CurPageID = wpInstalling then
+    PreparationInfoLabel.Visible := False;
 end;
 
 function AlternateConfigurationExists: Boolean;
@@ -388,16 +408,11 @@ var
   resultCode: Integer;
   execOk: Boolean;
 begin
-  WizardForm.StatusLabel.Caption := 'MANIFeST OU wird für die Installation vorbereitet …';
-  WizardForm.StatusLabel.Update;
+  PreparationInfoLabel.Caption :=
+    'MANIFeST OU wird fuer die Installation vorbereitet.' #13#10 +
+    'Die Installation prueft Lizenz und Laufzeitkonfiguration.' #13#10 +
+    'Dieser Vorgang kann einen Moment dauern - bitte warten Sie.';
   WizardForm.Update;
-  WizardForm.PreparingLabel.Caption :=
-    'MANIFeST OU wird installiert' #13#10 +
-    'Die Installation prüft Lizenz und lokale Laufzeitkonfiguration, bevor die' #13#10 +
-    'Programmdateien auf den Rechner übertragen werden.' #13#10 +
-    'Dieser Vorgang kann auf manchen Rechnern einen Moment dauern.' #13#10 +
-    'Der Installer arbeitet – bitte warten Sie und brechen Sie die' #13#10 +
-    'Installation nicht ab.';
   Result := '';
   if not FileExists(ProgramDataSecretsPath('')) then
   begin
@@ -445,8 +460,7 @@ begin
     end;
   end;
 
-  WizardForm.StatusLabel.Caption := 'Erforderliche Prüfdateien werden bereitgestellt – bitte warten …';
-  WizardForm.StatusLabel.Update;
+  PreparationInfoLabel.Caption := 'Erforderliche Pruefdateien werden bereitgestellt – bitte warten …';
   WizardForm.Update;
   try
     ExtractTemporaryFiles('{app}\runtime\python\*');
@@ -457,8 +471,7 @@ begin
     exit;
   end;
 
-  WizardForm.StatusLabel.Caption := 'Lizenz und Laufzeitkonfiguration werden geprüft …';
-  WizardForm.StatusLabel.Update;
+  PreparationInfoLabel.Caption := 'Lizenz und Laufzeitkonfiguration werden geprueft …';
   WizardForm.Update;
 
   tempRoot := ExpandConstant('{tmp}') + '\{app}';
@@ -486,8 +499,7 @@ begin
   end;
   paramsLine := '-s -B "' + scriptPath + '" --secrets-path "' + ProgramDataSecretsPath('') +
     '" --error-file "' + errorPath + '"';
-  WizardForm.StatusLabel.Caption := 'Installationsdaten werden geprüft und gespeichert …';
-  WizardForm.StatusLabel.Update;
+  PreparationInfoLabel.Caption := 'Installationsdaten werden geprueft und gespeichert …';
   WizardForm.Update;
   try
     execOk := Exec(pythonExe, paramsLine, tempRoot, SW_HIDE, ewWaitUntilTerminated, resultCode);

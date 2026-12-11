@@ -9,13 +9,14 @@ _startup_notice_closed = threading.Event()
 _startup_notice_lock = threading.Lock()
 _startup_notice_hwnd = None
 _startup_notice_thread_id = None
+_startup_window_ready = threading.Event()
 
 
 def _show_native_notice(
     message: str,
     title: str = "MANIFeST OU",
 ) -> None:
-    global _startup_notice_hwnd, _startup_notice_thread_id
+    global _startup_notice_hwnd, _startup_notice_thread_id, _startup_window_ready
     hwnd = None
     user32 = None
     window_icon_small = None
@@ -110,20 +111,34 @@ def _show_native_notice(
         gdiplus.GdipCreateHBITMAPFromBitmap.restype = ctypes.c_int
         user32.DispatchMessageW.argtypes = (ctypes.POINTER(wintypes.MSG),)
         width, height = 500, 200
+        logo_width, logo_height = 100, 102
 
         x = max(0, (user32.GetSystemMetrics(0) - width) // 2)
         y = max(0, (user32.GetSystemMetrics(1) - height) // 2)
         hwnd = user32.CreateWindowExW(
-            0x00040000, "STATIC", title, 0x00C80000,  # WS_EX_APPWINDOW | WS_CAPTION | WS_SYSMENU
+            0x00040008, "STATIC", title, 0x00C80000,  # WS_EX_APPWINDOW | WS_EX_TOPMOST | WS_CAPTION | WS_SYSMENU
             x, y, width, height,
             None, None, kernel32.GetModuleHandleW(None), None,
         )
+        if not hwnd:
+            _startup_window_ready.set()
+            try:
+                import datetime
+                error_code = ctypes.get_last_error()
+                launcher_dir = os.path.dirname(os.path.abspath(
+                    globals().get("__file__") or sys.argv[0]
+                ))
+                with open(os.path.join(launcher_dir, "splash_error.log"), "a") as f:
+                    f.write(f"{datetime.datetime.now().isoformat()} CreateWindowExW FAILED\n")
+                    f.write(f"  GetLastError={error_code} (0x{error_code:08X})\n")
+                    f.write(f"  class=STATIC title={title!r}\n")
+                    f.write(f"  size={width}x{height} pos=({x},{y})\n")
+                    f.write(f"  exstyle=0x{0x00040008:08X} style=0x{0x00C80000:08X}\n")
+                    f.write("\n")
+            except Exception:
+                pass
+            return
 
-        logo_width, logo_height = 100, 102
-        logo = user32.CreateWindowExW(
-            0, "STATIC", "", 0x5000000E,  # WS_CHILD | WS_VISIBLE | SS_BITMAP
-            24, 33, logo_width, logo_height, hwnd, None, kernel32.GetModuleHandleW(None), None,
-        )
         title_label = user32.CreateWindowExW(
             0, "STATIC", title, 0x50000000,  # WS_CHILD | WS_VISIBLE | SS_LEFT
             148, 42, 330, 38, hwnd, None, kernel32.GetModuleHandleW(None), None,
@@ -140,6 +155,22 @@ def _show_native_notice(
         if status_font:
             user32.SendMessageW(status_label, 0x0030, status_font, 1)  # WM_SETFONT
 
+        with _startup_notice_lock:
+            if _startup_notice_closed.is_set():
+                user32.DestroyWindow(hwnd)
+                return
+            _startup_notice_hwnd = hwnd
+            _startup_notice_thread_id = kernel32.GetCurrentThreadId()
+        user32.ShowWindow(hwnd, 5)  # SW_SHOW
+        user32.UpdateWindow(hwnd)
+        _startup_window_ready.set()
+
+        logo = user32.CreateWindowExW(
+            0, "STATIC", "", 0x5000000E,  # WS_CHILD | WS_VISIBLE | SS_BITMAP
+            24, 33, logo_width, logo_height, hwnd, None, kernel32.GetModuleHandleW(None), None,
+        )
+
+
         logo_bitmap = wintypes.HANDLE()
         gdiplus_token = ctypes.c_size_t()
         startup_input = GdiplusStartupInput(1, None, False, False)
@@ -147,9 +178,11 @@ def _show_native_notice(
         scaled_image = ctypes.c_void_p()
         graphics = ctypes.c_void_p()
         try:
-            launcher_dir = Path(globals().get("__file__", sys.argv[0])).resolve().parent
+            launcher_dir = Path(os.path.dirname(os.path.abspath(
+                globals().get("__file__") or sys.argv[0]
+            )))
             image_dir = launcher_dir / "app" / "static" / "img"
-            logo_path = image_dir / "Head_Logo.png"
+            logo_path = image_dir / "HU_Bleistift.png"
             if gdiplus.GdiplusStartup(ctypes.byref(gdiplus_token), ctypes.byref(startup_input), None) == 0:
                 if gdiplus.GdipCreateBitmapFromFile(str(logo_path), ctypes.byref(source_image)) == 0:
                     if gdiplus.GdipCreateBitmapFromScan0(
@@ -163,7 +196,7 @@ def _show_native_notice(
                         if gdiplus.GdipCreateHBITMAPFromBitmap(
                             scaled_image, ctypes.byref(logo_bitmap), 0xFFFFFFFF,
                         ) == 0:
-                            user32.SendMessageW(logo, 0x0172, 0, logo_bitmap)  # STM_SETIMAGE
+                            user32.SendMessageW(logo, 0x0172, 0, logo_bitmap.value or 0)  # STM_SETIMAGE
         finally:
             if graphics:
                 gdiplus.GdipDeleteGraphics(graphics)
@@ -187,16 +220,6 @@ def _show_native_notice(
             if logo_icon:
                 user32.SendMessageW(logo, 0x0170, logo_icon, 0)  # STM_SETICON
 
-        if not hwnd:
-            return
-        with _startup_notice_lock:
-            if _startup_notice_closed.is_set():
-                user32.DestroyWindow(hwnd)
-                return
-            _startup_notice_hwnd = hwnd
-            _startup_notice_thread_id = kernel32.GetCurrentThreadId()
-        user32.ShowWindow(hwnd, 5)  # SW_SHOW
-        user32.UpdateWindow(hwnd)
         message_record = wintypes.MSG()
         while True:
             result = user32.GetMessageW(ctypes.byref(message_record), None, 0, 0)
@@ -205,7 +228,20 @@ def _show_native_notice(
             user32.TranslateMessage(ctypes.byref(message_record))
             user32.DispatchMessageW(ctypes.byref(message_record))
     except Exception:
-        pass
+        try:
+            import traceback
+            try:
+                launcher_dir = os.path.dirname(os.path.abspath(
+                    globals().get("__file__") or sys.argv[0]
+                ))
+            except Exception:
+                launcher_dir = os.getcwd()
+            with open(os.path.join(launcher_dir, "splash_error.log"), "a") as f:
+                f.write("MANIFeST OU Splash-Error:\n")
+                traceback.print_exc(file=f)
+                f.write("\n")
+        except Exception:
+            pass
     finally:
         if hwnd and user32:
             try:
@@ -235,6 +271,7 @@ def _show_native_notice(
         with _startup_notice_lock:
             _startup_notice_hwnd = None
             _startup_notice_thread_id = None
+_startup_window_ready = threading.Event()
 
 
 def _close_startup_notice() -> None:
@@ -286,9 +323,10 @@ if __name__ == "__main__" and os.name == "nt":
     # wirkt die App in genau diesem Moment wie "es passiert nichts".
     threading.Thread(
         target=_show_native_notice,
-        args=("wird gestartet ...\nBitte einen Moment Geduld.",),
+        args=("MANIFeST OU wird gestartet\nBitte warten. Die Anwendung wird geladen.",),
         daemon=True,
     ).start()
+    _startup_window_ready.wait(timeout=2.0)
 
 import socket
 import logging
