@@ -1746,7 +1746,6 @@ class BillingService:
         from app.routes.billing import (
             _invoice_allows_prepaid_voucher,
             _invoice_display_number_for_detail,
-            _invoice_document_label,
             _invoice_number_label,
             _invoice_onsite_amount,
             _invoice_prepaid_amount,
@@ -1754,6 +1753,7 @@ class BillingService:
             _invoice_payment_state_label,
             _invoice_split_payment_label,
         )
+        from app.services.invoice_filename_service import invoice_document_label
 
         prepaid_voucher_amount = _invoice_prepaid_amount(invoice)
         onsite_amount = _invoice_onsite_amount(invoice)
@@ -1818,7 +1818,7 @@ class BillingService:
             invoice=invoice,
             invoice_display_number=_invoice_display_number_for_detail(invoice),
             invoice_number_label=_invoice_number_label(invoice),
-            invoice_doc_label=_invoice_document_label(invoice),
+            invoice_doc_label=invoice_document_label(invoice),
             invoice_purpose=invoice_purpose,
             billing_config=billing_config,
             epc_qr_data_uri=epc_qr_data_uri,

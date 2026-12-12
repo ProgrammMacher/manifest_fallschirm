@@ -59,6 +59,10 @@ from app.services.payment_data_service import (
     invoice_sort_value,
     invoice_year_of,
 )
+from app.services.invoice_filename_service import (
+    build_invoice_pdf_filename,
+    invoice_document_label,
+)
 from app.services.sepa_export_service import build_pain_008_xml
 from app.services.mailer_service import MailerService
 from app.services.pdf_service import generate_pdf_from_html
@@ -368,14 +372,8 @@ def _make_qr_data_uri(payload: str) -> str:
     return f"data:image/png;base64,{b64}"
 
 
-def _invoice_document_label(invoice: Invoice | None) -> str:
-    try:
-        total_amount = Decimal(str(getattr(invoice, "total_amount", 0) or 0))
-    except Exception:
-        total_amount = Decimal("0.00")
-    if total_amount < Decimal("0.00"):
-        return "Gutschrift"
-    return "Rechnung"
+# Dokumentbezeichnung (Rechnung/Gutschrift) liegt zentral im
+# invoice_filename_service, damit Dateiname und Anzeige nie auseinanderlaufen.
 
 
 def _next_invoice_number_for_year(year: int) -> int:
@@ -3321,7 +3319,7 @@ def invoice_detail(invoice_id):
         billing_config = BillingConfig.query.first()
         invoice_display_number = _invoice_display_number_for_detail(invoice)
 
-        invoice_doc_label = _invoice_document_label(invoice)
+        invoice_doc_label = invoice_document_label(invoice)
         invoice_purpose = _build_invoice_payment_purpose(
             invoice,
             doc_label=invoice_doc_label,
@@ -3443,6 +3441,7 @@ def invoice_detail(invoice_id):
             invoice_dynamic_fixed_net=invoice_dynamic_fixed_net,
             invoice_dynamic_fixed_vat=invoice_dynamic_fixed_vat,
             invoice_can_full_manual_edit=_is_manual_draft_invoice(invoice),
+            invoice_pdf_filename=build_invoice_pdf_filename(invoice, number=invoice_display_number),
         )
 
         # Partial-Reload (AJAX)
@@ -3852,7 +3851,7 @@ def _send_invoice_email_async(invoice_id: int, is_admin: bool = False):
                 )
 
 
-            filename = _invoice_pdf_filename(invoice)
+            filename = build_invoice_pdf_filename(invoice, number=invoice_number)
 
 
             # Zieladresse: abweichende Rechnungsanschrift/E-Mail bevorzugen
@@ -4059,17 +4058,6 @@ def _parse_cc_recipients(raw: str | None, primary_email: str | None = None) -> l
     return deduped
 
 
-def _invoice_pdf_filename(invoice: Invoice) -> str:
-    invoice_number = _invoice_display_number_for_detail(invoice)
-    year = invoice_year_of(invoice)
-    if invoice.document_type == "membership":
-        return f"Beitragsrechnung_{year}_{invoice.membership_year}_Nr_{invoice_number}.pdf"
-    person = invoice.person
-    if person:
-        return f"Rechnung_Spruenge_{year}_Nr_{invoice_number}_{person.first_name}_{person.last_name}.pdf"
-    return f"Rechnung_Spruenge_{year}_Nr_{invoice_number}.pdf"
-
-
 def _editable_invoice_email_values() -> tuple[str, list[str], str, str]:
     recipient = (request.form.get("recipient") or "").strip()
     subject = (request.form.get("subject") or "").strip()
@@ -4121,7 +4109,7 @@ def _send_editable_invoice_email(
         subject=subject,
         body=body,
         pdf_bytes=pdf_bytes,
-        filename=_invoice_pdf_filename(invoice),
+        filename=build_invoice_pdf_filename(invoice, number=invoice_number),
         billing_config=billing_config,
     )
 
@@ -4290,15 +4278,16 @@ def invoice_email_preview(invoice_id):
         sent_at = now_berlin().strftime("%d.%m.%Y um %H:%M")
         body = f"[⚠️ ERNEUTER VERSAND durch Admin am {sent_at}]\n\n{body}"
     recipient = (invoice.billing_address_email or (invoice.person.email if invoice.person else "") or "").strip()
+    invoice_number = _invoice_display_number_for_detail(invoice)
     return jsonify({
         "success": True,
         "invoice_id": invoice.id,
-        "invoice_number": _invoice_display_number_for_detail(invoice),
+        "invoice_number": invoice_number,
         "recipient": recipient,
         "cc_recipients": "",
         "subject": subject,
         "body": body,
-        "attachment_filename": _invoice_pdf_filename(invoice),
+        "attachment_filename": build_invoice_pdf_filename(invoice, number=invoice_number),
         "send_url": url_for("billing.invoice_email_send", invoice_id=invoice.id),
     })
 
@@ -4399,15 +4388,16 @@ def invoice_payment_reminder_preview(invoice_id):
         getattr(cfg, "payment_reminder_body_template", None) if cfg else None
     ) or PAYMENT_REMINDER_BODY_DEFAULT
 
+    invoice_number = _invoice_display_number_for_detail(invoice)
     return jsonify({
         "success": True,
         "invoice_id": invoice.id,
-        "invoice_number": _invoice_display_number_for_detail(invoice),
+        "invoice_number": invoice_number,
         "recipient": recipient,
         "cc_recipients": "",
         "subject": _format_invoice_email_template(subject_template, invoice),
         "body": _format_invoice_email_template(body_template, invoice),
-        "attachment_filename": _invoice_pdf_filename(invoice),
+        "attachment_filename": build_invoice_pdf_filename(invoice, number=invoice_number),
         "send_url": url_for("billing.invoice_payment_reminder_send", invoice_id=invoice.id),
     })
 

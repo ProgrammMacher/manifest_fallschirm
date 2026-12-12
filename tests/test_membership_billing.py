@@ -734,7 +734,8 @@ def test_email_preview_and_batch_use_existing_mailer_with_pdf(billing_app, monke
     preview = client.get(f"/billing/invoice/{invoice_id}/email/preview").get_json()
     assert preview["subject"] == "Deine Mitgliedsbeitragsrechnung 2027"
     assert "zwei Wochen" in preview["body"]
-    assert preview["attachment_filename"].startswith("Beitragsrechnung_")
+    assert preview["attachment_filename"].startswith("Rechnung ")
+    assert "Beitragsrechnung 2027 #" in preview["attachment_filename"]
 
     calls = []
     fail_second = {"enabled": True}
@@ -754,7 +755,8 @@ def test_email_preview_and_batch_use_existing_mailer_with_pdf(billing_app, monke
     assert "Simulierter Versandfehler" in response.get_data(as_text=True)
     assert len(calls) == 2
     assert all(call["pdf_bytes"].startswith(b"%PDF-") for call in calls)
-    assert all(call["filename"].startswith("Beitragsrechnung_") for call in calls)
+    assert all(call["filename"].startswith("Rechnung ") for call in calls)
+    assert all("Beitragsrechnung 2027 #" in call["filename"] for call in calls)
     assert all("Mitgliedsbeitragsrechnung 2027" in call["subject"] for call in calls)
     with app.app_context():
         first = Invoice.query.filter_by(person_id=ids[0], document_type="membership", membership_year=2027).one()
@@ -1092,7 +1094,8 @@ def test_save_and_send_25_members_end_to_end(billing_app, monkeypatch):
     # 22 erfolgreiche Mails + 1 fehlgeschlagener Versuch; member23/member24 ohne Mailversand.
     assert len(calls) == 23
     assert all(c["pdf_bytes"].startswith(b"%PDF-") for c in calls)
-    assert all(c["filename"].startswith("Beitragsrechnung_") for c in calls)
+    assert all(c["filename"].startswith("Rechnung ") for c in calls)
+    assert all("Beitragsrechnung 2027 #" in c["filename"] for c in calls)
     assert all("Mitgliedsbeitragsrechnung 2027" in c["subject"] for c in calls)
 
     with app.app_context():

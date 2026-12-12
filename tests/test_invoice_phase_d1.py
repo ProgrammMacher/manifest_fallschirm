@@ -242,15 +242,31 @@ def test_detail_membership_and_manual_labels(d1_app):
 def test_pdf_filename_uses_invoice_year(d1_app):
     from app import db
     from app.models.invoice import Invoice
-    from app.routes.billing import _invoice_pdf_filename
+    from app.services.invoice_filename_service import build_invoice_pdf_filename
 
     app, ids = d1_app
     with app.app_context():
         carried = db.session.get(Invoice, ids["carried"])
-        assert _invoice_pdf_filename(carried) == "Rechnung_Spruenge_2027_Nr_1_Erika_Test.pdf"
+        assert build_invoice_pdf_filename(carried) == "Rechnung 2027-Sprünge #1-Erika Test.pdf"
         carried.document_type = "membership"
         carried.membership_year = 2028
-        assert _invoice_pdf_filename(carried) == "Beitragsrechnung_2027_2028_Nr_1.pdf"
+        assert (
+            build_invoice_pdf_filename(carried)
+            == "Rechnung 2027-Beitragsrechnung 2028 #1-Erika Test.pdf"
+        )
+
+
+def test_invoice_detail_exposes_central_filename_for_browser_pdf(d1_app):
+    import json
+    import re
+
+    app, _ids = d1_app
+    html = _admin_client(app).get("/billing/invoice/2027-1").get_data(as_text=True)
+
+    match = re.search(r"const invoicePdfFilename = (\".*?\");", html)
+    assert match, "Kanonischer PDF-Dateiname fehlt im Druck-Skript"
+    assert json.loads(match.group(1)) == "Rechnung 2027-Sprünge #1-Erika Test.pdf"
+    assert "applyInvoicePdfTitle" in html
 
 
 def test_invoice_list_labels_and_client_sort_value(d1_app):

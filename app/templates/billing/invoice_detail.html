@@ -3,6 +3,9 @@
 {% set is_membership_invoice = invoice.document_type == 'membership' %}
 {% set invoice_number_text = invoice_number_label if invoice_number_label is defined else invoice_label_for(invoice) %}
 {% set inv_label = invoice_number_text ~ ' – ' ~ (invoice.person.full_name if invoice.person else '') %}
+{# Kanonischer PDF-Dateiname (ausschließlich zentral erzeugt) – wird nur für
+   den vom Browser vorgeschlagenen Dateinamen beim Drucken/PDF-Erstellen genutzt. #}
+{% set invoice_pdf_filename = invoice_pdf_filename|default('') %}
 
 {% block title %}{% if not is_membership_invoice %}{{ invoice_doc_label }} {% endif %}{{ inv_label }}{% endblock %}
 {% block header %}{% if not is_membership_invoice %}{{ invoice_doc_label }} {% endif %}{{ inv_label }}{% endblock %}
@@ -2259,14 +2262,45 @@
 		root.classList.toggle('pdf-render-mode', !!active);
 	}
 
+	// Kanonischer PDF-Dateiname (zentral erzeugt, siehe invoice_filename_service).
+	// Der Browser leitet den vorgeschlagenen Dateinamen beim "Als PDF speichern"
+	// aus document.title ab. Deshalb wird der Titel nur während des Drucks
+	// vorübergehend auf den Rechnungs-Dateinamen gesetzt (ohne ".pdf", die
+	// Endung ergänzt der Browser) und danach wiederhergestellt.
+	const invoicePdfFilename = {{ invoice_pdf_filename|tojson }};
+	const invoicePageTitle = document.title;
+	let invoicePdfTitleActive = false;
+
+	function applyInvoicePdfTitle() {
+		if (!invoicePdfFilename) return;
+		invoicePdfTitleActive = true;
+		document.title = invoicePdfFilename.replace(/\.pdf$/i, '');
+	}
+
+	function restoreInvoicePageTitle() {
+		if (!invoicePdfTitleActive) return;
+		document.title = invoicePageTitle;
+		invoicePdfTitleActive = false;
+	}
+
 	window.printInvoicePdf = function () {
+		applyInvoicePdfTitle();
 		togglePdfRenderMode(true);
 		window.print();
-		window.setTimeout(() => togglePdfRenderMode(false), 500);
+		window.setTimeout(() => {
+			togglePdfRenderMode(false);
+			restoreInvoicePageTitle();
+		}, 500);
 	};
 
-	window.addEventListener('beforeprint', () => togglePdfRenderMode(true));
-	window.addEventListener('afterprint', () => togglePdfRenderMode(false));
+	window.addEventListener('beforeprint', () => {
+		applyInvoicePdfTitle();
+		togglePdfRenderMode(true);
+	});
+	window.addEventListener('afterprint', () => {
+		togglePdfRenderMode(false);
+		restoreInvoicePageTitle();
+	});
 
   function bindTxFeeRadios() {
     const radios = document.querySelectorAll('.tx-fee-radio');

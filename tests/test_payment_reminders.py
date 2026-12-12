@@ -343,7 +343,7 @@ def test_editable_invoice_preview_and_confirmed_send(reminder_app, monkeypatch):
     assert data["recipient"] == "rechnung@example.de"
     assert data["subject"] == "Rechnung für Max"
     assert data["body"] == "Hallo Max, Deine Rechnung."
-    assert data["attachment_filename"] == "Rechnung_Spruenge_2026_Nr_7_Max_Muster.pdf"
+    assert data["attachment_filename"] == "Rechnung 2026-Sprünge #7-Max Muster.pdf"
     assert data["send_url"] == f"/billing/invoice/{invoice_id}/email/send"
     assert pdf_calls == [] and mail_calls == []
     with reminder_app.app_context():
@@ -505,7 +505,7 @@ def test_direct_invoice_email_still_uses_original_background_send(reminder_app, 
     assert len(calls) == 1
     assert calls[0]["to_email"] == "max@example.de"
     assert calls[0]["pdf_bytes"] == b"direct-pdf"
-    assert calls[0]["filename"] == "Rechnung_Spruenge_2026_Nr_7_Max_Muster.pdf"
+    assert calls[0]["filename"] == "Rechnung 2026-Sprünge #7-Max Muster.pdf"
     with reminder_app.app_context():
         invoice = db.session.get(Invoice, invoice_id)
         assert invoice.email_sent_ok
