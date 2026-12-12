@@ -4,302 +4,23 @@ import sys
 import threading
 import time
 
-# Das Statusfenster bleibt bis zum erfolgreichen HTTP-Readiness-Check sichtbar.
-_startup_notice_closed = threading.Event()
-_startup_notice_lock = threading.Lock()
-_startup_notice_hwnd = None
-_startup_notice_thread_id = None
-_startup_window_ready = threading.Event()
 
+def _signal_splash_close() -> None:
+    """Meldet der HTA-Startmeldung, dass die Anwendung bereit ist.
 
-def _show_native_notice(
-    message: str,
-    title: str = "MANIFeST OU",
-) -> None:
-    global _startup_notice_hwnd, _startup_notice_thread_id, _startup_window_ready
-    hwnd = None
-    user32 = None
-    window_icon_small = None
-    window_icon_big = None
-    if os.name != "nt":
+    ``splash.hta`` wartet auf eine Signaldatei in ``%TEMP%``; den Pfad
+    uebergibt ``start_manifest_prod.vbs`` ueber ``MANIFEST_SPLASH_SIGNAL``.
+    Ohne diese Umgebungsvariable (z. B. Entwicklungsstart ueber
+    ``start_manifest_prod.bat``) ist der Aufruf wirkungslos.
+    """
+    signal_path = os.environ.get("MANIFEST_SPLASH_SIGNAL", "").strip()
+    if not signal_path:
         return
     try:
-        import ctypes
-        from ctypes import wintypes
-        from pathlib import Path
-
-        if _startup_notice_closed.is_set():
-            return
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
-        gdiplus = ctypes.WinDLL("gdiplus", use_last_error=True)
-        kernel32.GetModuleHandleW.argtypes = (wintypes.LPCWSTR,)
-        kernel32.GetModuleHandleW.restype = wintypes.HINSTANCE
-        kernel32.GetCurrentThreadId.restype = wintypes.DWORD
-        user32.CreateWindowExW.argtypes = (
-            wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
-            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
-            wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID,
-        )
-        user32.CreateWindowExW.restype = wintypes.HWND
-        user32.GetMessageW.argtypes = (ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT)
-        user32.GetMessageW.restype = ctypes.c_int
-        user32.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
-        user32.PostMessageW.restype = wintypes.BOOL
-        user32.PostThreadMessageW.argtypes = (wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
-        user32.PostThreadMessageW.restype = wintypes.BOOL
-        user32.GetSystemMetrics.argtypes = (ctypes.c_int,)
-        user32.GetSystemMetrics.restype = ctypes.c_int
-        user32.ShowWindow.argtypes = (wintypes.HWND, ctypes.c_int)
-        user32.ShowWindow.restype = wintypes.BOOL
-        user32.UpdateWindow.argtypes = (wintypes.HWND,)
-        user32.UpdateWindow.restype = wintypes.BOOL
-        user32.IsWindow.argtypes = (wintypes.HWND,)
-        user32.IsWindow.restype = wintypes.BOOL
-        user32.DestroyWindow.argtypes = (wintypes.HWND,)
-        user32.DestroyWindow.restype = wintypes.BOOL
-        user32.TranslateMessage.argtypes = (ctypes.POINTER(wintypes.MSG),)
-        user32.TranslateMessage.restype = wintypes.BOOL
-        user32.SendMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
-        user32.SendMessageW.restype = wintypes.LPARAM
-        user32.LoadImageW.argtypes = (wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT,
-                                      ctypes.c_int, ctypes.c_int, wintypes.UINT)
-        user32.LoadImageW.restype = wintypes.HANDLE
-        user32.DestroyIcon.argtypes = (wintypes.HANDLE,)
-        user32.DestroyIcon.restype = wintypes.BOOL
-        gdi32.CreateFontW.argtypes = (
-            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
-            wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD,
-            wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.LPCWSTR,
-        )
-        gdi32.CreateFontW.restype = wintypes.HANDLE
-        gdi32.DeleteObject.argtypes = (wintypes.HANDLE,)
-        gdi32.DeleteObject.restype = wintypes.BOOL
-
-        class GdiplusStartupInput(ctypes.Structure):
-            _fields_ = [
-                ("GdiplusVersion", wintypes.UINT),
-                ("DebugEventCallback", ctypes.c_void_p),
-                ("SuppressBackgroundThread", wintypes.BOOL),
-                ("SuppressExternalCodecs", wintypes.BOOL),
-            ]
-
-        gdiplus.GdiplusStartup.argtypes = (
-            ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(GdiplusStartupInput), ctypes.c_void_p,
-        )
-        gdiplus.GdiplusStartup.restype = ctypes.c_int
-        gdiplus.GdiplusShutdown.argtypes = (ctypes.c_size_t,)
-        gdiplus.GdipCreateBitmapFromFile.argtypes = (wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_void_p))
-        gdiplus.GdipCreateBitmapFromFile.restype = ctypes.c_int
-        gdiplus.GdipCreateBitmapFromScan0.argtypes = (
-            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
-            ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
-        )
-        gdiplus.GdipCreateBitmapFromScan0.restype = ctypes.c_int
-        gdiplus.GdipGetImageGraphicsContext.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))
-        gdiplus.GdipGetImageGraphicsContext.restype = ctypes.c_int
-        gdiplus.GdipDrawImageRectI.argtypes = (
-            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
-        )
-        gdiplus.GdipDrawImageRectI.restype = ctypes.c_int
-        gdiplus.GdipDeleteGraphics.argtypes = (ctypes.c_void_p,)
-        gdiplus.GdipDisposeImage.argtypes = (ctypes.c_void_p,)
-        gdiplus.GdipCreateHBITMAPFromBitmap.argtypes = (
-            ctypes.c_void_p, ctypes.POINTER(wintypes.HANDLE), wintypes.DWORD,
-        )
-        gdiplus.GdipCreateHBITMAPFromBitmap.restype = ctypes.c_int
-        user32.DispatchMessageW.argtypes = (ctypes.POINTER(wintypes.MSG),)
-        width, height = 500, 200
-        logo_width, logo_height = 100, 102
-
-        x = max(0, (user32.GetSystemMetrics(0) - width) // 2)
-        y = max(0, (user32.GetSystemMetrics(1) - height) // 2)
-        hwnd = user32.CreateWindowExW(
-            0x00040008, "STATIC", title, 0x00C80000,  # WS_EX_APPWINDOW | WS_EX_TOPMOST | WS_CAPTION | WS_SYSMENU
-            x, y, width, height,
-            None, None, kernel32.GetModuleHandleW(None), None,
-        )
-        if not hwnd:
-            _startup_window_ready.set()
-            try:
-                import datetime
-                error_code = ctypes.get_last_error()
-                launcher_dir = os.path.dirname(os.path.abspath(
-                    globals().get("__file__") or sys.argv[0]
-                ))
-                with open(os.path.join(launcher_dir, "splash_error.log"), "a") as f:
-                    f.write(f"{datetime.datetime.now().isoformat()} CreateWindowExW FAILED\n")
-                    f.write(f"  GetLastError={error_code} (0x{error_code:08X})\n")
-                    f.write(f"  class=STATIC title={title!r}\n")
-                    f.write(f"  size={width}x{height} pos=({x},{y})\n")
-                    f.write(f"  exstyle=0x{0x00040008:08X} style=0x{0x00C80000:08X}\n")
-                    f.write("\n")
-            except Exception:
-                pass
-            return
-
-        title_label = user32.CreateWindowExW(
-            0, "STATIC", title, 0x50000000,  # WS_CHILD | WS_VISIBLE | SS_LEFT
-            148, 42, 330, 38, hwnd, None, kernel32.GetModuleHandleW(None), None,
-        )
-        status_label = user32.CreateWindowExW(
-            0, "STATIC", message, 0x50000000,  # WS_CHILD | WS_VISIBLE | SS_LEFT
-            150, 88, 328, 58, hwnd, None, kernel32.GetModuleHandleW(None), None,
-        )
-
-        title_font = gdi32.CreateFontW(-25, 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI")
-        status_font = gdi32.CreateFontW(-18, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI")
-        if title_font:
-            user32.SendMessageW(title_label, 0x0030, title_font, 1)  # WM_SETFONT
-        if status_font:
-            user32.SendMessageW(status_label, 0x0030, status_font, 1)  # WM_SETFONT
-
-        with _startup_notice_lock:
-            if _startup_notice_closed.is_set():
-                user32.DestroyWindow(hwnd)
-                return
-            _startup_notice_hwnd = hwnd
-            _startup_notice_thread_id = kernel32.GetCurrentThreadId()
-        user32.ShowWindow(hwnd, 5)  # SW_SHOW
-        user32.UpdateWindow(hwnd)
-        _startup_window_ready.set()
-
-        logo = user32.CreateWindowExW(
-            0, "STATIC", "", 0x5000000E,  # WS_CHILD | WS_VISIBLE | SS_BITMAP
-            24, 33, logo_width, logo_height, hwnd, None, kernel32.GetModuleHandleW(None), None,
-        )
-
-
-        logo_bitmap = wintypes.HANDLE()
-        gdiplus_token = ctypes.c_size_t()
-        startup_input = GdiplusStartupInput(1, None, False, False)
-        source_image = ctypes.c_void_p()
-        scaled_image = ctypes.c_void_p()
-        graphics = ctypes.c_void_p()
-        try:
-            launcher_dir = Path(os.path.dirname(os.path.abspath(
-                globals().get("__file__") or sys.argv[0]
-            )))
-            image_dir = launcher_dir / "app" / "static" / "img"
-            logo_path = image_dir / "HU_Bleistift.png"
-            if gdiplus.GdiplusStartup(ctypes.byref(gdiplus_token), ctypes.byref(startup_input), None) == 0:
-                if gdiplus.GdipCreateBitmapFromFile(str(logo_path), ctypes.byref(source_image)) == 0:
-                    if gdiplus.GdipCreateBitmapFromScan0(
-                        logo_width, logo_height, 0, 0x26200A, None, ctypes.byref(scaled_image),
-                    ) == 0 and gdiplus.GdipGetImageGraphicsContext(scaled_image, ctypes.byref(graphics)) == 0:
-                        gdiplus.GdipDrawImageRectI(
-                            graphics, source_image, 0, 0, logo_width, logo_height,
-                        )
-                        gdiplus.GdipDeleteGraphics(graphics)
-                        graphics = ctypes.c_void_p()
-                        if gdiplus.GdipCreateHBITMAPFromBitmap(
-                            scaled_image, ctypes.byref(logo_bitmap), 0xFFFFFFFF,
-                        ) == 0:
-                            user32.SendMessageW(logo, 0x0172, 0, logo_bitmap.value or 0)  # STM_SETIMAGE
-        finally:
-            if graphics:
-                gdiplus.GdipDeleteGraphics(graphics)
-            if scaled_image:
-                gdiplus.GdipDisposeImage(scaled_image)
-            if source_image:
-                gdiplus.GdipDisposeImage(source_image)
-            if gdiplus_token.value:
-                gdiplus.GdiplusShutdown(gdiplus_token)
-
-        # Fall back to the existing application icon if the PNG cannot be loaded.
-        icon_path = launcher_dir / "app" / "static" / "img" / "manifest_ou.ico"
-        window_icon_small = user32.LoadImageW(None, str(icon_path), 1, 16, 16, 0x0010)
-        window_icon_big = user32.LoadImageW(None, str(icon_path), 1, 32, 32, 0x0010)
-        if window_icon_small:
-            user32.SendMessageW(hwnd, 0x0080, 0, window_icon_small)  # WM_SETICON / ICON_SMALL
-        if window_icon_big:
-            user32.SendMessageW(hwnd, 0x0080, 1, window_icon_big)  # WM_SETICON / ICON_BIG
-        if not logo_bitmap:
-            logo_icon = user32.LoadImageW(None, str(icon_path), 1, 96, 96, 0x0010)
-            if logo_icon:
-                user32.SendMessageW(logo, 0x0170, logo_icon, 0)  # STM_SETICON
-
-        message_record = wintypes.MSG()
-        while True:
-            result = user32.GetMessageW(ctypes.byref(message_record), None, 0, 0)
-            if result <= 0:
-                break
-            user32.TranslateMessage(ctypes.byref(message_record))
-            user32.DispatchMessageW(ctypes.byref(message_record))
-    except Exception:
-        try:
-            import traceback
-            try:
-                launcher_dir = os.path.dirname(os.path.abspath(
-                    globals().get("__file__") or sys.argv[0]
-                ))
-            except Exception:
-                launcher_dir = os.getcwd()
-            with open(os.path.join(launcher_dir, "splash_error.log"), "a") as f:
-                f.write("MANIFeST OU Splash-Error:\n")
-                traceback.print_exc(file=f)
-                f.write("\n")
-        except Exception:
-            pass
-    finally:
-        if hwnd and user32:
-            try:
-                if user32.IsWindow(hwnd):
-                    user32.DestroyWindow(hwnd)
-            except Exception:
-                pass
-        if "logo_bitmap" in locals() and logo_bitmap:
-            try:
-                gdi32.DeleteObject(logo_bitmap)
-            except Exception:
-                pass
-        for icon_name in ("window_icon_small", "window_icon_big"):
-            icon = locals().get(icon_name)
-            if icon:
-                try:
-                    user32.DestroyIcon(icon)
-                except Exception:
-                    pass
-        for font_name in ("title_font", "status_font"):
-            font = locals().get(font_name)
-            if font:
-                try:
-                    gdi32.DeleteObject(font)
-                except Exception:
-                    pass
-        with _startup_notice_lock:
-            _startup_notice_hwnd = None
-            _startup_notice_thread_id = None
-_startup_window_ready = threading.Event()
-
-
-def _close_startup_notice() -> None:
-    """Closes the buttonless native status window without user input."""
-    _startup_notice_closed.set()
-    if os.name != "nt":
-        return
-    try:
-        import ctypes
-        from ctypes import wintypes
-
-        with _startup_notice_lock:
-            hwnd = _startup_notice_hwnd
-            thread_id = _startup_notice_thread_id
-        if hwnd:
-            user32 = ctypes.WinDLL("user32", use_last_error=True)
-            user32.PostMessageW.argtypes = (
-                wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM
-            )
-            user32.PostMessageW.restype = wintypes.BOOL
-            user32.PostThreadMessageW.argtypes = (
-                wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM
-            )
-            user32.PostThreadMessageW.restype = wintypes.BOOL
-            user32.PostMessageW(wintypes.HWND(hwnd), 0x0010, 0, 0)  # WM_CLOSE
-            if thread_id:
-                user32.PostThreadMessageW(thread_id, 0x0012, 0, 0)  # WM_QUIT
-    except Exception:
+        with open(signal_path, "w", encoding="utf-8") as signal_file:
+            signal_file.write(str(int(time.time())))
+    except OSError:
+        # Die Startmeldung schliesst sich spaetestens nach ihrem Timeout.
         pass
 
 
@@ -314,19 +35,6 @@ def _show_native_error(message: str, title: str = "MANIFeST OU") -> None:
     except Exception:
         pass
 
-
-if __name__ == "__main__" and os.name == "nt":
-    # Muss VOR allen schweren Imports (Flask/SQLAlchemy/App-Erstellung)
-    # erfolgen: beim allerersten Start nach der Installation (kalter
-    # Datei-/Virenscan-Cache) koennen diese Imports mehrere Sekunden dauern,
-    # bevor ueberhaupt Code danach erreicht wird. Ohne diese fruehe Meldung
-    # wirkt die App in genau diesem Moment wie "es passiert nichts".
-    threading.Thread(
-        target=_show_native_notice,
-        args=("MANIFeST OU wird gestartet\nBitte warten. Die Anwendung wird geladen.",),
-        daemon=True,
-    ).start()
-    _startup_window_ready.wait(timeout=2.0)
 
 import socket
 import logging
@@ -615,8 +323,8 @@ def wait_for_ready_and_open_browser() -> None:
         except (OSError, ValueError, urllib.error.URLError):
             ready = False
         if ready:
-            log.info("Server bereit nach Readiness-Check, schliesse Startfenster, öffne Browser")
-            _close_startup_notice()
+            log.info("Server bereit nach Readiness-Check, schliesse Startmeldung, öffne Browser")
+            _signal_splash_close()
             open_browser()
             return
         time.sleep(STARTUP_POLL_INTERVAL_SECONDS)
@@ -628,7 +336,7 @@ def wait_for_ready_and_open_browser() -> None:
     )
     # Startfenster zuerst schliessen, damit die Fehlermeldung nicht dahinter
     # oder neben einem scheinbar "noch startenden" Fenster erscheint.
-    _close_startup_notice()
+    _signal_splash_close()
     _show_native_error(
         "MANIFeST OU konnte nicht rechtzeitig gestartet werden.\n\n"
         f"Details in der Logdatei:\n{LOG_FILE}"
@@ -767,7 +475,7 @@ try:
         app = create_app(selected_database=_choose_customer_database(choice.candidates))
 except Exception as exc:
     log.exception("Anwendungsstart fehlgeschlagen")
-    _close_startup_notice()
+    _signal_splash_close()
     _show_native_error(f"MANIFeST OU konnte nicht gestartet werden.\n\n{exc}\n\nLogdatei: {LOG_FILE}")
     raise SystemExit(1) from exc
 
@@ -793,7 +501,7 @@ if __name__ == "__main__":
 
     if port_in_use(PORT):
         log.info("Server läuft bereits – öffne Browser")
-        _close_startup_notice()
+        _signal_splash_close()
         open_browser()
         sys.exit(0)
 

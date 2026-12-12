@@ -6,6 +6,7 @@ Dim entry, secretsPath, programData, installedSecretsPath
 
 Set shell = CreateObject("WScript.Shell")
 Set fso = CreateObject("Scripting.FileSystemObject")
+Randomize
 scriptDir = fso.GetParentFolderName(WScript.ScriptFullName)
 
 entryPy = scriptDir & "\manifest_launcher.py"
@@ -63,10 +64,58 @@ If Not fso.FileExists(secretsPath) Then
 	End If
 End If
 
+' Startmeldung (HTA ueber mshta.exe) VOR dem Launcher starten:
+' Der Benutzer erhaelt dadurch sofort eine Rueckmeldung, waehrend
+' Python-/Waitress-Start und Lizenzpruefung noch laufen.
+LaunchSplash
+
 shell.Run """" & activePythonw & """ """ & entry & """", 0, False
 Set shell = Nothing
 Set fso = Nothing
 
 Function GetDefaultSecretsPath()
 	GetDefaultSecretsPath = scriptDir & "\data\secrets\auth_config.json"
+End Function
+
+' Startet splash.hta ueber mshta.exe und uebergibt den Pfad der Signaldatei
+' in %TEMP%. Der Launcher schreibt diese Datei, sobald der Server bereit ist;
+' die HTA schliesst sich dann selbst (fruehestens nach 4 s, spaetestens 40 s).
+Sub LaunchSplash()
+	Dim splashPath, splashSignal, splashToken, tempDir
+	splashPath = scriptDir & "\splash.hta"
+	If Not fso.FileExists(splashPath) Then
+		Exit Sub
+	End If
+	tempDir = shell.ExpandEnvironmentStrings("%TEMP%")
+	If Trim(tempDir) = "" Then
+		Exit Sub
+	End If
+	splashToken = NewSplashToken()
+	splashSignal = tempDir & "\manifest_ou_splash_" & splashToken & ".ready"
+	shell.Environment("Process").Item("MANIFEST_SPLASH_TOKEN") = splashToken
+	shell.Environment("Process").Item("MANIFEST_SPLASH_SIGNAL") = splashSignal
+	If fso.FileExists(splashSignal) Then
+		On Error Resume Next
+		fso.DeleteFile splashSignal, True
+		On Error GoTo 0
+	End If
+	shell.Run "mshta.exe """ & splashPath & """", 1, False
+End Sub
+
+' Eindeutiges Token pro Start: Die Signaldatei kann so nicht aus einem
+' vorherigen Start stammen (kein Loeschen/Abwarten von Altlasten noetig).
+Function NewSplashToken()
+	Dim raw, index, cleaned, character
+	raw = CStr(Timer) & CStr(Int(Rnd() * 100000))
+	cleaned = ""
+	For index = 1 To Len(raw)
+		character = Mid(raw, index, 1)
+		If InStr("0123456789", character) > 0 Then
+			cleaned = cleaned & character
+		End If
+	Next
+	If cleaned = "" Then
+		cleaned = "0"
+	End If
+	NewSplashToken = cleaned
 End Function

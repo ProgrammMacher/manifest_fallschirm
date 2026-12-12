@@ -553,7 +553,7 @@ def test_manifest_launcher_uses_readiness_polling_not_fixed_sleep():
     assert "threading.Timer(1.5, open_browser)" not in launcher_text
     assert "def wait_for_ready_and_open_browser" in launcher_text
     assert "STARTUP_READY_TIMEOUT_SECONDS" in launcher_text
-    assert "_show_native_notice" in launcher_text
+    assert "_signal_splash_close" in launcher_text
     assert "_show_native_error" in launcher_text
     assert "/pwa/health" in launcher_text
     assert "LOG_FILE" in launcher_text
@@ -563,40 +563,42 @@ def _launcher_text() -> str:
     return (PROJECT_ROOT / "manifest_launcher.py").read_text(encoding="utf-8")
 
 
-def test_manifest_launcher_startup_notice_is_informational_not_a_message_box():
+def test_manifest_launcher_uses_hta_splash_instead_of_native_window():
+    """Die Win32-Splash-Loesung ist durch splash.hta (mshta.exe) ersetzt.
+    Der Launcher erzeugt kein eigenes Fenster mehr, signalisiert aber weiterhin
+    Fehler ueber den nativen Fehlerdialog."""
     launcher_text = _launcher_text()
+    assert "_show_native_notice" not in launcher_text
+    assert "_startup_notice" not in launcher_text
+    assert "_startup_window_ready" not in launcher_text
+    assert "CreateWindowExW" not in launcher_text
     assert "MessageBoxTimeoutW" not in launcher_text
-    assert "STARTUP_NOTICE_TIMEOUT_MS" not in launcher_text
-    assert '"STATIC", message' in launcher_text
-    assert "CreateWindowExW" in launcher_text
-    assert "GetMessageW" in launcher_text
-    assert "PostMessageW" in launcher_text
-    assert "Button(" not in launcher_text
+    assert "MessageBoxW" in launcher_text
+    assert "def _show_native_error" in launcher_text
 
 
-def test_manifest_launcher_closes_startup_notice_on_readiness_before_browser():
-    """Readiness -> Startfenster schliessen -> erst dann Browser oeffnen;
-    auch im Timeout-Fall muss das Startfenster vor der Fehlermeldung
-    geschlossen werden."""
+def test_manifest_launcher_signals_splash_on_readiness_before_browser():
+    """Readiness -> Signaldatei schreiben -> erst dann Browser oeffnen;
+    auch im Timeout-Fall wird die Startmeldung vor der Fehlermeldung beendet."""
     launcher_text = _launcher_text()
     body = launcher_text.split("def wait_for_ready_and_open_browser", 1)[1]
     body = body.split("# Sauberer Shutdown", 1)[0]
 
     ready_branch, timeout_branch = body.split("log.error(", 1)
     assert "/pwa/health" in ready_branch
-    assert "_close_startup_notice()" in ready_branch
-    assert ready_branch.index("_close_startup_notice()") < ready_branch.index("open_browser()")
+    assert "_signal_splash_close()" in ready_branch
+    assert ready_branch.index("_signal_splash_close()") < ready_branch.index("open_browser()")
 
-    assert "_close_startup_notice()" in timeout_branch
-    assert timeout_branch.index("_close_startup_notice()") < timeout_branch.index("_show_native_error(")
+    assert "_signal_splash_close()" in timeout_branch
+    assert timeout_branch.index("_signal_splash_close()") < timeout_branch.index("_show_native_error(")
 
 
-def test_manifest_launcher_closes_startup_notice_when_server_already_running():
+def test_manifest_launcher_signals_splash_when_server_already_running():
     launcher_text = _launcher_text()
     main_block = launcher_text.split('if __name__ == "__main__":\n    log.info', 1)[1]
     already_running = main_block.split("sys.exit(0)", 1)[0]
-    assert "_close_startup_notice()" in already_running
-    assert already_running.index("_close_startup_notice()") < already_running.index("open_browser()")
+    assert "_signal_splash_close()" in already_running
+    assert already_running.index("_signal_splash_close()") < already_running.index("open_browser()")
 
 
 def test_launcher_migration_notice_is_not_triggered_by_database_warnings():
@@ -626,59 +628,44 @@ def test_startup_migration_notice_uses_programdata_marker_not_new_db_table():
     assert "CREATE TABLE" not in notice_text
 
 
-def _load_launcher_notice_helpers() -> dict:
-    """Fuehrt nur den Kopfteil von manifest_launcher.py (Startfenster-Helfer)
-    aus; der Rest des Launchers (Secrets, Lizenz, create_app) wird nicht
-    importiert."""
+def _load_launcher_header_helpers() -> dict:
+    """Fuehrt nur den Modulkopf von manifest_launcher.py aus (Imports und
+    Signal-/Fehlerhelfer); der uebrige Launcher (Secrets, Lizenz,
+    create_app) wird nicht importiert."""
     source = _launcher_text()
-    head = source.split('if __name__ == "__main__" and os.name == "nt":', 1)[0]
-    namespace: dict = {"__name__": "launcher_head"}
-    exec(compile(head, "manifest_launcher_head", "exec"), namespace)
+    header = source.split("import socket", 1)[0]
+    namespace: dict = {"__name__": "launcher_header"}
+    exec(compile(header, "manifest_launcher_header", "exec"), namespace)
     return namespace
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Native Windows status window")
-def test_startup_notice_stays_open_until_closed_programmatically():
-    import threading
-    import time
+def test_signal_splash_close_writes_signal_file(tmp_path, monkeypatch):
+    namespace = _load_launcher_header_helpers()
+    signal_path = tmp_path / "manifest_ou_splash_123456.ready"
+    monkeypatch.setenv("MANIFEST_SPLASH_SIGNAL", str(signal_path))
 
-    ns = _load_launcher_notice_helpers()
-    thread = threading.Thread(
-        target=ns["_show_native_notice"],
-        args=("MANIFeST OU Test-Startfenster", "MANIFeST OU"),
-        daemon=True,
+    namespace["_signal_splash_close"]()
+
+    assert signal_path.is_file()
+
+
+def test_signal_splash_close_is_noop_without_configured_signal(tmp_path, monkeypatch):
+    namespace = _load_launcher_header_helpers()
+    monkeypatch.delenv("MANIFEST_SPLASH_SIGNAL", raising=False)
+
+    namespace["_signal_splash_close"]()
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_signal_splash_close_ignores_unwritable_signal_path(tmp_path, monkeypatch):
+    namespace = _load_launcher_header_helpers()
+    monkeypatch.setenv(
+        "MANIFEST_SPLASH_SIGNAL", str(tmp_path / "fehlt" / "manifest_ou_splash.ready")
     )
-    thread.start()
 
-    time.sleep(1.0)
-    still_open = thread.is_alive()
-    ns["_close_startup_notice"]()
-    thread.join(timeout=5)
-
-    try:
-        assert still_open, "Statusfenster wurde vor dem Ready-Signal geschlossen"
-        assert not thread.is_alive(), "Startfenster wurde nicht programmatisch geschlossen"
-    finally:
-        ns["_close_startup_notice"]()
-
-
-@pytest.mark.skipif(os.name != "nt", reason="Native Windows status window")
-def test_close_startup_notice_before_window_exists_is_safe_and_prevents_window():
-    import threading
-
-    ns = _load_launcher_notice_helpers()
-
-    # Server ist "bereits bereit", bevor das Fenster erscheint.
-    ns["_close_startup_notice"]()
-
-    thread = threading.Thread(
-        target=ns["_show_native_notice"],
-        args=("MANIFeST OU Test-Startfenster", "MANIFeST OU"),
-        daemon=True,
-    )
-    thread.start()
-    thread.join(timeout=3)
-    assert not thread.is_alive(), "Fenster darf nach 'bereit' nicht mehr erscheinen"
+    # Fehlender Zielordner darf den Start nicht verhindern.
+    namespace["_signal_splash_close"]()
 
 
 

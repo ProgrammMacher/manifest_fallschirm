@@ -100,6 +100,7 @@ $includeDirs = @(
 $includeFiles = @(
     'start_manifest_prod.bat',
     'start_manifest_prod.vbs',
+    'splash.hta',
     'manifest_launcher.py',
     'requirements.txt',
     'error_response.html'

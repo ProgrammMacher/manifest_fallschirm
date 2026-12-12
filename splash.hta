@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+<title>MANIFeST OU</title>
+<hta:application
+  id="splashApp"
+  applicationname="MANIFeST OU Startmeldung"
+  singleinstance="yes"
+  icon="app/static/img/manifest_ou.ico"
+  border="thin"
+  caption="yes"
+  sysmenu="no"
+  contextmenu="no"
+  selection="no"
+  navigable="no"
+  scroll="no"
+  maximizebutton="no"
+  minimizebutton="no"
+  showintaskbar="yes"
+  windowstate="normal"
+/>
+<script type="text/javascript">
+var SPLASH_WINDOW_WIDTH = 600;
+var SPLASH_WINDOW_HEIGHT = 320;
+(function () {
+  "use strict";
+  try {
+    window.resizeTo(SPLASH_WINDOW_WIDTH, SPLASH_WINDOW_HEIGHT);
+    var screenLeftEdge = (typeof screen.availLeft === "number" && !isNaN(screen.availLeft)) ? screen.availLeft : 0;
+    var screenTopEdge = (typeof screen.availTop === "number" && !isNaN(screen.availTop)) ? screen.availTop : 0;
+    var left = screenLeftEdge + Math.round((screen.availWidth - SPLASH_WINDOW_WIDTH) / 2);
+    var top = screenTopEdge + Math.round((screen.availHeight - SPLASH_WINDOW_HEIGHT) / 2);
+    window.moveTo(Math.max(screenLeftEdge, left), Math.max(screenTopEdge, top));
+  } catch (layoutError) {
+  }
+}());
+</script>
+<style type="text/css">
+  html, body {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background: #ffffff;
+    color: #1f1f1f;
+    font-family: "Segoe UI", Tahoma, Arial, sans-serif;
+    cursor: default;
+  }
+  #brandBar {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 6px;
+    background: #d60000;
+    font-size: 0;
+    line-height: 0;
+  }
+  #layout {
+    width: 100%;
+    height: 100%;
+    border-collapse: collapse;
+  }
+  #layout td {
+    vertical-align: middle;
+  }
+  #logoCell {
+    width: 200px;
+    padding: 18px 6px 18px 26px;
+    text-align: center;
+  }
+  #splashLogo {
+    width: 148px;
+    height: 151px;
+    border: 0;
+  }
+  #textCell {
+    padding: 18px 26px 18px 8px;
+  }
+  #appName {
+    font-size: 27px;
+    font-weight: bold;
+    letter-spacing: 1px;
+    color: #111111;
+  }
+  #rule {
+    width: 64px;
+    height: 4px;
+    background: #d60000;
+    font-size: 0;
+    line-height: 0;
+    margin: 8px 0 14px 0;
+  }
+  #headline {
+    font-size: 16px;
+    font-weight: bold;
+    color: #1f1f1f;
+  }
+  #hint {
+    font-size: 13px;
+    color: #555555;
+    margin-top: 7px;
+  }
+  #progressTrack {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    width: 100%;
+    height: 5px;
+    background: #ececec;
+    font-size: 0;
+    line-height: 0;
+  }
+  #progressBar {
+    position: absolute;
+    left: -32%;
+    top: 0;
+    width: 32%;
+    height: 5px;
+    background: #d60000;
+    font-size: 0;
+    line-height: 0;
+  }
+</style>
+</head>
+<body onload="Splash.init()">
+<div id="brandBar"></div>
+<table id="layout" cellpadding="0" cellspacing="0" border="0">
+  <tr>
+    <td id="logoCell"><img id="splashLogo" src="app/static/img/HU_Bleistift.png" width="148" height="151" alt="MANIFeST OU"></td>
+    <td id="textCell">
+      <div id="appName">MANIFeST OU</div>
+      <div id="rule"></div>
+      <div id="headline">MANIFeST OU wird gestartet</div>
+      <div id="hint">Bitte warten. Die Anwendung wird geladen.</div>
+    </td>
+  </tr>
+</table>
+<div id="progressTrack"><div id="progressBar"></div></div>
+<script type="text/javascript">
+var Splash = (function () {
+  "use strict";
+
+  var MIN_VISIBLE_MS = 4000;
+  var MAX_VISIBLE_MS = 40000;
+  var POLL_INTERVAL_MS = 100;
+  var FRONT_INTERVAL_MS = 500;
+  var FRONT_UNTIL_MS = 5000;
+  var PROGRESS_INTERVAL_MS = 30;
+  var WINDOW_WIDTH = SPLASH_WINDOW_WIDTH;
+  var WINDOW_HEIGHT = SPLASH_WINDOW_HEIGHT;
+
+  var shell = null;
+  var fileSystem = null;
+  var signalPath = "";
+  var startTime = 0;
+  var pollTimer = null;
+  var frontTimer = null;
+  var progressTimer = null;
+  var progressPosition = -32;
+  var closed = false;
+
+  function centerWindow() {
+    try {
+      window.resizeTo(WINDOW_WIDTH, WINDOW_HEIGHT);
+    } catch (resizeError) {
+    }
+  }
+
+  function resolveSignalPath() {
+    try {
+      shell = new ActiveXObject("WScript.Shell");
+      var configured = shell.Environment("Process").Item("MANIFEST_SPLASH_SIGNAL");
+      if (configured) {
+        return String(configured);
+      }
+      var token = shell.Environment("Process").Item("MANIFEST_SPLASH_TOKEN");
+      var tempDir = shell.ExpandEnvironmentStrings("%TEMP%");
+      if (tempDir && token) {
+        return tempDir + "\\manifest_ou_splash_" + String(token) + ".ready";
+      }
+    } catch (shellError) {
+      shell = null;
+    }
+    return "";
+  }
+
+  function signalExists() {
+    if (!signalPath || !fileSystem) {
+      return false;
+    }
+    try {
+      return fileSystem.FileExists(signalPath);
+    } catch (fileError) {
+      return false;
+    }
+  }
+
+  function removeSignal() {
+    if (!signalPath || !fileSystem) {
+      return;
+    }
+    try {
+      if (fileSystem.FileExists(signalPath)) {
+        fileSystem.DeleteFile(signalPath, true);
+      }
+    } catch (deleteError) {
+    }
+  }
+
+  function clearTimers() {
+    if (pollTimer !== null) {
+      window.clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    if (frontTimer !== null) {
+      window.clearInterval(frontTimer);
+      frontTimer = null;
+    }
+    if (progressTimer !== null) {
+      window.clearInterval(progressTimer);
+      progressTimer = null;
+    }
+  }
+
+  function bringToFront() {
+    try {
+      window.focus();
+    } catch (focusError) {
+    }
+  }
+
+  function stopBringToFront() {
+    if (frontTimer !== null) {
+      window.clearInterval(frontTimer);
+      frontTimer = null;
+    }
+  }
+
+  function moveProgress() {
+    var bar = document.getElementById("progressBar");
+    if (!bar) {
+      return;
+    }
+    progressPosition += 1.2;
+    if (progressPosition > 100) {
+      progressPosition = -32;
+    }
+    bar.style.left = progressPosition + "%";
+  }
+
+  function closeSplash() {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    clearTimers();
+    removeSignal();
+    try {
+      window.close();
+    } catch (closeError) {
+    }
+  }
+
+  function poll() {
+    if (closed) {
+      return;
+    }
+    var elapsed = (new Date()).getTime() - startTime;
+    if (elapsed < MIN_VISIBLE_MS) {
+      return;
+    }
+    if (elapsed >= MAX_VISIBLE_MS || signalExists()) {
+      closeSplash();
+    }
+  }
+
+  function init() {
+    centerWindow();
+    startTime = (new Date()).getTime();
+    try {
+      fileSystem = new ActiveXObject("Scripting.FileSystemObject");
+    } catch (fileSystemError) {
+      fileSystem = null;
+    }
+    signalPath = resolveSignalPath();
+    moveProgress();
+    progressTimer = window.setInterval(moveProgress, PROGRESS_INTERVAL_MS);
+    bringToFront();
+    frontTimer = window.setInterval(bringToFront, FRONT_INTERVAL_MS);
+    window.setTimeout(stopBringToFront, FRONT_UNTIL_MS);
+    pollTimer = window.setInterval(poll, POLL_INTERVAL_MS);
+  }
+
+  return {
+    init: init
+  };
+}());
+</script>
+</body>
+</html>

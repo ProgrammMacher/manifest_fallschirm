@@ -87,6 +87,7 @@ function Assert-InstallerStageSafe {
         'runtime\gtk\bin\libcairo-2.dll',
         'start_manifest_prod.bat',
         'start_manifest_prod.vbs',
+        'splash.hta',
         'tools\license\install_runtime_secrets.py',
         'tools\license\provision_runtime_secrets.py',
         'tools\pin_taskbar.ps1',

@@ -49,6 +49,7 @@ def _project(tmp_path: Path, *, packed_version: str = "1.2") -> Path:
         r"app\routes\load.py",
         r"start_manifest_prod.bat",
         r"start_manifest_prod.vbs",
+        r"splash.hta",
     ):
         _write(project, source, (ROOT / source).read_bytes())
     _write(project, r"tools\license\install_runtime_secrets.py")
@@ -66,6 +67,7 @@ def _project(tmp_path: Path, *, packed_version: str = "1.2") -> Path:
     for name in ("manifest_launcher.py", r"app\__init__.py", r"app\routes\load.py", "start_manifest_prod.bat"):
         _write(stage, name, (project / name).read_bytes())
     _write(stage, "start_manifest_prod.vbs", (project / "start_manifest_prod.vbs").read_bytes())
+    _write(stage, "splash.hta", (project / "splash.hta").read_bytes())
     prepare_stage(stage)
     for name in ("manifest_launcher.py", r"app\__init__.py", r"app\routes\load.py"):
         source = stage / name

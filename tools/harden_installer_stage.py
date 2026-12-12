@@ -372,13 +372,19 @@ def verify_stage(stage: Path, project: Path, installer: bool, native: bool = Fal
         if provisioner.read_bytes() != (project / "installer/inno/provision_runtime_secrets.py").read_bytes():
             raise ValueError("Unverified installer secrets provisioner")
 
+    splash_path = stage / "splash.hta"
+    if splash_path.is_file() and splash_path.read_text(encoding="utf-8") != (
+        project / "splash.hta"
+    ).read_text(encoding="utf-8"):
+        raise ValueError("Unverified HTA splash")
+
     allowed_tools = {
         "tools/license/install_runtime_secrets.py",
         "tools/license/provision_runtime_secrets.py",
         "tools/pin_taskbar.ps1",
     } if installer else set()
     allowed_root_scripts = {"manifest_launcher.exe" if native else "manifest_launcher.pyc",
-                            "start_manifest_prod.bat", "start_manifest_prod.vbs"}
+                            "start_manifest_prod.bat", "start_manifest_prod.vbs", "splash.hta"}
     allowed_root_files = allowed_root_scripts | {
         "requirements.txt", "error_response.html", "offline_compiled_installer_contents.txt",
         "native-build-manifest.json" if native else ""
