@@ -594,11 +594,23 @@ def test_manifest_launcher_signals_splash_on_readiness_before_browser():
 
 
 def test_manifest_launcher_signals_splash_when_server_already_running():
+    """Splash wird geschlossen, bevor an die bestehende Instanz übergeben wird."""
     launcher_text = _launcher_text()
-    main_block = launcher_text.split('if __name__ == "__main__":\n    log.info', 1)[1]
-    already_running = main_block.split("sys.exit(0)", 1)[0]
-    assert "_signal_splash_close()" in already_running
-    assert already_running.index("_signal_splash_close()") < already_running.index("open_browser()")
+
+    guard_block = launcher_text.split("# Single-Instance-Schutz", 1)[1]
+    guard_block = guard_block.split("except SystemExit:", 1)[0]
+    assert "_signal_splash_close()" in guard_block
+    assert "handoff_to_existing_instance(" in guard_block
+    assert guard_block.index("_signal_splash_close()") < guard_block.index(
+        "handoff_to_existing_instance("
+    )
+
+    main_block = launcher_text.split('if __name__ == "__main__":', 1)[1]
+    port_block = main_block.split("sys.exit(_handoff_exit_code)", 1)[0]
+    assert "_signal_splash_close()" in port_block
+    assert port_block.index("_signal_splash_close()") < port_block.index(
+        "handoff_to_existing_instance("
+    )
 
 
 def test_launcher_migration_notice_is_not_triggered_by_database_warnings():

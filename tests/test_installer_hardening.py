@@ -117,7 +117,26 @@ module("app.security.license").validate_license_key = validate
 helpers = module("app.helpers")
 helpers.__path__ = []
 module("app.helpers.runtime_control").should_shutdown = lambda **kwargs: (False, "")
-runpy.run_path(sys.argv[1])
+
+class _NoopGuard:
+    name = "test-mutex"
+    acquired = True
+    def acquire(self):
+        return True
+    def describe_existing(self):
+        return "test"
+    def release(self):
+        pass
+
+single = module("app.helpers.single_instance")
+single.acquire_instance_guard = lambda scope=None: _NoopGuard()
+single.handoff_to_existing_instance = lambda *args, **kwargs: 0
+single.is_manifest_health_ok = lambda *args, **kwargs: True
+
+try:
+    runpy.run_path(sys.argv[1])
+except SystemExit:
+    pass
 print(os.environ["MANIFEST_ENV"], os.environ["FLASK_DEBUG"], len(calls))
 """
     env = os.environ.copy()
@@ -143,11 +162,27 @@ print(os.environ["MANIFEST_ENV"], os.environ["FLASK_DEBUG"], len(calls))
 @pytest.mark.parametrize("case", ["valid", "wrong-machine", "expired", "bad-signature"])
 def test_packaged_launcher_checks_signed_license(production_stage: Path, tmp_path: Path, case: str):
     script = """
-import base64, datetime as dt, json, os, runpy, sys
+import base64, datetime as dt, json, os, runpy, sys, types
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import app
 import app.security.hardware_fingerprint as hardware
 import app.security.license as licensing
+
+class _NoopGuard:
+    name = "test-mutex"
+    acquired = True
+    def acquire(self):
+        return True
+    def describe_existing(self):
+        return "test"
+    def release(self):
+        pass
+
+single = types.ModuleType("app.helpers.single_instance")
+single.acquire_instance_guard = lambda scope=None: _NoopGuard()
+single.handoff_to_existing_instance = lambda *args, **kwargs: 0
+single.is_manifest_health_ok = lambda *args, **kwargs: True
+sys.modules["app.helpers.single_instance"] = single
 
 private_key = Ed25519PrivateKey.generate()
 licensing.load_public_key = lambda: private_key.public_key()
@@ -170,10 +205,16 @@ with open(os.environ["MANIFEST_SECRETS_PATH"], "w", encoding="utf-8") as file:
     json.dump({"runtime_state_key": "test-key", "admin_password_hash": "test-hash",
                "license_key": license_key}, file)
 app.create_app = lambda: None
+rejected = None
 try:
     runpy.run_path(sys.argv[1])
 except RuntimeError as error:
-    print("REJECTED:", error)
+    rejected = error
+except SystemExit:
+    # Der Port-Check kann den Prozess regulär beenden (Port bereits belegt).
+    pass
+if rejected is not None:
+    print("REJECTED:", rejected)
 else:
     print("ACCEPTED:", os.environ["MANIFEST_ENV"])
 """

@@ -54,6 +54,11 @@ from waitress import serve
 from app.security.credentials import get_default_secrets_path, get_runtime_home_dir, random_secret_key
 from app.security.hardware_fingerprint import get_machine_fingerprint
 from app.security.license import validate_license_key
+from app.helpers.single_instance import (
+    acquire_instance_guard,
+    handoff_to_existing_instance,
+    is_manifest_health_ok,
+)
 
 # ------------------------------------------------------------
 # Konfiguration
@@ -61,6 +66,7 @@ from app.security.license import validate_license_key
 HOST = "0.0.0.0"
 PORT = 5000
 OPEN_URL = f"http://localhost:5000/pwa"
+HEALTH_URL = f"http://127.0.0.1:5000/pwa/health"
 THREADS = 6
 # 0 disables inactivity auto-shutdown so standby/long idle does not kill the server.
 def _read_positive_int_env(name: str, default: int) -> int:
@@ -90,6 +96,75 @@ try:
 except (OSError, PermissionError):
     LOG_DIR = _runtime_log_dir
 LOG_FILE = os.path.join(LOG_DIR, "manifest_launcher.log")
+
+# ------------------------------------------------------------
+# Logging (Datei, kein Fenster)
+# Muss VOR dem Single-Instance-Guard laufen, damit auch der
+# Zweitstart-/Handoff-Pfad protokolliert wird.
+# ------------------------------------------------------------
+os.makedirs(LOG_DIR, exist_ok=True, mode=0o777)
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+    handlers=[logging.FileHandler(LOG_FILE, encoding="utf-8")]
+)
+log = logging.getLogger("manifest-launcher")
+
+# ------------------------------------------------------------
+# Single-Instance-Schutz
+# Muss VOR _apply_runtime_secrets(), create_app(), DB-Backup,
+# Migrationen und waitress.serve() entschieden sein. Ein
+# Zweitstart darf keine Secrets/DB-Aktivität auslösen.
+# ------------------------------------------------------------
+try:
+    _instance_guard = acquire_instance_guard(get_runtime_home_dir())
+    if not _instance_guard.acquire():
+        # Ein gerade hart beendeter Vorgänger kann sein Mutex-Handle fuer wenige
+        # Millisekunden noch halten. Nur wenn keine MANIFeST-Instanz antwortet,
+        # kurz auf die Freigabe warten (kein DB-/Secret-Zugriff in dieser Zeit).
+        if not is_manifest_health_ok(HEALTH_URL, timeout=0.5):
+            log.info(
+                "Mutex belegt, aber keine MANIFeST-Antwort – prüfe auf gerade beendeten Vorgänger"
+            )
+            _retry_deadline = time.monotonic() + 2.0
+            while time.monotonic() < _retry_deadline:
+                time.sleep(0.25)
+                _candidate_guard = acquire_instance_guard(get_runtime_home_dir())
+                if _candidate_guard.acquire():
+                    _instance_guard = _candidate_guard
+                    break
+    if not _instance_guard.acquired:
+        log.info(
+            "Bestehende MANIFeST-Instanz erkannt (%s, PID %s) – kein Start",
+            _instance_guard.describe_existing(),
+            os.getpid(),
+        )
+        _signal_splash_close()
+        _handoff_exit_code = handoff_to_existing_instance(OPEN_URL, HEALTH_URL)
+        if _handoff_exit_code == 0:
+            log.info("Handoff durchgeführt: Browser auf bestehende Instanz geöffnet")
+        else:
+            log.error(
+                "Handoff fehlgeschlagen: bestehende Instanz antwortet nicht (Exit %s)",
+                _handoff_exit_code,
+            )
+        sys.exit(_handoff_exit_code)
+    log.info(
+        "Single-Instance-Mutex erhalten (%s) – Start freigegeben (PID %s, EXE %s)",
+        _instance_guard.name,
+        os.getpid(),
+        sys.argv[0],
+    )
+except SystemExit:
+    raise
+except Exception as exc:
+    log.exception("Single-Instance-Guard konnte nicht initialisiert werden")
+    _show_native_error(
+        "MANIFeST OU konnte den Single-Instance-Schutz nicht initialisieren.\n\n"
+        f"{exc}\n\nLogdatei: {LOG_FILE}"
+    )
+    sys.exit(4)
+
 
 # ------------------------------------------------------------
 # Umgebung (Produktiv)
@@ -265,18 +340,7 @@ else:
     print("[DEV] Lizenz- und Secrets-Prüfung übersprungen (MANIFEST_ENV=dev)", flush=True)
 
 # ------------------------------------------------------------
-# Logging (Datei, kein Fenster)
-# ------------------------------------------------------------
-os.makedirs(LOG_DIR, exist_ok=True, mode=0o777)
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
-    handlers=[logging.FileHandler(LOG_FILE, encoding="utf-8")]
-)
-log = logging.getLogger("manifest-launcher")
-
-# ------------------------------------------------------------
-# Port-Check (Doppelstart verhindern)
+# Port-Check (sekundäre Prüfung; der Mutex ist die eigentliche Sperre)
 # ------------------------------------------------------------
 def port_in_use(port: int) -> bool:
     with closing(socket.socket(socket.AF_INET, socket.SOCK_STREAM)) as s:
@@ -490,6 +554,7 @@ def watchdog_loop():
         )
         if shutdown:
             log.info("Watchdog beendet Waitress: %s", reason)
+            _instance_guard.release()
             os._exit(0)
         time.sleep(1.0)
 
@@ -500,13 +565,42 @@ if __name__ == "__main__":
     log.info("MANIFeST OU – Produktivstart")
 
     if port_in_use(PORT):
-        log.info("Server läuft bereits – öffne Browser")
+        log.info("Port %s ist belegt – prüfe bestehende MANIFeST-Instanz", PORT)
         _signal_splash_close()
-        open_browser()
-        sys.exit(0)
+        if is_manifest_health_ok(HEALTH_URL):
+            _handoff_exit_code = handoff_to_existing_instance(OPEN_URL, HEALTH_URL)
+            if _handoff_exit_code == 0:
+                log.info("Handoff durchgeführt: Browser auf bestehende MANIFeST-Instanz geöffnet")
+            else:
+                log.error(
+                    "Handoff fehlgeschlagen: bestehende MANIFeST-Instanz antwortet nicht (Exit %s)",
+                    _handoff_exit_code,
+                )
+        else:
+            _handoff_exit_code = 2
+            log.error(
+                "Port %s ist belegt, aber keine MANIFeST-Instanz antwortet – Start abgebrochen",
+                PORT,
+            )
+            _show_native_error(
+                f"Port {PORT} ist bereits durch ein anderes Programm belegt.\n\n"
+                "Bitte das andere Programm beenden oder den Rechner neu starten.\n\n"
+                f"Logdatei: {LOG_FILE}"
+            )
+        _instance_guard.release()
+        sys.exit(_handoff_exit_code)
 
     threading.Thread(target=watchdog_loop, daemon=True).start()
     threading.Thread(target=wait_for_ready_and_open_browser, daemon=True).start()
 
     log.info("Starte Waitress auf %s:%s", HOST, PORT)
-    serve(app, host=HOST, port=PORT, threads=THREADS)
+    try:
+        serve(app, host=HOST, port=PORT, threads=THREADS)
+    except OSError as exc:
+        log.exception("Waitress konnte Port %s nicht binden", PORT)
+        _show_native_error(
+            f"MANIFeST OU konnte Port {PORT} nicht belegen.\n\n{exc}\n\nLogdatei: {LOG_FILE}"
+        )
+        sys.exit(3)
+    finally:
+        _instance_guard.release()
