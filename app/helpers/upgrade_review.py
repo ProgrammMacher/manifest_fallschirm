@@ -85,6 +85,11 @@ def select_database_path(project_root: str, runtime_home: str, data_dir: str,
         if alternatives:
             raise DatabaseChoiceRequired(alternatives)
         return str(selected)
+    # Ohne explizite Vorgabe hat die Standarddatenbank (ProgramData/data/manifest.db)
+    # Vorrang vor gefundenen Alt-/Projekt-Datenbanken.
+    standard_path = (Path(data_dir) / "manifest.db").resolve()
+    if standard_path.is_file():
+        return str(standard_path)
     if len(candidates) > 1:
         raise DatabaseChoiceRequired(candidates)
     if candidates:

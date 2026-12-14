@@ -143,6 +143,7 @@ var Splash = (function () {
   "use strict";
 
   var MIN_VISIBLE_MS = 4000;
+  var HANDOFF_MIN_VISIBLE_MS = 1500;
   var MAX_VISIBLE_MS = 40000;
   var POLL_INTERVAL_MS = 100;
   var FRONT_INTERVAL_MS = 500;
@@ -154,6 +155,8 @@ var Splash = (function () {
   var shell = null;
   var fileSystem = null;
   var signalPath = "";
+  var handoffPath = "";
+  var handoffShown = false;
   var startTime = 0;
   var pollTimer = null;
   var frontTimer = null;
@@ -197,6 +200,29 @@ var Splash = (function () {
     }
   }
 
+  function handoffExists() {
+    if (!handoffPath || !fileSystem) {
+      return false;
+    }
+    try {
+      return fileSystem.FileExists(handoffPath);
+    } catch (fileError) {
+      return false;
+    }
+  }
+
+  function applyHandoffMessage() {
+    var headline = document.getElementById("headline");
+    var hint = document.getElementById("hint");
+    if (headline) {
+      headline.textContent = "MANIFeST OU läuft bereits";
+    }
+    if (hint) {
+      hint.textContent = "Es wird ein weiterer Browser-Tab geöffnet.";
+    }
+    stopBringToFront();
+  }
+
   function removeSignal() {
     if (!signalPath || !fileSystem) {
       return;
@@ -204,6 +230,9 @@ var Splash = (function () {
     try {
       if (fileSystem.FileExists(signalPath)) {
         fileSystem.DeleteFile(signalPath, true);
+      }
+      if (handoffPath && fileSystem.FileExists(handoffPath)) {
+        fileSystem.DeleteFile(handoffPath, true);
       }
     } catch (deleteError) {
     }
@@ -267,11 +296,16 @@ var Splash = (function () {
     if (closed) {
       return;
     }
+    if (!handoffShown && handoffExists()) {
+      handoffShown = true;
+      applyHandoffMessage();
+    }
     var elapsed = (new Date()).getTime() - startTime;
-    if (elapsed < MIN_VISIBLE_MS) {
+    var minimumVisible = handoffShown ? HANDOFF_MIN_VISIBLE_MS : MIN_VISIBLE_MS;
+    if (elapsed < minimumVisible) {
       return;
     }
-    if (elapsed >= MAX_VISIBLE_MS || signalExists()) {
+    if (handoffShown || elapsed >= MAX_VISIBLE_MS || signalExists()) {
       closeSplash();
     }
   }
@@ -285,6 +319,7 @@ var Splash = (function () {
       fileSystem = null;
     }
     signalPath = resolveSignalPath();
+    handoffPath = signalPath ? signalPath + ".handoff" : "";
     moveProgress();
     progressTimer = window.setInterval(moveProgress, PROGRESS_INTERVAL_MS);
     bringToFront();

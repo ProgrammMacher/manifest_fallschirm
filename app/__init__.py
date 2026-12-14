@@ -251,6 +251,7 @@ def create_app(*, selected_database: str | None = None, project_development: boo
         MANIFEST_LICENSE_TIER=os.environ.get("MANIFEST_LICENSE_TIER", "Unbekannt"),
         MANIFEST_LICENSE_EXPIRES_AT=os.environ.get("MANIFEST_LICENSE_EXPIRES_AT", ""),
         MANIFEST_LICENSE_CUSTOMER=os.environ.get("MANIFEST_LICENSE_CUSTOMER", ""),
+        SERVER_STARTED_AT=now_local(),
     )
 
     # ---------------------------------------------------------
@@ -428,6 +429,10 @@ def create_app(*, selected_database: str | None = None, project_development: boo
     # Tabellen erzeugen (DEV)
     # ---------------------------------------------------------
     auto_create_db = os.environ.get("MANIFEST_AUTO_CREATE_DB", "1").lower() not in ("0", "false", "no")
+    if database_was_missing and not project_development and db_path != ":memory:":
+        from app.helpers.database_creation_guard import confirm_create_missing_database
+
+        confirm_create_missing_database(db_path)
     with app.app_context():
         if not database_was_missing:
             from app.helpers.db_migrations import run_safe_startup_migrations
@@ -621,6 +626,27 @@ def create_app(*, selected_database: str | None = None, project_development: boo
             "manifest_license_expires_at": exp_display,
             "manifest_license_customer": app.config.get("MANIFEST_LICENSE_CUSTOMER", ""),
             "manifest_is_dev": is_dev_mode,
+        }
+
+    # ---------------------------------------------------------
+    # Context-Processor: laufende Instanz / aktive Datenbank
+    # ---------------------------------------------------------
+    @app.context_processor
+    def inject_runtime_status():
+        from app.helpers.database_status import active_database_info
+
+        database_info = active_database_info(
+            app.config.get("DATABASE_PATH", ""),
+            app.config.get("MANIFEST_ENV", ""),
+        )
+        started_at = app.config.get("SERVER_STARTED_AT")
+        try:
+            started_display = started_at.strftime("%d.%m.%Y %H:%M")
+        except Exception:
+            started_display = "unbekannt"
+        return {
+            "database_status": database_info,
+            "server_started_display": started_display,
         }
 
     # ---------------------------------------------------------

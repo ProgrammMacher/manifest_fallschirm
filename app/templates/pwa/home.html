@@ -171,11 +171,12 @@
     <div class="col-4 col-sm-3 col-md-3 col-lg-2 text-center">
       <a href="#"
          id="pwaShutdownTile"
+         title="Beendet den lokalen MANIFeST-Server für alle geöffneten Tabs"
          class="text-decoration-none d-block app-tile">
         <div class="app-icon ios-icon tile-logout">
           <i class="bi bi-power"></i>
         </div>
-        <div class="app-label mt-2">Beenden</div>
+        <div class="app-label mt-2">Anwendung beenden</div>
       </a>
     </div>
 
@@ -207,7 +208,11 @@
 
     tile.addEventListener("click", async function (event) {
       event.preventDefault();
-      const confirmed = window.confirm("Anwendung inkl. Waitress jetzt beenden?");
+      const confirmed = window.confirm(
+        "Der lokale MANIFeST-Server wird beendet.\n\n"
+        + "Alle geöffneten Browser-Tabs verlieren die Verbindung.\n\n"
+        + "Fortfahren?"
+      );
       if (!confirmed) return;
 
       try {
@@ -223,14 +228,21 @@
           return;
         }
 
-        document.body.innerHTML = ""
-          + "<div style='display:flex;min-height:100vh;align-items:center;justify-content:center;background:#111;color:#fff;font-family:system-ui,sans-serif;padding:24px;'>"
-          + "  <div style='max-width:640px;text-align:center;'>"
-          + "    <div style='font-size:56px;line-height:1;margin-bottom:12px;'>⏻</div>"
-          + "    <h1 style='margin:0 0 8px 0;'>Anwendung beendet</h1>"
-          + "    <p style='margin:0;opacity:.85;'>Waitress wurde beendet. Du kannst den Browser schließen.</p>"
-          + "  </div>"
-          + "</div>";
+        if (typeof window.manifestServerShutdown === "function") {
+          window.manifestServerShutdown(
+            "Der MANIFeST-Server wurde beendet. Alle Browser-Tabs sind nicht mehr verbunden."
+            + " Du kannst den Browser schließen oder die Anwendung über das Desktop-Symbol neu starten."
+          );
+        } else {
+          document.body.innerHTML = ""
+            + "<div style='display:flex;min-height:100vh;align-items:center;justify-content:center;background:#111;color:#fff;font-family:system-ui,sans-serif;padding:24px;'>"
+            + "  <div style='max-width:640px;text-align:center;'>"
+            + "    <div style='font-size:56px;line-height:1;margin-bottom:12px;'>⏻</div>"
+            + "    <h1 style='margin:0 0 8px 0;'>Server beendet</h1>"
+            + "    <p style='margin:0;opacity:.85;'>Der MANIFeST-Server wurde beendet. Du kannst den Browser schließen.</p>"
+            + "  </div>"
+            + "</div>";
+        }
       } catch (err) {
         alert("Fehler beim Beenden: " + err.message);
       }

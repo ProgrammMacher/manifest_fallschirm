@@ -12,6 +12,45 @@
     </div>
   </div>
 
+  {% if db_info is defined and db_info %}
+  <!-- AKTIVE DATENBANK -->
+  <div class="card shadow-sm mb-4 border-{{ db_info.tone }}">
+    <div class="card-body">
+      <h2 class="h5 mb-3">
+        <i class="bi bi-hdd-stack"></i> Aktive Datenbank
+      </h2>
+      <div class="text-muted mb-1">Aktive Datenbank:</div>
+      <div class="fs-6 mb-2"><code class="user-select-all text-break">{{ db_info.path }}</code></div>
+      <div>
+        Datenbanktyp:
+        <span class="badge text-bg-{{ db_info.tone }}">{{ db_info.label }}</span>
+      </div>
+
+      {% if not db_info.is_standard %}
+      <div class="alert alert-{{ 'warning' if db_info.is_development else 'danger' }} mt-3 mb-0">
+        <div class="fw-semibold">
+          <i class="bi bi-exclamation-triangle"></i>
+          Es wird nicht die Standarddatenbank verwendet.
+        </div>
+        <div class="small mt-1">
+          Standard: <code>{{ db_info.standard_path }}</code>
+        </div>
+        {% if db_info.is_development %}
+        <div class="small mt-1">
+          Dies ist die Entwicklungsdatenbank. Für den Produktivbetrieb bitte die
+          installierte Anwendung starten.
+        </div>
+        {% else %}
+        <div class="small mt-1">
+          Diese Datenbank wurde bewusst oder über eine Umgebungsvariable ausgewählt.
+        </div>
+        {% endif %}
+      </div>
+      {% endif %}
+    </div>
+  </div>
+  {% endif %}
+
   <!-- STATUS -->
   <div class="card shadow-sm mb-4">
     <div class="card-body">

@@ -46,7 +46,16 @@ def test_packaged_launcher_cannot_skip_license_with_environment(production_stage
     bundled_python = ROOT / "runtime" / "python" / "python.exe"
     python = str(bundled_python) if os.name == "nt" and bundled_python.is_file() else sys.executable
     result = subprocess.run(
-        [python, "-B", "-c", "import runpy, sys; runpy.run_path(sys.argv[1])", str(production_stage / "manifest_launcher.pyc")],
+        [python, "-B", "-c", (
+            "import runpy, socket, sys\n"
+            "_orig = socket.socket.connect_ex\n"
+            "def _ce(self, address):\n"
+            "    if tuple(address)[:2] == ('127.0.0.1', 5000):\n"
+            "        return 1\n"
+            "    return _orig(self, address)\n"
+            "socket.socket.connect_ex = _ce\n"
+            "runpy.run_path(sys.argv[1])\n"
+        ), str(production_stage / "manifest_launcher.pyc")],
         cwd=tmp_path,
         env=env,
         capture_output=True,
@@ -133,6 +142,14 @@ single.acquire_instance_guard = lambda scope=None: _NoopGuard()
 single.handoff_to_existing_instance = lambda *args, **kwargs: 0
 single.is_manifest_health_ok = lambda *args, **kwargs: True
 
+import socket
+_orig_connect_ex = socket.socket.connect_ex
+def _connect_ex(self, address):
+    if tuple(address)[:2] == ('127.0.0.1', 5000):
+        return 1
+    return _orig_connect_ex(self, address)
+socket.socket.connect_ex = _connect_ex
+
 try:
     runpy.run_path(sys.argv[1])
 except SystemExit:
@@ -183,6 +200,14 @@ single.acquire_instance_guard = lambda scope=None: _NoopGuard()
 single.handoff_to_existing_instance = lambda *args, **kwargs: 0
 single.is_manifest_health_ok = lambda *args, **kwargs: True
 sys.modules["app.helpers.single_instance"] = single
+
+import socket
+_orig_connect_ex = socket.socket.connect_ex
+def _connect_ex(self, address):
+    if tuple(address)[:2] == ('127.0.0.1', 5000):
+        return 1
+    return _orig_connect_ex(self, address)
+socket.socket.connect_ex = _connect_ex
 
 private_key = Ed25519PrivateKey.generate()
 licensing.load_public_key = lambda: private_key.public_key()

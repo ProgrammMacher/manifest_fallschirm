@@ -22,6 +22,7 @@ from app.helpers.app_settings import (
     get_last_archive,
     get_last_import,
 )
+from app.helpers.database_status import active_database_info, standard_database_path
 from app.security.admin import db_admin_denied_message, redirect_to_admin_login
 
 # ✅ Blueprint-Name MUSS exakt so heißen
@@ -34,15 +35,37 @@ bp = Blueprint(
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
 
-def _runtime_data_dir() -> str:
-    db_uri = str(current_app.config.get("SQLALCHEMY_DATABASE_URI", ""))
+def _active_db_path() -> str:
+    """Absoluter Pfad der tatsächlich aktiven SQLite-Datenbank."""
+    configured = str(current_app.config.get("DATABASE_PATH", "") or "").strip()
+    if configured:
+        return os.path.abspath(configured)
+
+    # Fallback für ältere Test-/Aufrufkontexte ohne DATABASE_PATH.
+    db_uri = str(current_app.config.get("SQLALCHEMY_DATABASE_URI", "") or "")
     if db_uri.startswith("sqlite:///"):
-        return os.path.dirname(db_uri[len("sqlite:///"):])
-    return os.path.join(PROJECT_ROOT, "data")
+        return os.path.abspath(db_uri[len("sqlite:///"):])
+    return os.path.abspath(os.path.join(PROJECT_ROOT, "data", "manifest.db"))
+
+
+def _standard_db_path() -> str:
+    """Standarddatenbank der installierten Anwendung (ProgramData)."""
+    return standard_database_path()
+
+
+def _active_db_info() -> dict:
+    return active_database_info(
+        _active_db_path(),
+        current_app.config.get("MANIFEST_ENV", ""),
+    )
+
+
+def _runtime_data_dir() -> str:
+    return os.path.dirname(_active_db_path())
 
 
 def _runtime_db_path() -> str:
-    return os.path.join(_runtime_data_dir(), "manifest.db")
+    return _active_db_path()
 
 
 def _database_admin_required():
@@ -102,6 +125,7 @@ def index():
 
     return render_template(
         "admin/database.html",
+        db_info=_active_db_info(),
         last_backup=get_last_backup(),
         last_archive=get_last_archive(),
         last_import=get_last_import(),

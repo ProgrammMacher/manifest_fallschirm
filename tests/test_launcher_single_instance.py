@@ -105,13 +105,14 @@ except Exception:
     pass
 
 _original_connect_ex = socket.socket.connect_ex
+_port_connect_result = 0 if os.environ.get("TEST_PORT_IN_USE") == "1" else 1
 
 
 def _connect_ex(self, address):
     try:
         if tuple(address)[:2] == ("127.0.0.1", 5000):
-            # Im Test darf der lokal laufende Dev-Server den Port-Check nicht verfälschen.
-            return 1
+            # Im Test wird der lokale Dev-Server simuliert bzw. ausgeblendet.
+            return _port_connect_result
     except Exception:
         pass
     return _original_connect_ex(self, address)
@@ -119,7 +120,13 @@ def _connect_ex(self, address):
 
 socket.socket.connect_ex = _connect_ex
 
-runpy.run_path(sys.argv[1], run_name="__main__")
+if len(sys.argv) > 3 and sys.argv[1] == "--exec-wrapper":
+    exec_wrapper = sys.argv[2]
+    launcher_path = sys.argv[3]
+    sys.argv = [exec_wrapper, launcher_path]
+    runpy.run_path(exec_wrapper, run_name="__main__")
+else:
+    runpy.run_path(sys.argv[1], run_name="__main__")
 '''
 
 
@@ -140,16 +147,96 @@ def test_guard_is_called_before_secrets_create_app_and_waitress():
     tree = ast.parse(LAUNCHER.read_text(encoding="utf-8"))
 
     guard = _call_lines(tree, "acquire_instance_guard")
+    port = _call_lines(tree, "port_in_use")
     secrets = _call_lines(tree, "_apply_runtime_secrets")
     create_app = _call_lines(tree, "create_app")
     serve = _call_lines(tree, "serve")
     handoff = _call_lines(tree, "handoff_to_existing_instance")
 
-    assert guard and secrets and create_app and serve and handoff
-    assert min(guard) < min(secrets)
+    assert guard and port and secrets and create_app and serve and handoff
+    assert min(guard) < min(port)
+    assert min(port) < min(secrets)
     assert min(guard) < min(create_app)
     assert min(guard) < min(serve)
     assert min(guard) < min(handoff)
+
+
+def test_program_entry_detection_is_robust_for_nuitka_executable(tmp_path):
+    """Nuitka ``--mode=accelerated`` importiert das Hauptmodul; der Start muss
+    trotzdem über den EXE-Namen erkannt werden."""
+    stage = _prepare_stage(tmp_path)
+    home = tmp_path / "home"
+    (home / "data").mkdir(parents=True)
+    serve_calls = home / "serve_calls.txt"
+    exec_wrapper = stage / "exec_as_exe.py"
+    exec_wrapper.write_text(
+        "import os, sys\n"
+        "path = sys.argv[1]\n"
+        "sys.argv[0] = os.path.join(os.path.dirname(path), 'manifest_launcher.exe')\n"
+        "code = compile(open(path, encoding='utf-8').read(), path, 'exec')\n"
+        "globals_dict = {'__name__': 'manifest_launcher', '__file__': path, "
+        "'__package__': None, '__builtins__': __builtins__}\n"
+        "exec(code, globals_dict)\n",
+        encoding="utf-8",
+    )
+    env = os.environ.copy()
+    env.update(
+        {
+            "MANIFEST_ENV": "dev",
+            "MANIFEST_RUNTIME_HOME": str(home),
+            "MANIFEST_DB_PATH": str(home / "data" / "manifest.db"),
+            "MANIFEST_SECRETS_PATH": str(home / "secrets" / "auth_config.json"),
+            "MANIFEST_AUTO_CREATE_DB": "1",
+            "MANIFEST_AUTO_DB_UPGRADE": "1",
+            "MANIFEST_STARTUP_TIMEOUT_SECONDS": "2",
+            "MANIFEST_WATCHDOG_INACTIVITY_SECONDS": "0",
+            "PYTHONPATH": os.pathsep.join([str(stage / "fake"), str(ROOT)]),
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "MANIFEST_SPLASH_SIGNAL": "",
+            "TEST_SERVE_MARKER": str(serve_calls),
+            "TEST_SERVE_MODE": "return",
+        }
+    )
+    # Wrapper patcht Browser/MessageBox/Port; das Exec-Skript läuft danach im selben Prozess.
+    subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            str(stage / "wrapper.py"),
+            "--exec-wrapper",
+            str(exec_wrapper),
+            str(stage / "manifest_launcher.py"),
+        ],
+        cwd=str(ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=90,
+        check=False,
+    )
+    assert serve_calls.exists(), "EXE-Einstieg wurde nicht erkannt"
+    assert len(serve_calls.read_text(encoding="utf-8").splitlines()) >= 1
+
+
+def test_port_in_use_aborts_before_secrets_and_database(tmp_path):
+    stage = _prepare_stage(tmp_path)
+    home = tmp_path / "home"
+    (home / "data").mkdir(parents=True)
+    serve_calls = home / "serve_calls.txt"
+
+    process = _start_launcher(
+        stage,
+        home,
+        {"TEST_SERVE_MODE": "return", "TEST_PORT_IN_USE": "1"},
+    )
+    out, err = _communicate(process)
+    assert process.returncode == 5, out + err
+    assert not (home / "data" / "manifest.db").exists(), "keine DB anlegen"
+    assert not (home / "secrets" / "auth_config.json").exists(), "keine Secrets anlegen"
+    assert not serve_calls.exists(), "Waitress darf nicht starten"
+    log = (stage / "logs" / "manifest_launcher.log").read_text(encoding="utf-8")
+    assert "Port 5000 ist belegt" in log
+    assert "Start abgebrochen" in log
 
 
 def test_launcher_logs_single_instance_events():
@@ -160,6 +247,7 @@ def test_launcher_logs_single_instance_events():
         "Start freigegeben",
         "Handoff durchgeführt",
         "Start abgebrochen",
+        "Aktive Datenbank:",
         "Waitress konnte Port",
     ):
         assert message in text

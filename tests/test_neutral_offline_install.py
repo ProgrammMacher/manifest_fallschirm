@@ -594,23 +594,26 @@ def test_manifest_launcher_signals_splash_on_readiness_before_browser():
 
 
 def test_manifest_launcher_signals_splash_when_server_already_running():
-    """Splash wird geschlossen, bevor an die bestehende Instanz übergeben wird."""
+    """Splash wird geschlossen, bevor an die bestehende Instanz übergeben wird;
+    ein belegter Port ohne eigene Instanz führt zum Abbruch (kein Handoff)."""
     launcher_text = _launcher_text()
 
     guard_block = launcher_text.split("# Single-Instance-Schutz", 1)[1]
     guard_block = guard_block.split("except SystemExit:", 1)[0]
-    assert "_signal_splash_close()" in guard_block
+    assert "_signal_splash_handoff()" in guard_block
     assert "handoff_to_existing_instance(" in guard_block
-    assert guard_block.index("_signal_splash_close()") < guard_block.index(
+    assert guard_block.index("_signal_splash_handoff()") < guard_block.index(
         "handoff_to_existing_instance("
     )
 
-    main_block = launcher_text.split('if __name__ == "__main__":', 1)[1]
-    port_block = main_block.split("sys.exit(_handoff_exit_code)", 1)[0]
-    assert "_signal_splash_close()" in port_block
-    assert port_block.index("_signal_splash_close()") < port_block.index(
-        "handoff_to_existing_instance("
-    )
+    main_block = launcher_text.split("if _is_program_entry():", 1)[1]
+    assert "if port_in_use(PORT):" in main_block
+    assert "_abort_port_in_use()" in main_block
+    assert "_abort_port_in_use" in launcher_text
+    abort_block = launcher_text.split("def _abort_port_in_use()", 1)[1]
+    abort_block = abort_block.split("def ", 1)[0]
+    assert "_signal_splash_close()" in abort_block
+    assert "sys.exit(5)" in abort_block
 
 
 def test_launcher_migration_notice_is_not_triggered_by_database_warnings():
@@ -659,6 +662,27 @@ def test_signal_splash_close_writes_signal_file(tmp_path, monkeypatch):
     namespace["_signal_splash_close"]()
 
     assert signal_path.is_file()
+
+
+def test_signal_splash_handoff_writes_ready_and_handoff_marker(tmp_path, monkeypatch):
+    namespace = _load_launcher_header_helpers()
+    signal_path = tmp_path / "manifest_ou_splash_123456.ready"
+    handoff_path = tmp_path / "manifest_ou_splash_123456.ready.handoff"
+    monkeypatch.setenv("MANIFEST_SPLASH_SIGNAL", str(signal_path))
+
+    namespace["_signal_splash_handoff"]()
+
+    assert signal_path.is_file()
+    assert handoff_path.is_file()
+
+
+def test_signal_splash_handoff_is_noop_without_configured_signal(tmp_path, monkeypatch):
+    namespace = _load_launcher_header_helpers()
+    monkeypatch.delenv("MANIFEST_SPLASH_SIGNAL", raising=False)
+
+    namespace["_signal_splash_handoff"]()
+
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_signal_splash_close_is_noop_without_configured_signal(tmp_path, monkeypatch):

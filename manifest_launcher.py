@@ -24,6 +24,24 @@ def _signal_splash_close() -> None:
         pass
 
 
+def _signal_splash_handoff() -> None:
+    """Meldet der Startmeldung einen Handoff an die bereits laufende Instanz.
+
+    Zusaetzlich zur normalen Schliessdatei wird ``<signal>.handoff`` angelegt.
+    ``splash.hta`` erkennt daran, dass kein neuer Server startet, zeigt die
+    passende Meldung und schliesst deutlich frueher als beim Erststart.
+    """
+    signal_path = os.environ.get("MANIFEST_SPLASH_SIGNAL", "").strip()
+    if not signal_path:
+        return
+    for path in (signal_path, signal_path + ".handoff"):
+        try:
+            with open(path, "w", encoding="utf-8") as signal_file:
+                signal_file.write(str(int(time.time())))
+        except OSError:
+            pass
+
+
 def _show_native_error(message: str, title: str = "MANIFeST OU") -> None:
     if os.name != "nt":
         return
@@ -68,6 +86,14 @@ PORT = 5000
 OPEN_URL = f"http://localhost:5000/pwa"
 HEALTH_URL = f"http://127.0.0.1:5000/pwa/health"
 THREADS = 6
+
+
+def port_in_use(port: int) -> bool:
+    """Sekundäre Prüfung: lauscht bereits ein Prozess auf dem Port?"""
+    with closing(socket.socket(socket.AF_INET, socket.SOCK_STREAM)) as s:
+        s.settimeout(0.3)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
 # 0 disables inactivity auto-shutdown so standby/long idle does not kill the server.
 def _read_positive_int_env(name: str, default: int) -> int:
     raw = os.environ.get(name, "").strip()
@@ -97,18 +123,62 @@ except (OSError, PermissionError):
     LOG_DIR = _runtime_log_dir
 LOG_FILE = os.path.join(LOG_DIR, "manifest_launcher.log")
 
+
+def _configure_launcher_logger() -> logging.Logger:
+    """Konfiguriert den Launcher-Logger (idempotent, überlebt Alembic-fileConfig).
+
+    ``migrations/env.py`` ruft ``fileConfig`` auf, das vorhandene Logger
+    deaktiviert. Nach ``create_app`` wird der Logger daher erneut aktiviert.
+    """
+    logger = logging.getLogger("manifest-launcher")
+    logger.disabled = False
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    for existing in list(logger.handlers):
+        logger.removeHandler(existing)
+        try:
+            existing.close()
+        except Exception:
+            pass
+    handler = logging.FileHandler(LOG_FILE, encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
+    logger.addHandler(handler)
+    return logger
+
+
 # ------------------------------------------------------------
 # Logging (Datei, kein Fenster)
 # Muss VOR dem Single-Instance-Guard laufen, damit auch der
 # Zweitstart-/Handoff-Pfad protokolliert wird.
 # ------------------------------------------------------------
 os.makedirs(LOG_DIR, exist_ok=True, mode=0o777)
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
-    handlers=[logging.FileHandler(LOG_FILE, encoding="utf-8")]
-)
-log = logging.getLogger("manifest-launcher")
+log = _configure_launcher_logger()
+
+
+def _abort_port_in_use() -> None:
+    """Bricht den Start ab, wenn der Port durch eine fremde Instanz belegt ist.
+
+    Der eigene Single-Instance-Fall wird bereits über den Mutex erkannt und
+    führt zu einem Handoff. Ist der Mutex frei und der Port trotzdem belegt,
+    läuft eine andere MANIFeST-Installation (z. B. ältere EXE oder Dev-Server)
+    oder ein fremdes Programm. In diesem Fall darf die Produktion weder Secrets
+    noch die Datenbank anfassen.
+    """
+    log.error(
+        "Port %s ist belegt, obwohl keine Instanz dieser Installation läuft – Start abgebrochen",
+        PORT,
+    )
+    _signal_splash_close()
+    _show_native_error(
+        f"Port {PORT} ist bereits belegt.\n\n"
+        "Möglicherweise läuft noch eine ältere MANIFeST-Instanz, der Entwicklungs-Server "
+        "oder ein anderes Programm.\n\n"
+        "Bitte die andere Anwendung zuerst beenden und MANIFeST OU erneut starten.\n\n"
+        f"Logdatei: {LOG_FILE}"
+    )
+    _instance_guard.release()
+    sys.exit(5)
+
 
 # ------------------------------------------------------------
 # Single-Instance-Schutz
@@ -139,7 +209,7 @@ try:
             _instance_guard.describe_existing(),
             os.getpid(),
         )
-        _signal_splash_close()
+        _signal_splash_handoff()
         _handoff_exit_code = handoff_to_existing_instance(OPEN_URL, HEALTH_URL)
         if _handoff_exit_code == 0:
             log.info("Handoff durchgeführt: Browser auf bestehende Instanz geöffnet")
@@ -155,6 +225,9 @@ try:
         os.getpid(),
         sys.argv[0],
     )
+    # Kein DB-/Secret-Zugriff, wenn eine fremde Instanz den Port hält.
+    if port_in_use(PORT):
+        _abort_port_in_use()
 except SystemExit:
     raise
 except Exception as exc:
@@ -338,14 +411,6 @@ else:
     # Passwörter kommen aus MANIFEST_ADMIN_PASSWORD / MANIFEST_DB_ADMIN_PASSWORD
     # (Klartextfall – wird in app/__init__.py automatisch gehashed).
     print("[DEV] Lizenz- und Secrets-Prüfung übersprungen (MANIFEST_ENV=dev)", flush=True)
-
-# ------------------------------------------------------------
-# Port-Check (sekundäre Prüfung; der Mutex ist die eigentliche Sperre)
-# ------------------------------------------------------------
-def port_in_use(port: int) -> bool:
-    with closing(socket.socket(socket.AF_INET, socket.SOCK_STREAM)) as s:
-        s.settimeout(0.3)
-        return s.connect_ex(("127.0.0.1", port)) == 0
 
 # ------------------------------------------------------------
 # Browser öffnen
@@ -538,10 +603,22 @@ try:
             raise
         app = create_app(selected_database=_choose_customer_database(choice.candidates))
 except Exception as exc:
+    log = _configure_launcher_logger()
+    from app.helpers.database_creation_guard import DatabaseCreationCancelled
+
+    if isinstance(exc, DatabaseCreationCancelled):
+        log.info("Start abgebrochen: Neuanlage der fehlenden Datenbank abgelehnt")
+        _signal_splash_close()
+        raise SystemExit(0) from exc
     log.exception("Anwendungsstart fehlgeschlagen")
     _signal_splash_close()
     _show_native_error(f"MANIFeST OU konnte nicht gestartet werden.\n\n{exc}\n\nLogdatei: {LOG_FILE}")
     raise SystemExit(1) from exc
+
+# Alembic-fileConfig deaktiviert vorhandene Logger; fuer den Startpfad wiederherstellen.
+log = _configure_launcher_logger()
+_ACTIVE_DB_PATH = str(app.config.get("DATABASE_PATH", "") or "").strip() if app else ""
+log.info("Aktive Datenbank: %s", _ACTIVE_DB_PATH or "<unbekannt>")
 
 _show_pending_migration_notice(app)
 
@@ -558,37 +635,29 @@ def watchdog_loop():
             os._exit(0)
         time.sleep(1.0)
 
+def _is_program_entry() -> bool:
+    """Erkennt den Programmstart – auch bei Nuitka ``--mode=accelerated``.
+
+    In diesem Modus wird das Hauptmodul importiert und behält seinen Modulnamen;
+    ``__name__ == "__main__"`` allein genügt daher nicht. Beim EXE-Start ist
+    ``sys.argv[0]`` der Pfad der ``manifest_launcher.exe``.
+    """
+    if __name__ == "__main__":
+        return True
+    return os.path.basename(str(sys.argv[0] or "")).lower() == "manifest_launcher.exe"
+
+
 # ------------------------------------------------------------
 # Start
 # ------------------------------------------------------------
-if __name__ == "__main__":
+if _is_program_entry():
     log.info("MANIFeST OU – Produktivstart")
 
+    # Nach dem Mutex darf der Port nicht belegt sein. Ist er es doch, läuft eine
+    # fremde oder ältere Instanz (z. B. Dev-Server). Kein Handoff, damit die
+    # Produktion niemals fremde Datenbanken im Browser zeigt.
     if port_in_use(PORT):
-        log.info("Port %s ist belegt – prüfe bestehende MANIFeST-Instanz", PORT)
-        _signal_splash_close()
-        if is_manifest_health_ok(HEALTH_URL):
-            _handoff_exit_code = handoff_to_existing_instance(OPEN_URL, HEALTH_URL)
-            if _handoff_exit_code == 0:
-                log.info("Handoff durchgeführt: Browser auf bestehende MANIFeST-Instanz geöffnet")
-            else:
-                log.error(
-                    "Handoff fehlgeschlagen: bestehende MANIFeST-Instanz antwortet nicht (Exit %s)",
-                    _handoff_exit_code,
-                )
-        else:
-            _handoff_exit_code = 2
-            log.error(
-                "Port %s ist belegt, aber keine MANIFeST-Instanz antwortet – Start abgebrochen",
-                PORT,
-            )
-            _show_native_error(
-                f"Port {PORT} ist bereits durch ein anderes Programm belegt.\n\n"
-                "Bitte das andere Programm beenden oder den Rechner neu starten.\n\n"
-                f"Logdatei: {LOG_FILE}"
-            )
-        _instance_guard.release()
-        sys.exit(_handoff_exit_code)
+        _abort_port_in_use()
 
     threading.Thread(target=watchdog_loop, daemon=True).start()
     threading.Thread(target=wait_for_ready_and_open_browser, daemon=True).start()

@@ -59,6 +59,50 @@ def test_existing_legacy_database_prevents_creation_at_missing_explicit_path(tmp
     assert not target.exists()
 
 
+def test_standard_programdata_database_wins_without_explicit_path(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    runtime = tmp_path / "runtime"
+    programdata = tmp_path / "ProgramData"
+    project.mkdir()
+    runtime.mkdir()
+    monkeypatch.setenv("PROGRAMDATA", str(programdata))
+    monkeypatch.setenv("PROGRAMFILES", str(tmp_path / "programfiles"))
+    monkeypatch.setenv("PROGRAMFILES(X86)", str(tmp_path / "programfiles86"))
+
+    legacy = project / "data" / "manifest.db"
+    standard = runtime / "data" / "manifest.db"
+    _database(legacy)
+    _database(standard)
+
+    selected = upgrade_review.select_database_path(
+        str(project), str(runtime), str(runtime / "data"), None
+    )
+
+    assert Path(selected) == standard.resolve()
+
+
+def test_standard_database_priority_keeps_manual_explicit_selection(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    runtime = tmp_path / "runtime"
+    programdata = tmp_path / "ProgramData"
+    project.mkdir()
+    runtime.mkdir()
+    monkeypatch.setenv("PROGRAMDATA", str(programdata))
+    monkeypatch.setenv("PROGRAMFILES", str(tmp_path / "programfiles"))
+    monkeypatch.setenv("PROGRAMFILES(X86)", str(tmp_path / "programfiles86"))
+
+    legacy = project / "data" / "manifest.db"
+    standard = runtime / "data" / "manifest.db"
+    _database(legacy)
+    _database(standard)
+
+    selected = upgrade_review.select_database_path(
+        str(project), str(runtime), str(runtime / "data"), str(legacy), str(legacy)
+    )
+
+    assert Path(selected) == legacy.resolve()
+
+
 @pytest.mark.parametrize("project_exists", [False, True])
 def test_project_development_start_ignores_other_databases_and_explicit_path(
     tmp_path, monkeypatch, project_exists
