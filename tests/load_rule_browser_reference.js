@@ -65,6 +65,23 @@
     person({ liability_waiver_valid: false }), "Gast"
   );
   results.deleted = t.allowedStatusesForPerson(person({ deleted_at: "2026-01-01" }), statuses);
+
+  // Status -> Person: Personenliste muss dieselbe Fachregel wie die Validierung nutzen.
+  const studentOnly = person({ is_student: true });
+  const memberPerson = person({ is_member: true });
+  const guestPerson = person();
+  results.personStatusFilter = {
+    studentGast: t.isPersonAllowedForSelectedStatus(studentOnly, "Gast"),
+    studentEk1: t.isPersonAllowedForSelectedStatus(studentOnly, "Schüler Ek 1"),
+    studentGk6: t.isPersonAllowedForSelectedStatus(studentOnly, "Schüler GK 6"),
+    memberVerein: t.isPersonAllowedForSelectedStatus(memberPerson, "Verein"),
+    memberGast: t.isPersonAllowedForSelectedStatus(memberPerson, "Gast"),
+    guestGast: t.isPersonAllowedForSelectedStatus(guestPerson, "Gast"),
+    noStatus: t.isPersonAllowedForSelectedStatus(studentOnly, ""),
+    specialStatus: t.isPersonAllowedForSelectedStatus(
+      studentOnly, "__pricing_special_status__:17"
+    )
+  };
   results.aff = [
     t.isAffStudentStatus("SCHUELER-AFF-1"),
     t.isAffStudentStatus("Schueler_AFF_1")

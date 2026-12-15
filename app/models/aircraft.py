@@ -57,6 +57,15 @@ class Aircraft(db.Model):
         lazy="selectin",
     )
 
+    # Angebotene Absprunghöhen (reine UI-Auswahlhilfe für NEUE Load-Einträge).
+    # Leer = alle gültigen Höhen werden angeboten (siehe offered_heights_list).
+    offered_heights = db.relationship(
+        "AircraftOfferedHeight",
+        back_populates="aircraft",
+        cascade="all, delete-orphan",
+        lazy="selectin",
+    )
+
     created_at = db.Column(
         db.DateTime,
         nullable=False,
@@ -78,6 +87,21 @@ class Aircraft(db.Model):
         - und active == True
         """
         return (self.deleted_at is None) and bool(self.active)
+
+    @property
+    def offered_heights_list(self) -> list:
+        """
+        Liste der angebotenen Absprunghöhen (aufsteigend).
+
+        WICHTIG: Leere Liste bedeutet "keine Einschränkung" -> alle gültigen
+        Höhen werden angeboten. Die tatsächliche Filterung übernimmt der
+        Load-Editor anhand der zentralen Höhenquelle (app.constants).
+        """
+        return sorted(
+            int(row.height_m)
+            for row in (self.offered_heights or [])
+            if getattr(row, "height_m", None) is not None
+        )
 
     def archive(self, reason: Optional[str] = None) -> None:
         """

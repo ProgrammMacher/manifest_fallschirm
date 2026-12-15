@@ -6,11 +6,82 @@ from datetime import datetime
 from math import isfinite
 
 from app import db, now_local
+from app.constants import get_valid_heights, get_valid_heights_desc
 from app.models.aircraft import Aircraft
+from app.models.aircraft_offered_height import AircraftOfferedHeight
 from app.models.load import Load
 from app.routes.admin_auth import require_admin
 
 bp_aircraft = Blueprint("aircraft", __name__, url_prefix="/aircraft")
+
+
+def _submitted_offered_heights() -> list[int]:
+    """Liest die im Formular ausgewählten angebotenen Höhen (validiert, dedupliziert)."""
+    valid = set(get_valid_heights())
+    result: list[int] = []
+    for raw in request.form.getlist("offered_height"):
+        try:
+            height = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if height in valid and height not in result:
+            result.append(height)
+    return result
+
+
+def _aircraft_form(aircraft=None, *, submitted_offered=None, **extra):
+    """
+    Rendert das Aircraft-Formular mit zentraler Höhenquelle und
+    (ggf. neu ausgewählten) angebotenen Höhen.
+    """
+    if submitted_offered is not None:
+        offered = submitted_offered
+    elif aircraft is not None:
+        offered = list(aircraft.offered_heights_list)
+    else:
+        offered = []
+    context = {
+        "aircraft": aircraft,
+        "heights": get_valid_heights_desc(),
+        "offered_heights": offered,
+    }
+    context.update(extra)
+    return render_template("aircraft_form.html", **context)
+
+
+def _apply_offered_heights(aircraft: Aircraft) -> None:
+    """
+    Gleicht die angebotenen Höhen des Aircraft mit der Formularauswahl ab.
+
+    WICHTIG: In-place-Abgleich (add/remove) statt komplettem Neuaufbau der
+    Beziehung. Ein pauschales `aircraft.offered_heights = [neue Objekte]`
+    führt bei SQLAlchemy zu INSERT-vor-DELETE und damit zu einer
+    UNIQUE-Verletzung auf (aircraft_id, height_m) bei unveränderten Höhen.
+    """
+    target = set(_submitted_offered_heights())
+    existing = {
+        int(row.height_m): row
+        for row in (aircraft.offered_heights or [])
+        if getattr(row, "height_m", None) is not None
+    }
+
+    # Entfernen: konfigurierte Höhe ist nicht mehr ausgewählt
+    for height, row in list(existing.items()):
+        if height not in target:
+            aircraft.offered_heights.remove(row)
+
+    # Hinzufügen: neu ausgewählte Höhe, die noch nicht existiert
+    for height in sorted(target):
+        if height not in existing:
+            aircraft.offered_heights.append(AircraftOfferedHeight(height_m=height))
+
+
+def _registration_in_use(registration: str, *, exclude_id=None) -> bool:
+    """True, wenn ein ANDERES Aircraft (nicht exclude_id) diese Kennung nutzt."""
+    query = Aircraft.query.filter(Aircraft.registration == registration)
+    if exclude_id is not None:
+        query = query.filter(Aircraft.id != exclude_id)
+    return query.first() is not None
 
 
 def _aircraft_payload_from_form(current=None):
@@ -92,19 +163,23 @@ def new_aircraft():
         except ValueError:
             default_height = 3000
 
-        if default_height not in (1500, 3000, 4000):
+        if default_height not in get_valid_heights():
             flash("Ungültige Standardhöhe.", "danger")
-            return render_template("aircraft_form.html")
+            return _aircraft_form(submitted_offered=_submitted_offered_heights())
 
         if not type_ or not registration:
             flash("Typ und Kennung sind Pflichtfelder.", "danger")
-            return render_template("aircraft_form.html")
+            return _aircraft_form(submitted_offered=_submitted_offered_heights())
+
+        if _registration_in_use(registration):
+            flash("Ein Flugzeug mit dieser Kennung existiert bereits.", "danger")
+            return _aircraft_form(submitted_offered=_submitted_offered_heights())
 
         try:
             max_payload_kg = _aircraft_payload_from_form()
         except ValueError as e:
             flash(str(e), "danger")
-            return render_template("aircraft_form.html")
+            return _aircraft_form(submitted_offered=_submitted_offered_heights())
 
         aircraft = Aircraft(
             type=type_,
@@ -114,6 +189,7 @@ def new_aircraft():
             default_height=default_height,
             max_payload_kg=max_payload_kg,
         )
+        _apply_offered_heights(aircraft)
 
         db.session.add(aircraft)
 
@@ -122,16 +198,16 @@ def new_aircraft():
         except IntegrityError:
             db.session.rollback()
             flash("Ein Flugzeug mit dieser Kennung existiert bereits.", "danger")
-            return render_template("aircraft_form.html")
+            return _aircraft_form(submitted_offered=_submitted_offered_heights())
         except Exception as e:
             db.session.rollback()
             flash(f"Fehler beim Speichern: {e}", "danger")
-            return render_template("aircraft_form.html")
+            return _aircraft_form(submitted_offered=_submitted_offered_heights())
 
         flash("Flugzeug erfolgreich angelegt.", "success")
         return redirect(url_for("aircraft.list_aircraft"))
 
-    return render_template("aircraft_form.html")
+    return _aircraft_form()
 
 
 # ---------------------------------------------------------
@@ -163,19 +239,23 @@ def edit_aircraft(aircraft_id):
         except ValueError:
             default_height = 3000
 
-        if default_height not in (1500, 3000, 4000):
+        if default_height not in get_valid_heights():
             flash("Ungültige Standardhöhe.", "danger")
-            return render_template("aircraft_form.html", aircraft=aircraft)
+            return _aircraft_form(aircraft, submitted_offered=_submitted_offered_heights())
 
         if not type_ or not registration:
             flash("Typ und Kennung sind Pflichtfelder.", "danger")
-            return render_template("aircraft_form.html", aircraft=aircraft)
+            return _aircraft_form(aircraft, submitted_offered=_submitted_offered_heights())
+
+        if _registration_in_use(registration, exclude_id=aircraft.id):
+            flash("Ein Flugzeug mit dieser Kennung existiert bereits.", "danger")
+            return _aircraft_form(aircraft, submitted_offered=_submitted_offered_heights())
 
         try:
             max_payload_kg = _aircraft_payload_from_form(aircraft.max_payload_kg)
         except ValueError as e:
             flash(str(e), "danger")
-            return render_template("aircraft_form.html", aircraft=aircraft)
+            return _aircraft_form(aircraft, submitted_offered=_submitted_offered_heights())
 
         aircraft.type = type_
         aircraft.registration = registration
@@ -183,22 +263,23 @@ def edit_aircraft(aircraft_id):
         aircraft.active = active
         aircraft.default_height = default_height
         aircraft.max_payload_kg = max_payload_kg
+        _apply_offered_heights(aircraft)
 
         try:
             db.session.commit()
         except IntegrityError:
             db.session.rollback()
             flash("Ein Flugzeug mit dieser Kennung existiert bereits.", "danger")
-            return render_template("aircraft_form.html", aircraft=aircraft)
+            return _aircraft_form(aircraft, submitted_offered=_submitted_offered_heights())
         except Exception as e:
             db.session.rollback()
             flash(f"Fehler beim Speichern: {e}", "danger")
-            return render_template("aircraft_form.html", aircraft=aircraft)
+            return _aircraft_form(aircraft, submitted_offered=_submitted_offered_heights())
 
         flash("Flugzeug gespeichert.", "success")
         return redirect(url_for("aircraft.list_aircraft"))
 
-    return render_template("aircraft_form.html", aircraft=aircraft)
+    return _aircraft_form(aircraft)
 # ---------------------------------------------------------
 # Flugzeug archivieren (Softdelete)
 # ---------------------------------------------------------

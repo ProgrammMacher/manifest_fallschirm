@@ -76,7 +76,7 @@
                 <div class="form-text">Optional. Ohne Angabe ist keine Nutzlastprüfung möglich.</div>
             </div>
 
-            <!-- DEFAULT HEIGHT (NEU) -->
+            <!-- DEFAULT HEIGHT -->
             <div class="mb-3">
                 <label for="default_height" class="form-label fw-bold">
                     <i class="bi bi-alt"></i> Standard‑Absprunghöhe
@@ -87,14 +87,41 @@
                         name="default_height"
                         required>
                     {% set current = aircraft.default_height if aircraft else 3000 %}
-
-                    <option value="1500" {% if current == 1500 %}selected{% endif %}>1500 m</option>
-                    <option value="3000" {% if current == 3000 %}selected{% endif %}>3000 m</option>
-                    <option value="4000" {% if current == 4000 %}selected{% endif %}>4000 m</option>
+                    {% for h in heights %}
+                      <option value="{{ h }}" {% if current == h %}selected{% endif %}>{{ h }} m</option>
+                    {% endfor %}
                 </select>
 
                 <div class="form-text">
                     Diese Höhe wird beim Anlegen neuer Loads automatisch verwendet.
+                </div>
+            </div>
+
+            <!-- ANGEBOTENE ABSPRUNGHÖHEN (UI-Filter) -->
+            <div class="mb-3">
+                <label class="form-label fw-bold">
+                    <i class="bi bi-list-check"></i> Angebotene Absprunghöhen
+                </label>
+
+                <div class="form-text mb-2">
+                    Keine Auswahl = alle Höhen werden angeboten.
+                </div>
+
+                {% for h in heights %}
+                  <div class="form-check">
+                      <input class="form-check-input"
+                             type="checkbox"
+                             id="offered_{{ h }}"
+                             name="offered_height"
+                             value="{{ h }}"
+                             {% if h in offered_heights %}checked{% endif %}>
+                      <label class="form-check-label" for="offered_{{ h }}">{{ h }} m</label>
+                  </div>
+                {% endfor %}
+
+                <div class="form-text">
+                    Diese Auswahl filtert ausschließlich die Höhen-Dropdowns im
+                    Load-Editor für neue Einträge. Bestehende Loads bleiben unverändert.
                 </div>
             </div>
 

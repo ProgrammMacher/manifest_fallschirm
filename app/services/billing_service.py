@@ -456,8 +456,14 @@ class BillingService:
     @staticmethod
     def get_price_for_jump(
         *, period: BillingPricePeriod, status_code: str, height_m: int
-    ) -> Decimal:
-        """Liefert den Bruttopreis für einen Sprung aus der globalen Preismatrix."""
+    ) -> Optional[Decimal]:
+        """
+        Liefert den Bruttopreis für einen Sprung aus der globalen Preismatrix.
+
+        Rückgabe:
+          Decimal(>=0 oder <0) -> Preis vorhanden (0,00 = kostenlos, negativ = Vergütung)
+          None                 -> Kombination NICHT zulässig (keine BillingPrice-Zeile)
+        """
         price = (
             BillingPrice.query
             .filter_by(
@@ -467,7 +473,9 @@ class BillingService:
             )
             .first()
         )
-        return Decimal(str(price.price_eur)) if price else Decimal("0.00")
+        if price is None:
+            return None
+        return Decimal(str(price.price_eur))
 
     @staticmethod
     def get_ku_credit_payout_basis_for_entry(
@@ -592,11 +600,14 @@ class BillingService:
         # ✅ Statuscode kanonisieren (Preismatrix speichert canonical codes)
         code = normalize_status_code(getattr(entry, "status_code", "") or "")
 
-        return BillingService.get_price_for_jump(
+        price = BillingService.get_price_for_jump(
             period=period,
             status_code=code,
             height_m=int(getattr(entry, "height_m", 0) or 0),
         )
+        # Fallback für Abrechnung/Statistik: fehlende Zeile ("nicht zulässig")
+        # darf bestehende Auswertungen nicht mit None brechen.
+        return price if price is not None else Decimal("0.00")
 
     # ---------------------------------------------------------
     # Offene Entries

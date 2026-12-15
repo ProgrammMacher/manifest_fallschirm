@@ -5,8 +5,8 @@
   <title>Preisliste</title>
   <style>
     @page {
-      size: A4;
-      margin: 8mm 8mm 9mm 8mm;
+      size: A4 landscape;
+      margin: 7mm 7mm 8mm 7mm;
     }
 
     :root {
@@ -134,6 +134,38 @@
       font-size: 7pt;
       color: var(--muted);
     }
+
+    /* Nicht zulässig (NZ): graue Zelle, analog zur Webansicht */
+    td.cell-nz {
+      background: #e2e3e5 !important;
+      color: #5b6472 !important;
+      text-align: center !important;
+      font-weight: 700;
+      letter-spacing: .03em;
+    }
+
+    /* Bereits in einer Rechnung verwendeter Preis: rote Kennzeichnung */
+    td.cell-used {
+      background: #f8d7da !important;
+      color: #842029 !important;
+      font-weight: 700;
+    }
+
+    .legend {
+      margin: 3px 0 6px;
+      font-size: 7pt;
+      color: var(--muted);
+    }
+    .legend .swatch {
+      display: inline-block;
+      width: 12px;
+      height: 9px;
+      border: 1px solid #adb5bd;
+      vertical-align: middle;
+      margin: 0 3px 0 10px;
+    }
+    .swatch-nz { background: #e2e3e5; }
+    .swatch-used { background: #f8d7da; border-color: #f1aeb5; }
   </style>
 </head>
 <body>
@@ -178,16 +210,25 @@
     </div>
   </div>
 
+  {% set n_h = heights|length %}
+  {% set status_pct = 24 %}
+  {% set orga_pct = 5 %}
+  {% set vat_pct = 7 %}
+  {% set height_pct = ((100 - status_pct - orga_pct - vat_pct) / n_h) if n_h else 10 %}
   <h2>Sprungpreise (Brutto) und MwSt</h2>
+  <div class="legend">
+    <span class="swatch swatch-nz"></span> NZ = nicht zulässig
+    <span class="swatch swatch-used"></span> rot = Preis bereits in einer Rechnung verwendet (gesperrt)
+  </div>
   <table>
     <thead>
       <tr>
-        <th style="width:34%;">Status</th>
-        <th class="text-center" style="width:8%;">Orga</th>
+        <th style="width: {{ status_pct }}%;">Status</th>
+        <th class="text-center" style="width: {{ orga_pct }}%;">Orga</th>
         {% for h in heights %}
-          <th class="text-end" style="width:11%;">{{ h }} m</th>
+          <th class="text-end" style="width: {{ '%.2f'|format(height_pct) }}%;">{{ h }} m</th>
         {% endfor %}
-        <th class="text-end" style="width:14%;">MwSt %</th>
+        <th class="text-end" style="width: {{ vat_pct }}%;">MwSt %</th>
       </tr>
     </thead>
     <tbody>
@@ -201,7 +242,12 @@
           {% if orga_rules.get(row.code, True) %}Ja{% else %}Nein{% endif %}
         </td>
         {% for h in heights %}
-          <td class="text-end">{{ '{:,.2f}'.format(row.prices[h]).replace(',', 'X').replace('.', ',').replace('X', '.') }} EUR</td>
+          {% if h in row.prices_active %}
+            {% set price_key = row.code ~ '|' ~ h %}
+            <td class="text-end{% if price_key in used_price_keys %} cell-used{% endif %}">{{ '{:,.2f}'.format(row.prices[h]).replace(',', 'X').replace('.', ',').replace('X', '.') }} EUR</td>
+          {% else %}
+            <td class="cell-nz">NZ</td>
+          {% endif %}
         {% endfor %}
         <td class="text-end">{{ '{:.2f}'.format(row.vat_rate).replace('.', ',') }}</td>
       </tr>
@@ -210,13 +256,15 @@
   </table>
 
   {% if special_status_rows %}
+  {% set special_status_pct = 22 %}
+  {% set special_height_pct = ((100 - special_status_pct) / n_h) if n_h else 12 %}
   <h2>Sonderstatus (Preis-Overrides, Brutto)</h2>
   <table>
     <thead>
       <tr>
-        <th style="width:34%;">Sonderstatus</th>
+        <th style="width: {{ special_status_pct }}%;">Sonderstatus</th>
         {% for h in heights %}
-          <th class="text-end">{{ h }} m</th>
+          <th class="text-end" style="width: {{ '%.2f'|format(special_height_pct) }}%;">{{ h }} m</th>
         {% endfor %}
       </tr>
     </thead>
@@ -227,7 +275,11 @@
           <strong>{{ row.name }}</strong>
         </td>
         {% for h in heights %}
-          <td class="text-end">{{ '{:,.2f}'.format(row.prices[h]).replace(',', 'X').replace('.', ',').replace('X', '.') }} EUR</td>
+          {% if h in row.prices_active %}
+            <td class="text-end{% if h in row.locked_heights %} cell-used{% endif %}">{{ '{:,.2f}'.format(row.prices[h]).replace(',', 'X').replace('.', ',').replace('X', '.') }} EUR</td>
+          {% else %}
+            <td class="cell-nz">NZ</td>
+          {% endif %}
         {% endfor %}
       </tr>
       {% endfor %}

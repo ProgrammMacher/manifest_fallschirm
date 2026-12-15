@@ -64,8 +64,31 @@ MEMBER_STATUSES = {
 # Kosten-relevante Status
 COST_STATUSES = STUDENT_STATUSES | TANDEM_GUEST_STATUSES | {"Schirmmiete", "Orga", "Miete"}
 
-# Gültige Höhen für Flüge
-VALID_HEIGHTS = {1500, 3000, 4000}
+# ============================================================
+# Absprunghöhen (zentrale Single Source of Truth)
+# ------------------------------------------------------------
+# Gültige Höhen für Flüge (fachlich erlaubte Absprunghöhen).
+# Neue Höhen NUR hier ergänzen – alle anderen Stellen im Projekt
+# leiten ihre Höhenlisten ausschließlich aus dieser Quelle ab.
+#
+# Reihenfolge:
+#   - get_valid_heights()      -> aufsteigend (Preislisten, PDF)
+#   - get_valid_heights_desc() -> absteigend (Aircraft-Checkboxen, Load-Dropdowns)
+# ============================================================
+_VALID_HEIGHTS_SET = {600, 1500, 3000, 3500, 4000, 6000, 7500}
+
+# Rückwärtskompatibles Set für bestehende Validierungen ("x in VALID_HEIGHTS").
+VALID_HEIGHTS = _VALID_HEIGHTS_SET
+
+
+def get_valid_heights() -> list:
+    """Aufsteigend sortierte Liste der gültigen Absprunghöhen (für Preislisten/PDF)."""
+    return sorted(_VALID_HEIGHTS_SET)
+
+
+def get_valid_heights_desc() -> list:
+    """Absteigend sortierte Liste der gültigen Absprunghöhen (für Dropdowns/Checkboxen)."""
+    return sorted(_VALID_HEIGHTS_SET, reverse=True)
 
 # ============================================================
 # Billing-spezifische Konstanten

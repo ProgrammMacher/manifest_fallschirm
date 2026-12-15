@@ -49,6 +49,27 @@
     .pricing-info-icon:hover {
       color: #0b5ed7;
     }
+
+    /* "Nicht zulässig" (NZ): eindeutig von Zahlenfeldern und negativen Preisen unterscheidbar */
+    .pricing-not-allowed {
+      display: block;
+      width: 100%;
+      background-color: #e2e3e5;
+      color: #6c757d;
+      border: 1px dashed #adb5bd;
+      border-radius: .25rem;
+      text-align: center;
+      font-weight: 600;
+      letter-spacing: .04em;
+      padding: .25rem .25rem;
+      cursor: pointer;
+      user-select: none;
+    }
+    .pricing-not-allowed:hover {
+      background-color: #d3d4d5;
+      color: #495057;
+      border-color: #868e96;
+    }
   </style>
 
   {# ===================================================== #}
@@ -521,12 +542,24 @@
             {% set price_key = code ~ '|' ~ h %}
             {% set is_locked_price = price_key in used_price_keys %}
             <td class="text-end">
+              {% if h in row.prices_active %}
               <input name="price_{{ code }}_{{ h }}"
                      class="form-control form-control-sm text-end{% if is_locked_price %} pricing-locked-input{% endif %}"
                      value="{{ "{:,.2f}".format(row.prices[h]).replace(',', 'X').replace('.', ',').replace('X', '.') }}"
                      {% if is_locked_price %}readonly aria-readonly="true" title="Dieser Einheitspreis wurde bereits in einer Rechnung verwendet und ist gesperrt."{% endif %}>
               {% if is_locked_price %}
               <div class="pricing-locked-hint">Bereits in Rechnung verwendet</div>
+              {% endif %}
+              {% else %}
+              <span class="pricing-not-allowed"
+                    role="button"
+                    tabindex="0"
+                    title="Nicht zulässig. Klicken zum Aktivieren."
+                    data-code="{{ code }}"
+                    data-height="{{ h }}"
+                    data-field="price"
+                    onclick="activatePricingCell(this)"
+                    onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();activatePricingCell(this);}">NZ</span>
               {% endif %}
             </td>
             {% endfor %}
@@ -626,6 +659,7 @@
               {% for h in heights %}
               {% set is_special_price_locked = h in item.locked_heights %}
               <td class="text-end">
+                {% if h in item.prices_active %}
                 <input name="special_status_price_{{ special.id }}_{{ h }}"
                        class="form-control form-control-sm text-end{% if is_special_price_locked %} pricing-locked-input{% endif %}"
                        value="{{ "{:,.2f}".format(item.prices[h]).replace(',', 'X').replace('.', ',').replace('X', '.') }}"
@@ -633,6 +667,17 @@
                        {% if not selected_period_id %}disabled{% endif %}>
                 {% if is_special_price_locked %}
                 <div class="pricing-locked-hint">Historisch verwendet</div>
+                {% endif %}
+                {% else %}
+                <span class="pricing-not-allowed"
+                      role="button"
+                      tabindex="0"
+                      title="Nicht zulässig. Klicken zum Aktivieren."
+                      data-special-id="{{ special.id }}"
+                      data-height="{{ h }}"
+                      data-field="special"
+                      onclick="activatePricingCell(this)"
+                      onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();activatePricingCell(this);}">NZ</span>
                 {% endif %}
               </td>
               {% endfor %}
@@ -854,5 +899,31 @@
         });
       }
     });
+
+    // "Nicht zulässig" (NZ) -> Klick aktiviert die Zelle zu einem leeren Preisfeld.
+    // Bewusst NICHT mit 0,00 vorbelegt; der Administrator muss einen Preis oder "nz" eingeben.
+    function activatePricingCell(el) {
+      if (!el) return;
+      var field = el.getAttribute('data-field');
+      var height = el.getAttribute('data-height');
+      var name;
+      if (field === 'special') {
+        var sid = el.getAttribute('data-special-id');
+        name = 'special_status_price_' + sid + '_' + height;
+      } else {
+        var code = el.getAttribute('data-code');
+        name = 'price_' + code + '_' + height;
+      }
+      var input = document.createElement('input');
+      input.type = 'text';
+      input.name = name;
+      input.className = 'form-control form-control-sm text-end';
+      input.setAttribute('placeholder', 'Preis oder nz');
+      input.setAttribute('autocomplete', 'off');
+      input.setAttribute('inputmode', 'text');
+      input.value = '';
+      el.replaceWith(input);
+      input.focus();
+    }
   </script>
 {% endblock %}

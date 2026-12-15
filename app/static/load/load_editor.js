@@ -32,8 +32,19 @@
   const FILL_HINT_DURATION_MS = 4000;
   const MAX_EXTRA_SEATS_PER_LOAD = 4;
 
-  // Nur diese Höhen sind im UI/Backend sinnvoll
-  const VALID_HEIGHTS = new Set([1500, 3000, 4000]);
+  // Gültige Höhen: aus zentraler Quelle (Template-data-attr), sonst Fallback.
+  const VALID_HEIGHTS = new Set();
+  (function hydrateValidHeights() {
+    const cfg = document.getElementById("load-editor-config");
+    const raw = cfg ? (cfg.getAttribute("data-valid-heights") || "") : "";
+    raw.split(",").forEach((v) => {
+      const n = parseInt(v, 10);
+      if (Number.isFinite(n)) VALID_HEIGHTS.add(n);
+    });
+    if (VALID_HEIGHTS.size === 0) {
+      [600, 1500, 3000, 3500, 4000, 6000, 7500].forEach((n) => VALID_HEIGHTS.add(n));
+    }
+  })();
 
   // Schirmmiete (gear_rental)
   const GEAR_RENTAL_FIELD_ALIASES = ["gear_rental", "schirmmiete", "rental"];
@@ -719,7 +730,7 @@ function elValidityHints(seat) { return qs(`#seat_${seat}_validity_hints`); }
     await Promise.all(missing.map((id) => getPerson(id).catch(() => null)));
   }
 
-  async function loadSeatStatusList(seat, personId = "", personObj = null) {
+  async function loadSeatStatusList(seat, personId = "", personObj = null, heightOverride = null) {
     const pid = safeStr(personId);
     const p = personObj || (pid ? await getPerson(pid) : null);
 
@@ -731,7 +742,27 @@ function elValidityHints(seat) { return qs(`#seat_${seat}_validity_hints`); }
       else if (hasStudent && !hasTeacher) slot = "student";
     }
 
-    const cacheKey = `${slot || "any"}|${pid || "none"}`;
+    // Höhe der Sitzzeile (bestimmt, welche Status laut Preismatrix zulässig sind).
+    // heightOverride steuert die Filterung:
+    //  - null  -> Sitzhöhe lesen (klassisch, Höhe gilt als gewählt)
+    //  - ""    -> keine Höhenfilterung (Höhe wurde noch nicht bewusst gewählt)
+    let seatHeight = "";
+    if (heightOverride !== null && heightOverride !== undefined) {
+      seatHeight = safeStr(heightOverride);
+    } else {
+      try {
+        const hsel = elHeight(seat);
+        if (hsel) seatHeight = safeStr(hsel.value);
+      } catch (_) { seatHeight = ""; }
+    }
+
+    let pricingModelId = "";
+    try {
+      const cfg = document.getElementById("load-editor-config");
+      pricingModelId = cfg ? safeStr(cfg.getAttribute("data-pricing-model-id")) : "";
+    } catch (_) { pricingModelId = ""; }
+
+    const cacheKey = `${slot || "any"}|${pid || "none"}|${seatHeight || "none"}`;
     if (seatStatusListCache[cacheKey]) {
       return seatStatusListCache[cacheKey].slice();
     }
@@ -739,6 +770,8 @@ function elValidityHints(seat) { return qs(`#seat_${seat}_validity_hints`); }
     const params = new URLSearchParams();
     if (slot) params.set("slot", slot);
     if (pid) params.set("person_id", pid);
+    if (seatHeight) params.set("height_m", seatHeight);
+    if (pricingModelId) params.set("pricing_model_id", pricingModelId);
     const url = params.toString() ? `/loads/api/status/list?${params.toString()}` : "/loads/api/status/list";
 
     try {
@@ -893,6 +926,23 @@ function elValidityHints(seat) { return qs(`#seat_${seat}_validity_hints`); }
     }
 
     return true;
+  }
+
+  /**
+   * Status -> Person: Wiederverwendung der bestehenden Fachregeln (keine neue Regel).
+   * - allowedStatusesForPerson(...)  = dieselbe Kategorie-Regel wie Status-Dropdown/Ablehnung
+   * - personAllowedForStatus(...)    = Härtungen (Enthaftung, Lehrerlizenz, Tandem/Video/Mitglied)
+   * Sonderstatus (Preis-Override): Kategorie-Regel wird NICHT angewandt (bisheriges Verhalten),
+   * die Härtungen aus personAllowedForStatus bleiben jedoch erhalten.
+   */
+  function isPersonAllowedForSelectedStatus(p, statusCode) {
+    const st = safeStr(statusCode);
+    if (!st) return true;
+    if (pricingSpecialStatusIdFromValue(st)) return personAllowedForStatus(p, st);
+    // allowedStatusesForPerson erwartet Status-Objekte ({code,label}), nicht Strings.
+    const allowed = allowedStatusesForPerson(p, [{ code: st, label: st }]);
+    if (!allowed.includes(st)) return false;
+    return personAllowedForStatus(p, st);
   }
 
   // -------------------------------
@@ -1215,6 +1265,104 @@ function elValidityHints(seat) { return qs(`#seat_${seat}_validity_hints`); }
   }
 
 // ============================================================
+// BLOCK 2B-0 — applyHeightFilterForSeat (Status -> zulässige Höhen)
+//
+// Ziel: Höhen-Dropdown eines Sitzes auf die laut Preismatrix für den
+// gewählten Status zulässigen Höhen beschränken (Schnittmenge mit den
+// vom Aircraft angebotenen Höhen). Keine NZ-Höhen auswählbar.
+// ============================================================
+const seatHeightListCache = Object.create(null);
+
+async function loadAllowedHeightsForStatus(statusCode, specialStatusId, pricingModelId) {
+  const cacheKey = `${pricingModelId || "none"}|${statusCode || ("sp:" + (specialStatusId || ""))}`;
+  if (cacheKey in seatHeightListCache) {
+    return seatHeightListCache[cacheKey];
+  }
+  const params = new URLSearchParams();
+  if (statusCode) params.set("status_code", statusCode);
+  if (specialStatusId) params.set("special_status_id", String(specialStatusId));
+  if (pricingModelId) params.set("pricing_model_id", String(pricingModelId));
+  try {
+    const res = await fetch(`/loads/api/height/list?${params.toString()}`);
+    if (!res.ok) throw new Error("height list http " + res.status);
+    const data = await res.json();
+    const list = Array.isArray(data)
+      ? data.map((x) => safeInt(x, 0)).filter((n) => n > 0)
+      : null;
+    seatHeightListCache[cacheKey] = list;
+    return list;
+  } catch (_) {
+    return null; // Fehler -> keine Änderung (Dropdown unangetastet)
+  }
+}
+
+async function applyHeightFilterForSeat(seat) {
+  const hSel = elHeight(seat);
+  if (!hSel || hSel.disabled) return;
+
+  const statusVal = safeStr(elStatus(seat)?.value);
+  let statusCode = statusVal;
+  let specialStatusId = "";
+  if (statusVal.startsWith(PRICING_SPECIAL_STATUS_VALUE_PREFIX)) {
+    specialStatusId = pricingSpecialStatusIdFromValue(statusVal);
+    statusCode = "";
+  }
+  // Ohne Status kann keine statusbasierte Höhenfilterung stattfinden (z. B. Variante B:
+  // zuerst Höhe wählen, dann Status). Dann bleiben alle Aircraft-Höhen sichtbar.
+  if (!statusCode && !specialStatusId) return;
+
+  let pricingModelId = "";
+  let aircraftHeights = null;
+  try {
+    const cfg = document.getElementById("load-editor-config");
+    if (cfg) {
+      pricingModelId = safeStr(cfg.getAttribute("data-pricing-model-id"));
+      const rawAircraft = safeStr(cfg.getAttribute("data-aircraft-heights"));
+      if (rawAircraft) {
+        aircraftHeights = rawAircraft
+          .split(",")
+          .map((v) => safeInt(v, 0))
+          .filter((n) => n > 0);
+      }
+    }
+  } catch (_) {}
+
+  // Ohne aktives Preismodell kann keine Matrix-Filterung erfolgen (Legacy-Loads).
+  if (!pricingModelId) return;
+
+  const allowed = await loadAllowedHeightsForStatus(statusCode, specialStatusId, pricingModelId);
+  if (allowed === null) return; // Fehler -> unverändert
+
+  // Schnittmenge: Aircraft-Höhen ∩ für Status zulässige Höhen
+  const baseHeights = aircraftHeights && aircraftHeights.length
+    ? aircraftHeights
+    : Array.from(VALID_HEIGHTS);
+  const baseSet = new Set(baseHeights.map((n) => safeInt(n, 0)).filter((n) => n > 0));
+  const allowedSet = new Set(allowed.filter((n) => baseSet.has(n)));
+  const heightsSorted = Array.from(allowedSet).sort((a, b) => b - a);
+
+  const current = safeStr(hSel.value);
+  hSel.innerHTML = "";
+  if (!heightsSorted.length) {
+    // Keine zulässige Höhe für diesen Status: leeres Dropdown (kein unzulässiger Fallback).
+    hSel.value = "";
+    hSel.dataset.userModified = "1";
+    return;
+  }
+  heightsSorted.forEach((h) => {
+    const opt = document.createElement("option");
+    opt.value = String(h);
+    opt.textContent = h + " m";
+    if (String(h) === current) opt.selected = true;
+    hSel.appendChild(opt);
+  });
+  if (!heightsSorted.some((h) => String(h) === current)) {
+    hSel.value = String(heightsSorted[0]);
+    hSel.dataset.userModified = "1";
+  }
+}
+
+// ============================================================
 // BLOCK 2B — applyStatusFilterForSeat (silent refresh support)
 //
 // Ziel:
@@ -1230,8 +1378,20 @@ async function applyStatusFilterForSeat(seat) {
   const silent = !!window.__manifestSilentStatusRefresh;
   const pid = safeStr(elPersonId(seat)?.value);
   const p = pid ? await getPerson(pid) : null;
-  const seatStatusList = await loadSeatStatusList(seat, pid, p);
-  const sourceStatuses = seatStatusList.length ? seatStatusList : statusList;
+
+  // Höhe nur dann als Statusfilter nutzen, wenn sie bewusst vom Benutzer gewählt
+  // wurde. Sonst wäre "Status zuerst" (Variante C) blockiert: die Default-Höhe
+  // (Load-Höhe) ist für viele Status NZ und würde den gewünschten Status sofort entfernen.
+  const hselForFilter = elHeight(seat);
+  const heightUserChosen = !!(hselForFilter && hselForFilter.dataset.userModified === "1");
+  const seatHeightVal = heightUserChosen ? safeStr(hselForFilter?.value) : "";
+
+  const seatStatusList = await loadSeatStatusList(seat, pid, p, seatHeightVal);
+  // Bei bewusst gewählter Höhe: kein Rückfall auf die ungefilterte globale Liste,
+  // sonst erscheinen für diese Höhe unzulässige (NZ) Status.
+  const sourceStatuses = seatHeightVal
+    ? (Array.isArray(seatStatusList) ? seatStatusList : [])
+    : (seatStatusList.length ? seatStatusList : statusList);
   const isKnownStatus = before
     ? sourceStatuses.some((s) => safeStr(s?.code) === before)
     : false;
@@ -1254,7 +1414,11 @@ async function applyStatusFilterForSeat(seat) {
   // Legacy-/Altdatenstatus behalten (oder im stillen Global-Refresh nicht löschen).
   // ✅ Im stillen Modus: Auffüller-Status IMMER behalten (kein Alert auf passive Refresh)
   const beforeIsAuffueller = isAuffuellerStatus(before);
-  const keepBefore = !!before && !allowed.includes(before) && (!isKnownStatus || silent);
+  // Nur unbekannte (nicht in der globalen Statusliste vorhandene) Legacy-Codes behalten.
+  // Bekannte Status, die für diese Höhe als NZ/Nicht-zulässig gelten, werden NICHT künstlich
+  // wieder eingefügt.
+  const beforeIsKnownGlobal = !!before && statusList.some((s) => safeStr(s?.code) === before);
+  const keepBefore = !!before && !allowed.includes(before) && !beforeIsKnownGlobal;
   if (keepBefore) {
     allowed = [...allowed, before];
   }
@@ -1277,7 +1441,7 @@ async function applyStatusFilterForSeat(seat) {
   } else if (before && !allowed.includes(before)) {
     // Bekannter, aber in der aktuellen Konstellation unzulässiger Status.
     // ⚠️ Auffüller-Status im stillen Modus NICHT zurücksetzen/Alert zeigen
-    if (silent && beforeIsAuffueller) {
+    if (!seatHeightVal && silent && beforeIsAuffueller) {
       // Stille Beibehaltung des Auffüller-Status
       ensureStatusOption(sel, before, before);
       sel.value = before;
@@ -1336,6 +1500,9 @@ async function refreshAllStatusFilters() {
   try {
     for (const s of seats) {
       await applyStatusFilterForSeat(s);
+      // Umkehrrichtung: Höhen-Dropdown an den (ggf. neu gesetzten) Status anpassen.
+      // Rein idempotent, kein Event → keine Rekursion.
+      try { await applyHeightFilterForSeat(s); } catch (_) {}
     }
   } finally {
     window.__manifestSilentStatusRefresh = false;
@@ -2437,8 +2604,11 @@ if (typeof window.bindAutocomplete !== "function") {
       // --------------------------------------------------------
       // Personenliste
       // --------------------------------------------------------
-      const filtered = items.filter((p) => personAllowedForStatus(p, statusFilterCode));
-      const use = filtered.length ? filtered : items;
+      // Status -> Person: nur zum gewählten Status zulässige Personen anbieten.
+      // Bei gesetztem Status KEIN Rückfall auf die ungefilterte Liste.
+      const use = statusFilterCode
+        ? items.filter((p) => isPersonAllowedForSelectedStatus(p, statusFilterCode))
+        : items;
 
       use.slice(0, 50).forEach((p) => {
         const btn = document.createElement("button");
@@ -2501,6 +2671,13 @@ if (typeof window.bindAutocomplete !== "function") {
 
         list.appendChild(btn);
       });
+
+      if (statusFilterCode && use.length === 0) {
+        const hint = document.createElement("div");
+        hint.className = "list-group-item small text-muted";
+        hint.textContent = "Keine passende Person für den gewählten Status.";
+        list.appendChild(hint);
+      }
 
       openIfHasItems();
     }
@@ -3489,6 +3666,8 @@ async function initEditor() {
     if (seat) {
       select.dataset.prevValue = safeStr(select.value);
       applyStatusFilterForSeat(seat).catch(() => {});
+      // Umkehrrichtung beim Laden: Höhen-Dropdown auf den gespeicherten Status beschränken.
+      applyHeightFilterForSeat(seat).catch(() => {});
       renderGearRentalUi(seat);
     }
 
@@ -3534,7 +3713,13 @@ async function initEditor() {
       if (pid) {
         const p = await getPerson(pid);
         if (p) {
-          const seatStatusList = await loadSeatStatusList(seat2, pid, p);
+          // Höhe nur einbeziehen, wenn sie bewusst gewählt wurde (sonst blockiert
+          // die Default-Höhe die Auswahl von Status für andere Höhen).
+          const hselChk = elHeight(seat2);
+          const heightChosenChk = !!(hselChk && hselChk.dataset.userModified === "1");
+          const seatStatusList = await loadSeatStatusList(
+            seat2, pid, p, heightChosenChk ? safeStr(hselChk?.value) : ""
+          );
           const allowed = allowedStatusesForPerson(
             p,
             seatStatusList.length ? seatStatusList : statusList
@@ -3599,6 +3784,18 @@ async function initEditor() {
       updateLiveLogic();
       autoAdjustLoadHeightToOccupiedMax({ force: false });
       scheduleDraftSave();
+      // Statusauswahl für diese Höhe neu filtern (Preismatrix: zulässige Status).
+      // Silent, damit ein bereits gespeicherter Status nicht verworfen wird.
+      try {
+        const seat = sel.closest(".seat-row")?.dataset?.seat;
+        if (seat) {
+          const prevSilent = window.__manifestSilentStatusRefresh;
+          window.__manifestSilentStatusRefresh = true;
+          Promise.resolve(applyStatusFilterForSeat(seat))
+            .catch(() => {})
+            .finally(() => { window.__manifestSilentStatusRefresh = prevSilent; });
+        }
+      } catch (_) {}
     });
   });
 

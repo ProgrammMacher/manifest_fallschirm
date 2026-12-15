@@ -2,6 +2,13 @@
 <div class="container-fluid mt-4">
   {% include "load/partials/editor_styles.html" %}
 
+  {# Zentrale Höhenquelle für das Editor-JS (Single Source: app.constants) #}
+  <div id="load-editor-config"
+       data-valid-heights="{{ heights|join(',') }}"
+       data-aircraft-heights="{{ aircraft_heights|join(',') if aircraft_heights is defined else heights|join(',') }}"
+       data-pricing-model-id="{{ load.pricing_model_id if load and load.pricing_model_id else '' }}"
+       hidden></div>
+
   <!-- ================= LOAD HEADER ================= -->
   <div class="mb-4 d-flex justify-content-between align-items-baseline">
     <div>
@@ -101,7 +108,7 @@
 						name="height_m"
 						class="form-select"
 						{% if load_locked %}disabled{% endif %}>
-				  {% for h in [1500,3000,4000] %}
+				  {% for h in heights %}
 					<option value="{{ h }}" {% if load.height_m == h %}selected{% endif %}>
 					  {{ h }} m
 					</option>
@@ -336,7 +343,7 @@
                       name="seat_{{ seat }}_height_m"
                       class="form-select seat-height"
                       {% if load_locked %}disabled{% endif %}>
-                {% for h in [1500,3000,4000] %}
+                {% for h in heights %}
                   <option value="{{ h }}" {% if entry and entry.height_m == h %}selected{% endif %}>
                     {{ h }} m
                   </option>

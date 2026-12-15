@@ -200,6 +200,7 @@ def test_pricing_save_keeps_locked_fields_but_saves_canopy_rent(app_with_pricing
             "vat_TD": "7.00",
             "price_TD_1500": "50.00",
             "price_TD_3000": "60.00",
+            "price_TD_3500": "65.00",
             "price_TD_4000": "99.00",
             "ku_credit_basis_TD": "gross",
             "orga_TD": "1",
@@ -231,14 +232,17 @@ def test_pricing_save_keeps_locked_fields_but_saves_canopy_rent(app_with_pricing
             .first()
         )
         td_4000 = BillingPrice.query.filter_by(period_id=1, status_code="TD", height_m=4000).first()
+        td_3500 = BillingPrice.query.filter_by(period_id=1, status_code="TD", height_m=3500).first()
         cfg = BillingConfig.query.first()
 
         assert td is not None
         assert td_4000 is not None
+        assert td_3500 is not None
         assert cfg is not None
 
         assert Decimal(str(td.vat_rate)) == Decimal("19.00")
         assert Decimal(str(td_4000.price_eur)) == Decimal("70.00")
+        assert Decimal(str(td_3500.price_eur)) == Decimal("65.00")
         assert Decimal(str(cfg.canopy_rent_guest_eur)) == Decimal("31.00")
 
     with client.session_transaction() as sess:
@@ -422,6 +426,7 @@ def test_pricing_save_creates_special_status_and_period_prices(app_with_pricing_
             "special_status_new_active": "1",
             "special_status_new_price_1500": "60,00",
             "special_status_new_price_3000": "90,00",
+            "special_status_new_price_3500": "105,00",
             "special_status_new_price_4000": "120,00",
         },
     )
@@ -441,6 +446,7 @@ def test_pricing_save_creates_special_status_and_period_prices(app_with_pricing_
         assert prices == {
             1500: Decimal("60.00"),
             3000: Decimal("90.00"),
+            3500: Decimal("105.00"),
             4000: Decimal("120.00"),
         }
 

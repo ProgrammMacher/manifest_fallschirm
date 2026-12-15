@@ -41,7 +41,7 @@ from app.models.status_definition import StatusDefinition
 from app.models.billing_config import BillingConfig, BillingPrice, BillingPricePeriod
 from app.models.invoice import Invoice
 from app.models.invoice_item import InvoiceItem
-from app.models.pricing_special_status import PricingSpecialStatus
+from app.models.pricing_special_status import PricingSpecialStatus, PricingSpecialStatusPrice
 from app.services.billing_service import BillingService, _image_to_data_uri, _invoice_payment_label
 from app.services.display_service import generate_qr_png_buffer, build_display_qr_url
 from app.services.pdf_service import generate_pdf_from_html
@@ -81,6 +81,7 @@ from app.helpers.network_utils import get_wifi_qr_string
 from app.helpers.status_code import normalize_status_code, status_display_label
 from app.utils import parse_int, parse_bool
 from app.constants import VALID_HEIGHTS, STUDENT_STATUSES, TANDEM_GUEST_STATUSES
+from app.constants import get_valid_heights, get_valid_heights_desc
 from app.constants import (
     INVOICE_PAYMENT_STATE_OPEN,
     INVOICE_PAYMENT_STATE_SEPA_PENDING,
@@ -92,6 +93,52 @@ from app.constants import (
 
 bp_load = Blueprint("load", __name__, url_prefix="/loads")
 PRICING_SPECIAL_STATUS_VALUE_PREFIX = "__pricing_special_status__:"
+
+
+# ============================================================
+# Höhen-Auswahl (zentral + Aircraft-Filter)
+# ============================================================
+def _offered_heights_for_aircraft(aircraft) -> list[int]:
+    """
+    Liefert die im Load-Dropdown anzubietenden Höhen (absteigend).
+
+    - Aircraft ohne Konfiguration ODER ohne zugewiesene Höhen -> alle gültigen Höhen.
+    - Sonst: Schnittmenge aus Aircraft-Auswahl und zentraler Höhenquelle.
+    """
+    all_desc = get_valid_heights_desc()
+    if aircraft is None:
+        return all_desc
+
+    configured = getattr(aircraft, "offered_heights_list", []) or []
+    if not configured:
+        return all_desc
+
+    valid = set(get_valid_heights())
+    filtered = [h for h in all_desc if h in configured and h in valid]
+    return filtered or all_desc
+
+
+def _editor_heights_for_load(load) -> list[int]:
+    """
+    Höhenliste für den Load-Editor (Load-Höhe + Sitz-Höhen), absteigend.
+
+    Es werden IMMER die bereits gespeicherten Höhen des Loads mit aufgenommen,
+    damit historische Einträge auch dann korrekt angezeigt/bearbeitet werden
+    können, wenn das Aircraft diese Höhe aktuell nicht mehr anbietet.
+    """
+    base = set(_offered_heights_for_aircraft(getattr(load, "aircraft", None)))
+    valid = set(get_valid_heights())
+
+    if getattr(load, "height_m", None):
+        base.add(int(load.height_m))
+    for entry in (getattr(load, "entries", None) or []):
+        entry_height = getattr(entry, "height_m", None)
+        if entry_height:
+            base.add(int(entry_height))
+
+    result = sorted((h for h in base if h in valid), reverse=True)
+    return result or get_valid_heights_desc()
+
 
 
 # ============================================================
@@ -530,6 +577,18 @@ def split_view():
     if default_aircraft_height not in VALID_HEIGHTS:
         default_aircraft_height = 3000
 
+    # Höhenliste für Dropdowns:
+    # - bestehender Load: Aircraft-Filter + bereits gespeicherte Höhen (History-Schutz)
+    # - Neu-Anlage: nur die vom (Default-)Aircraft angebotenen Höhen
+    if load is not None:
+        heights = _editor_heights_for_load(load)
+        aircraft_heights = _offered_heights_for_aircraft(load.aircraft)
+    else:
+        heights = _offered_heights_for_aircraft(default_aircraft)
+        aircraft_heights = list(heights)
+        if heights and default_aircraft_height not in heights:
+            default_aircraft_height = heights[0]
+
     return render_template(
         "load/split.html",
         loads=loads,
@@ -539,6 +598,8 @@ def split_view():
         default_airfield_id=default_airfield_id,
         default_aircraft_id=default_aircraft_id,
         default_aircraft_height=default_aircraft_height,
+        heights=heights,
+        aircraft_heights=aircraft_heights,
         show=show,
         archive_period=archive_period["period"],
         archive_from=archive_period["from"],
@@ -1219,7 +1280,12 @@ def _status_allowed_for_person_and_slot(code: str, label: str, person: Optional[
             return is_general or is_student_specific
         if slot_norm == "teacher":
             return is_general or is_teacher_specific
-        return is_general
+        # Ohne Person UND ohne Slot-Kontext keine künstliche Ausblendung:
+        # Schüler-/Lehrer-Status müssen wählbar sein, damit zuerst der Status
+        # (und danach Person/Höhe) gesetzt werden kann. Kosten-Status sind
+        # bereits oben ausgeschlossen; die Person-/Höhen-Validierung greift
+        # weiterhin beim Speichern und bei der Personenauswahl.
+        return True
 
     if _is_aff_teacher_status(code) and not is_aff_teacher:
         return False
@@ -1266,6 +1332,30 @@ def api_status_list():
     """
     slot = request.args.get("slot", "").strip().lower()
     person_id = request.args.get("person_id", type=int)
+    height_m = request.args.get("height_m", type=int)
+
+    # Höhenabhängiger Filter: Nur Status, für die in der Preismatrix eine
+    # BillingPrice-Zeile für diese Höhe existiert ("zulässig").
+    # height_m ist optional; ohne Parameter bleibt das Verhalten unverändert.
+    allowed_codes_for_height = None
+    if height_m is not None:
+        period_id = request.args.get("pricing_model_id", type=int)
+        if period_id is None:
+            try:
+                mid = session.get("active_pricing_model_id")
+                period_id = int(mid) if mid is not None else None
+            except Exception:
+                period_id = None
+        if period_id is not None:
+            rows = (
+                db.session.query(BillingPrice.status_code)
+                .filter_by(period_id=period_id, height_m=int(height_m))
+                .distinct()
+                .all()
+            )
+            allowed_codes_for_height = {
+                normalize_status_code(row[0]) for row in rows if row and row[0]
+            }
 
     # Auffüller-Status (werden ggf. ergänzt)
     AUFFUELLER = [
@@ -1289,19 +1379,33 @@ def api_status_list():
         label = (s.label or "").strip()
         if not _status_allowed_for_person_and_slot(code, label, p, slot):
             continue
+        if allowed_codes_for_height is not None:
+            if normalize_status_code(code) not in allowed_codes_for_height:
+                continue
         filtered.append(s)
+
+    def _height_allows(code: str) -> bool:
+        if allowed_codes_for_height is None:
+            return True
+        return normalize_status_code(code) in allowed_codes_for_height
 
     # "SCHUELER-AFF-1/2" ggf. ergänzen, wenn sie nicht in der DB sind, aber gebraucht werden
     if slot == "student" and p and getattr(p, "is_aff_student", False):
         for code in ("SCHUELER-AFF-1", "SCHUELER-AFF-2"):
+            if not _height_allows(code):
+                continue
             if not any((s.code or "").strip() == code for s in filtered):
                 filtered.append(type("FakeStatus", (), {"code": code, "label": code, "sort_order": 200})())
 
-    # Auffüller-Status am Ende ergänzen, falls nicht vorhanden
+    # Auffüller-Status am Ende ergänzen, falls nicht vorhanden UND für diese Höhe zulässig.
+    # Ohne Höhenkontext (allowed_codes_for_height is None) bleibt das alte Verhalten.
     existing_codes = set((s.code or "") for s in filtered)
     for auff in AUFFUELLER:
-        if auff["code"] not in existing_codes:
-            filtered.append(type("FakeStatus", (), auff)())
+        if auff["code"] in existing_codes:
+            continue
+        if not _height_allows(auff["code"]):
+            continue
+        filtered.append(type("FakeStatus", (), auff)())
 
     return jsonify([
         {
@@ -1311,6 +1415,53 @@ def api_status_list():
         }
         for s in filtered
     ])
+
+
+@bp_load.route("/api/height/list")
+def api_height_list():
+    """
+    Liefert die laut Preismatrix zulässigen Höhen für einen Status (Umkehrlogik).
+
+    Query-Parameter:
+      - status_code        (normaler Status; wird wie in der Matrix normalisiert)
+      - special_status_id  (optional; für Sonderstatus-Overrides)
+      - pricing_model_id   (optional; sonst session["active_pricing_model_id"])
+
+    Rückgabe: aufsteigende Liste von Höhen (int). Eine Höhe ist nur zulässig,
+    wenn eine passende BillingPrice-Zeile (bzw. Sonderpreis-Zeile) existiert.
+    """
+    status_raw = (request.args.get("status_code") or "").strip()
+    special_status_id = request.args.get("special_status_id", type=int)
+    pricing_model_id = request.args.get("pricing_model_id", type=int)
+
+    period_id = pricing_model_id
+    if period_id is None:
+        try:
+            mid = session.get("active_pricing_model_id")
+            period_id = int(mid) if mid is not None else None
+        except Exception:
+            period_id = None
+    if period_id is None:
+        return jsonify([])
+
+    heights = set()
+    if special_status_id:
+        rows = PricingSpecialStatusPrice.query.filter_by(
+            period_id=period_id, special_status_id=int(special_status_id)
+        ).all()
+        heights = {int(r.height_m) for r in rows if r.height_m is not None}
+    elif status_raw:
+        code = normalize_status_code(status_raw)
+        # Legacy-tolerant: alle Zeilen der Periode laden und per Normalisierung zuordnen,
+        # damit historische Schreibweisen (z. B. "Schueler_Ek1") ebenfalls greifen.
+        rows = BillingPrice.query.filter_by(period_id=period_id).all()
+        heights = {
+            int(r.height_m)
+            for r in rows
+            if r.height_m is not None and normalize_status_code(r.status_code) == code
+        }
+
+    return jsonify(sorted(heights))
 
 
 @bp_load.route("/api/pricing-special-statuses")
@@ -1741,6 +1892,8 @@ def edit_load(id):
         load=load,
         airfields=airfields,
         aircrafts=aircrafts,
+        heights=_editor_heights_for_load(load),
+        aircraft_heights=_offered_heights_for_aircraft(load.aircraft),
     )
 
 # ============================================================

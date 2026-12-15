@@ -403,6 +403,7 @@ def create_app(*, selected_database: str | None = None, project_development: boo
     # Modelle importieren
     # ---------------------------------------------------------
     from app.models.aircraft import Aircraft
+    from app.models.aircraft_offered_height import AircraftOfferedHeight
     from app.models.load import Load
     from app.models.load_entry import LoadEntry
     from app.models.person import Person

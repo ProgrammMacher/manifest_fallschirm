@@ -65,7 +65,7 @@
                 <div class="col-md-4">
                   <label class="form-label fw-bold">Load‑Höhe</label>
                   <select name="height_m" class="form-select" id="nl_load_height">
-                    {% for h in [1500, 3000, 4000] %}
+                    {% for h in heights %}
                       <option value="{{ h }}" {% if h == default_aircraft_height %}selected{% endif %}>
                         {{ h }} m
                       </option>

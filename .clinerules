@@ -1,0 +1,96 @@
+# MANIFeST OU – Verbindliche Datenbank-Schutzregel (ECHTER DATENBESTAND)
+
+> Gültig für alle Arbeiten in diesem Repository durch Cline, GitHub Copilot,
+> andere KI-Agenten, Hilfsskripte, Browser-/Playwright-/Selenium-Tests und
+> menschliche Mitwirkende mit Automatisierung.
+
+## 1. Geschützte Datenbank
+
+Die Datei
+
+    C:\manifest_fallschirm\data\manifest.db
+
+ist die **reale Entwicklungs-/Echtdatenbank** (reale Vereinsdaten). Sie ist
+**niemals** als Testdatenbank zu verwenden.
+
+Standardmodus für diese Datei und ihre Ableger (Backups, WAL-/Journal-Dateien):
+
+    READ ONLY
+
+## 2. Ohne ausdrückliche Freigabe erlaubt
+
+- SELECT-Abfragen
+- Diagnosen / Analysen
+- Validierungen
+- Bestandsaufnahmen
+- Read-only-Zugriff über `sqlite3` mit `file:...?mode=ro` (URI, `uri=True`)
+
+## 3. Ohne ausdrückliche Freigabe verboten
+
+Keine Automatisierung (Cline, Copilot, Skripte, Browser-/E2E-Tests) darf in der
+geschützten Datenbank:
+
+- Personen anlegen / ändern / archivieren / löschen
+- Loads anlegen / ändern / löschen
+- Rechnungen erzeugen / ändern / löschen
+- Mitgliedsbeiträge erzeugen / ändern
+- sonstige produktive Datensätze erzeugen oder verändern (INSERT/UPDATE/DELETE,
+  Migrationen, Seeds, Aufräum-/Hotfix-Skripte)
+
+## 4. Tests
+
+Automatisierte Tests dürfen ausschließlich mit arbeiten:
+
+- In-Memory-Datenbanken (`:memory:`)
+- temporären Testdatenbanken (`tmp_path`)
+- isolierten Fixture-Datenbanken
+- isolierten Kopien
+
+Tests dürfen **niemals** gegen `C:\manifest_fallschirm\data\manifest.db` laufen.
+Jeder Test, der `create_app()` aufruft, muss `MANIFEST_DB_PATH` oder
+`MANIFEST_RUNTIME_HOME` auf ein temporäres Verzeichnis setzen.
+
+## 5. Pflicht vor jeder Datenänderung (an Echtdaten)
+
+1. Betroffene Datensätze analysieren (read-only).
+2. Auswirkungen dokumentieren.
+3. Konkreten Änderungsplan vorlegen (SQL/Code, Ziel-IDs, Sicherung).
+4. Ausdrückliche Freigabe einholen und abwarten.
+5. Erst danach Änderungen durchführen.
+6. Nachprüfung dokumentieren (Vorher/Nachher-Zahlen, Referenzprüfung).
+
+## 6. Im Zweifel: STOPP
+
+Bei unklarem Datenbankpfad oder unklarer Umgebung sofort stoppen und zuerst
+dokumentieren:
+
+- welche Datenbank verwendet wird (vollständiger Pfad)
+- ob Lese- oder Schreibzugriff erfolgt
+- welche möglichen Auswirkungen bestehen
+
+Danach Freigabe einholen.
+
+Relevante Umgebungsvariablen, die den Pfad beeinflussen:
+
+- `MANIFEST_DB_PATH`
+- `MANIFEST_RUNTIME_HOME`
+- `MANIFEST_AUTO_DB_UPGRADE`, `MANIFEST_AUTO_CREATE_DB`
+
+## 7. Bekannte Schreib-Risikopunkte (nur mit Freigabe ausführen)
+
+Diese Dateien können die geschützte DB verändern und dürfen ohne ausdrückliche
+Freigabe nicht gegen `data/manifest.db` ausgeführt werden:
+
+- `smoketest.py`, `live_check.py`
+- `migrations/migrate_bil*.py`
+- `noch_zu_loeschen/` (u. a. `hotfix_db.py`, `run_aff_migration.py`,
+  `set_waiver_templates.py`, `test_billing_final.py`, `verify_split_cleanup.py`,
+  `dbg_billing.py`, `check_db.py`, `inspect_*.py`, `patch_d2.py`)
+- `app/helpers/upgrade_review.py` (Pfadauswahl; Start-Migrationen nur bewusst)
+
+## 8. Grundsatz
+
+`C:\manifest_fallschirm\data\manifest.db` ist standardmäßig schützenswerte
+Echtdatenbank. Ohne ausdrückliche Freigabe gilt:
+
+    READ ONLY

@@ -12,6 +12,7 @@ from flask import Blueprint, request, render_template, redirect, url_for, flash,
 from sqlalchemy import or_, text
 
 from app import db, now_local
+from app.constants import get_valid_heights
 from app.models.flugplatz import Flugplatz
 from app.models.billing_config import (
     BillingConfig,
@@ -88,8 +89,9 @@ GLOBAL_PRICE_MODE = True
 
 # ---------------------------------------------------------
 # Gültige Absprunghöhen für die Preismatrix
+# (zentral aus app.constants; aufsteigend für Preislisten)
 # ---------------------------------------------------------
-VALID_HEIGHTS: List[int] = [1500, 3000, 4000]
+VALID_HEIGHTS: List[int] = get_valid_heights()
 
 # ---------------------------------------------------------
 # Filter: Status, die NICHT in der Sprungpreis-Matrix erscheinen
@@ -121,6 +123,42 @@ def _dec(raw: Optional[str], default: Decimal = Decimal("0.00")) -> Decimal:
         return Decimal(s)
     except InvalidOperation:
         return default
+
+
+def _is_nz(raw: Optional[str]) -> bool:
+    """
+    Erkennt 'nz', 'NZ', 'Nz', 'nZ', 'nz.', 'NZ.' (case-insensitive)
+    als Sonderwert "nicht zulässig".
+    """
+    if raw is None:
+        return False
+    return str(raw).strip().lower() in ("nz", "nz.")
+
+
+def _parse_price_token(raw: Optional[str]) -> Tuple[str, Optional[Decimal]]:
+    """
+    Parst einen Preisfeld-Wert der Preismatrix.
+
+    Rückgabe (kind, value):
+      ("nz", None)       -> nicht zulässig (Zeile löschen / nicht anlegen)
+      ("empty", None)    -> leere Eingabe (Validierungsfehler)
+      ("invalid", None)  -> keine gültige Zahl und kein nz (Validierungsfehler)
+      ("price", Decimal) -> gültiger Preis (auch 0,00 und negative Werte)
+
+    raw is None bedeutet: Feld war nicht im Formular (NZ-Zelle) -> "nz".
+    """
+    if raw is None:
+        return ("nz", None)
+    s = str(raw).strip()
+    if s == "":
+        return ("empty", None)
+    if s.lower() in ("nz", "nz."):
+        return ("nz", None)
+    cleaned = s.replace("€", "").replace(" ", "").replace(",", ".")
+    try:
+        return ("price", Decimal(cleaned))
+    except InvalidOperation:
+        return ("invalid", None)
 
 
 def _membership_fee(raw: str) -> Decimal:
@@ -680,6 +718,7 @@ def pricing_matrix():
             "label": label,
             "vat_rate": vat_rate,
             "prices": {},
+            "prices_active": set(),
             "ku_credit_payout_basis": "gross",
             "shows_ku_credit_payout_basis": is_ku_credit_payout_applicable_status(code),
         }
@@ -687,11 +726,14 @@ def pricing_matrix():
             bp = prices_map.get((code, int(h)))
             if bp:
                 row["prices"][h] = bp.price_eur
+                row["prices_active"].add(h)
                 if row["shows_ku_credit_payout_basis"] and bp.ku_credit_payout_basis in {"gross", "net"}:
                     row["ku_credit_payout_basis"] = bp.ku_credit_payout_basis
             elif code == PARTNER_TOPUP_CODE:
                 fallback_bp = prices_map.get((MEMBER_TOPUP_CODE, int(h)))
                 row["prices"][h] = fallback_bp.price_eur if fallback_bp else Decimal("0.00")
+                if fallback_bp:
+                    row["prices_active"].add(h)
                 if row["shows_ku_credit_payout_basis"] and fallback_bp and fallback_bp.ku_credit_payout_basis in {"gross", "net"}:
                     row["ku_credit_payout_basis"] = fallback_bp.ku_credit_payout_basis
             else:
@@ -719,6 +761,11 @@ def pricing_matrix():
                     else Decimal("0.00")
                 )
                 for height_m in VALID_HEIGHTS
+            },
+            "prices_active": {
+                height_m
+                for height_m in VALID_HEIGHTS
+                if (special_status.id, int(height_m)) in special_prices_map
             },
             "locked_heights": {
                 height_m
@@ -895,6 +942,28 @@ def manage_special_status():
     return redirect_to_matrix()
 
 
+def _price_list_filename(period_name) -> str:
+    """
+    Kurzer, stabiler Dateiname für die PDF-Preisliste.
+
+    Ergebnis: "Preisliste_<Periode>.pdf"
+    - kein "Abrechnung_"-Präfix, kein Zeitstempel
+    - interne Zusatzlabel (z. B. "Kleinunternehmer brutt / netto") werden entfernt
+    - Umlaute transliteriert, unbedenkliche Zeichen zu Unterstrichen
+    """
+    s = str(period_name or "").strip()
+    # Interne Zusatzbezeichnungen entfernen (nicht zur Unterscheidung nötig).
+    s = re.sub(r"\bkleinunternehmer\b.*$", "", s, flags=re.IGNORECASE).strip()
+    # Umlaute transliterieren (robust im Content-Disposition-Header).
+    for _a, _b in (("ä", "ae"), ("ö", "oe"), ("ü", "ue"),
+                   ("Ä", "Ae"), ("Ö", "Oe"), ("Ü", "Ue"), ("ß", "ss")):
+        s = s.replace(_a, _b)
+    # Nur unbedenkliche Zeichen behalten; Whitespace -> Unterstriche.
+    s = re.sub(r"[^A-Za-z0-9 \-]+", " ", s)
+    s = re.sub(r"\s+", " ", s).strip().replace(" ", "_")
+    return s or "Preisliste"
+
+
 @bp_pricing.route("/price-list.pdf", methods=["GET"])
 def price_list_pdf():
     periods = BillingPricePeriod.query.order_by(BillingPricePeriod.valid_from.desc()).all()
@@ -925,6 +994,12 @@ def price_list_pdf():
 
     statuses = _active_status_defs_canonical()
     prices_map = _load_prices_map(period_id)
+    try:
+        used_price_keys = _used_price_key_tokens(period_id)
+        special_locked_keys = _used_special_status_price_keys(period_id)
+    except Exception:
+        used_price_keys = set()
+        special_locked_keys = set()
 
     codes_for_matrix = [c for c in statuses.keys() if not _is_excluded_from_jump_matrix(c)]
 
@@ -973,13 +1048,19 @@ def price_list_pdf():
             vat_rate = Decimal("0.00")
 
         prices_by_height: Dict[int, Decimal] = {}
+        prices_active: set = set()
         for h in VALID_HEIGHTS:
             bp = prices_map.get((code, int(h)))
             if bp:
                 prices_by_height[h] = Decimal(str(bp.price_eur or "0.00"))
+                prices_active.add(h)
             elif code == PARTNER_TOPUP_CODE:
                 fallback_bp = prices_map.get((MEMBER_TOPUP_CODE, int(h)))
-                prices_by_height[h] = Decimal(str((fallback_bp.price_eur if fallback_bp else Decimal("0.00")) or "0.00"))
+                if fallback_bp:
+                    prices_by_height[h] = Decimal(str((fallback_bp.price_eur if fallback_bp else Decimal("0.00")) or "0.00"))
+                    prices_active.add(h)
+                else:
+                    prices_by_height[h] = Decimal("0.00")
             else:
                 prices_by_height[h] = Decimal("0.00")
 
@@ -989,6 +1070,7 @@ def price_list_pdf():
                 "label": label,
                 "vat_rate": Decimal(str(vat_rate or "0.00")),
                 "prices": prices_by_height,
+                "prices_active": prices_active,
             }
         )
 
@@ -1015,13 +1097,21 @@ def price_list_pdf():
             )
             for height_m in VALID_HEIGHTS
         }
-        if any(
-            (special_status.id, int(height_m)) in special_prices_map
+        prices_active = {
+            height_m
             for height_m in VALID_HEIGHTS
-        ):
+            if (special_status.id, int(height_m)) in special_prices_map
+        }
+        if prices_active:
             special_status_rows.append({
                 "name": special_status.name,
                 "prices": prices_by_height,
+                "prices_active": prices_active,
+                "locked_heights": {
+                    height_m
+                    for height_m in VALID_HEIGHTS
+                    if (special_status.id, int(height_m)) in special_locked_keys
+                },
             })
 
     orga_rules = {
@@ -1044,6 +1134,7 @@ def price_list_pdf():
         heights=VALID_HEIGHTS,
         matrix_rows=matrix_rows,
         special_status_rows=special_status_rows,
+        used_price_keys=used_price_keys,
         orga_rules=orga_rules,
         canopy_rent=canopy_rent,
         orga=orga,
@@ -1084,10 +1175,7 @@ def price_list_pdf():
             )
             return redirect(url_for("pricing.pricing_matrix", period_id=period_id))
 
-    filename = (
-        f"Abrechnung_Preisliste_{selected_period.name.replace(' ', '_')}_"
-        f"{generated_at_local.strftime('%Y_%m_%d_%H_%M')}.pdf"
-    )
+    filename = f"Preisliste_{_price_list_filename(selected_period.name)}.pdf"
 
     response = make_response(pdf_bytes)
     response.headers["Content-Type"] = "application/pdf"
@@ -1194,6 +1282,42 @@ def save_prices():
         seen_locked_labels.add(label)
         locked_labels.append(label)
 
+    # -----------------------------------------------------
+    # 0) Vorab-Validierung der Preisfelder (alles oder nichts)
+    # -----------------------------------------------------
+    # Leere Felder oder ungültige Texte führen zu einem Abbruch der gesamten
+    # Speicherung. "nz" (nicht zulässig) und Zahlen (inkl. 0 und negativ) sind gültig.
+    price_input_errors: List[str] = []
+    for code_raw in status_codes:
+        code = normalize_status_code(code_raw)
+        if _is_excluded_from_jump_matrix(code):
+            continue
+        sd_err = statuses.get(code)
+        disp_err = _clean_label(code, sd_err.label or code) if sd_err is not None else code
+        for h in VALID_HEIGHTS:
+            raw_check = request.form.get(f"price_{code}_{h}")
+            kind_check, _val_check = _parse_price_token(raw_check)
+            if kind_check in ("empty", "invalid"):
+                price_input_errors.append(f"{disp_err} · {h} m")
+    for special_id_raw in request.form.getlist("special_status_id"):
+        sid_check = _int(special_id_raw, default=0)
+        if not sid_check:
+            continue
+        ss_check = PricingSpecialStatus.query.get(sid_check)
+        ss_name = ss_check.name if ss_check is not None else f"Sonderstatus {sid_check}"
+        for h in VALID_HEIGHTS:
+            raw_sp = request.form.get(f"special_status_price_{sid_check}_{h}")
+            kind_sp_check, _v_sp = _parse_price_token(raw_sp)
+            if kind_sp_check in ("empty", "invalid"):
+                price_input_errors.append(f"{ss_name} ({h} m)")
+    if price_input_errors:
+        flash(
+            "Bitte geben Sie für folgende Felder einen Preis oder „nz“ ein: "
+            + ", ".join(price_input_errors),
+            "danger",
+        )
+        return redirect(url_for("pricing.pricing_matrix", period_id=period_id))
+
     try:
         with db.session.begin_nested():
             if membership_fees is not None:
@@ -1240,21 +1364,49 @@ def save_prices():
                     payout_basis = "gross"
 
                 for h in VALID_HEIGHTS:
-                    price_val = _dec(
-                        request.form.get(f"price_{code}_{h}"),
-                        default=Decimal("0.00"),
-                    )
+                    raw_value = request.form.get(f"price_{code}_{h}")
+                    kind, price_val = _parse_price_token(raw_value)
                     token = f"{code}|{int(h)}"
 
-                    bp = (
+                    # Alle BillingPrice-Zeilen dieser Periode/Höhe laden und per
+                    # Normalisierung zuordnen. Historische Schreibweisen wie
+                    # "Schueler_Ek1" und "Schüler Ek 1" betreffen denselben Status.
+                    candidates = (
                         BillingPrice.query
-                        .filter_by(
-                            period_id=period_id,
-                            status_code=code,
-                            height_m=int(h),
-                        )
-                        .first()
+                        .filter_by(period_id=period_id, height_m=int(h))
+                        .order_by(BillingPrice.id.asc())
+                        .all()
                     )
+                    canonical_rows = []
+                    legacy_rows = []
+                    for cand in candidates:
+                        if normalize_status_code(cand.status_code) != code:
+                            continue
+                        if cand.status_code == code:
+                            canonical_rows.append(cand)
+                        else:
+                            legacy_rows.append(cand)
+
+                    # NZ: "nicht zulässig" -> alle zugehörigen BillingPrice-Zeilen
+                    # entfernen (auch historische Schreibweisen). Bereits in Rechnung
+                    # verwendete Preise niemals löschen.
+                    if kind == "nz":
+                        if canonical_rows or legacy_rows:
+                            if token in used_price_tokens:
+                                _remember_locked(
+                                    _format_price_conflict_label(code, int(h), statuses)
+                                )
+                            else:
+                                for row_to_delete in (canonical_rows + legacy_rows):
+                                    db.session.delete(row_to_delete)
+                        continue
+
+                    if kind != "price":
+                        # Durch Vorab-Validierung ausgeschlossen; defensiv überspringen.
+                        continue
+
+                    # Referenzzeile für alten Preis: kanonische Zeile bevorzugen.
+                    bp = canonical_rows[0] if canonical_rows else (legacy_rows[0] if legacy_rows else None)
                     old_price = (
                         Decimal(str(bp.price_eur))
                         if bp is not None and bp.price_eur is not None
@@ -1274,7 +1426,9 @@ def save_prices():
                         _remember_locked(_format_price_conflict_label(code, int(h), statuses))
                         continue
 
-                    if bp:
+                    if bp is not None:
+                        # Keeper auf kanonische Schreibweise vereinheitlichen + aktualisieren.
+                        bp.status_code = code
                         bp.price_eur = price_val
                         bp.ku_credit_payout_basis = payout_basis
                     else:
@@ -1287,6 +1441,12 @@ def save_prices():
                                 ku_credit_payout_basis=payout_basis,
                             )
                         )
+
+                    # Überzählige Varianten (weitere kanonische/legacy Zeilen) bereinigen.
+                    for duplicate in (canonical_rows[1:] + legacy_rows):
+                        if duplicate is bp:
+                            continue
+                        db.session.delete(duplicate)
 
             # =================================================
             # 4a) SONDERSTATUS UND PERIODENPREISE
@@ -1326,14 +1486,30 @@ def save_prices():
                     raw_price = request.form.get(
                         f"special_status_price_{special_status.id}_{height_m}"
                     )
+                    # Feld nicht im Formular (z. B. NZ-Zelle) -> unverändert lassen.
+                    # Nur explizites "nz" entfernt eine Sonderpreis-Zeile.
                     if raw_price is None:
                         continue
-                    price_value = _dec(raw_price, default=Decimal("0.00"))
+                    kind_sp, price_value = _parse_price_token(raw_price)
                     price_row = PricingSpecialStatusPrice.query.filter_by(
                         period_id=period_id,
                         special_status_id=special_status.id,
                         height_m=int(height_m),
                     ).first()
+
+                    # NZ: Sonderpreis-Zeile entfernen (außer bereits historisch verwendet).
+                    if kind_sp == "nz":
+                        if price_row is not None:
+                            key_sp = (special_status.id, int(height_m))
+                            if key_sp in used_special_price_keys:
+                                _remember_locked(f"{special_status.name} ({height_m} m)")
+                            else:
+                                db.session.delete(price_row)
+                        continue
+
+                    if kind_sp != "price":
+                        continue
+
                     old_price = (
                         Decimal(str(price_row.price_eur))
                         if price_row is not None and price_row.price_eur is not None
@@ -1382,14 +1558,16 @@ def save_prices():
                     db.session.add(new_special_status)
                     db.session.flush()
                     for height_m in VALID_HEIGHTS:
+                        raw_new = request.form.get(f"special_status_new_price_{height_m}")
+                        kind_new, price_new = _parse_price_token(raw_new)
+                        if kind_new != "price":
+                            # nz / leer -> keine Preiszelle für diese Höhe anlegen.
+                            continue
                         db.session.add(PricingSpecialStatusPrice(
                             period_id=period_id,
                             special_status_id=new_special_status.id,
                             height_m=int(height_m),
-                            price_eur=_dec(
-                                request.form.get(f"special_status_new_price_{height_m}"),
-                                default=Decimal("0.00"),
-                            ),
+                            price_eur=price_new,
                         ))
 
             # =================================================

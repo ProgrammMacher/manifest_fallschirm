@@ -4,6 +4,7 @@ Zentralisiert Validierungslogik aus verschiedenen Routes/Services.
 """
 
 from typing import Optional
+from app.constants import VALID_HEIGHTS
 from app.models.person import Person
 
 
@@ -74,8 +75,7 @@ def status_allowed_for_person_and_slot(
 
 
 def validate_load_entry_height(height: Optional[int]) -> bool:
-    """Validiert, ob eine Höhe erlaubt ist."""
-    VALID_HEIGHTS = {1500, 3000, 4000}
+    """Validiert, ob eine Höhe erlaubt ist (zentrale Höhenquelle)."""
     return height in VALID_HEIGHTS if height else False
 
 

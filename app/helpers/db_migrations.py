@@ -1228,6 +1228,36 @@ def ensure_sepa_export_tables() -> None:
     db.session.flush()
 
 
+def ensure_aircraft_offered_height_table() -> None:
+    """
+    Legt die Zuordnungstabelle aircraft_offered_height an (idempotent).
+
+    Fachlich: reine UI-Auswahlhilfe pro Aircraft. Bestehende Aircraft erhalten
+    keine Einträge -> "alle Höhen werden angeboten". Bestehende Loads/Rechnungen
+    bleiben unberührt (die Tabelle wird dort nicht referenziert).
+    """
+    if not _table_exists("aircraft"):
+        return
+
+    db.session.execute(text(
+        """
+        CREATE TABLE IF NOT EXISTS aircraft_offered_height (
+            id INTEGER PRIMARY KEY,
+            aircraft_id INTEGER NOT NULL,
+            height_m INTEGER NOT NULL,
+            CONSTRAINT uq_aircraft_offered_height UNIQUE (aircraft_id, height_m),
+            FOREIGN KEY (aircraft_id) REFERENCES aircraft (id)
+        )
+        """
+    ))
+    db.session.execute(text(
+        "CREATE INDEX IF NOT EXISTS ix_aircraft_offered_height_aircraft_id "
+        "ON aircraft_offered_height (aircraft_id)"
+    ))
+
+    db.session.flush()
+
+
 def run_startup_migrations() -> None:
     """
     Sammelpunkt für alle Startup-Migrationen.
@@ -1256,3 +1286,4 @@ def run_startup_migrations() -> None:
     ensure_email_config_table()
     ensure_email_send_log_table()
     ensure_sepa_export_tables()
+    ensure_aircraft_offered_height_table()

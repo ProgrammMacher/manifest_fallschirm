@@ -27,7 +27,8 @@ def browser_results(tmp_path_factory):
       computeTandemBlocks: blockAlgorithms.computeTandemBlocks,
       computeInstructionBlocks: blockAlgorithms.computeInstructionBlocks,
       applySeatBlockHighlights, allowedStatusesForPerson,
-      personAllowedForStatus, isAffStudentStatus, isAuffuellerAllowedForSeat,
+      personAllowedForStatus, isPersonAllowedForSelectedStatus,
+      isAffStudentStatus, isAuffuellerAllowedForSeat,
       normalizeEntryArray, setSeatFromEntry, pasteClipboardIntoEditor, bindSeatDropTargets,
       getBaseSeatCount, setExtraSeatsUiCount, getExtraSeatsUiCount,
       setLoadHeightValue, populateStatusSelect, computeWarnings, loadSeatStatusList,
@@ -397,6 +398,21 @@ def test_missing_waiver_and_deleted_person(load_app, browser_results):
     assert browser_results["waiverMissing"] is False
     assert browser_results["deleted"] == []
     assert len(saved) == 1 and status == "completed"
+
+
+def test_person_dropdown_filters_by_selected_status(browser_results):
+    """Status -> Person: nur zum Status zulässige Personen anbieten (kein Fallback)."""
+    assert browser_results["personStatusFilter"] == {
+        "studentGast": False,     # Schüler + Gast = unzulässig
+        "studentEk1": True,       # Schüler + Schüler Ek 1 = zulässig
+        "studentGk6": True,       # Schüler + Schüler GK 6 = zulässig
+        "memberVerein": True,     # Mitglied + Verein = zulässig
+        "memberGast": False,      # Mitglied + Gast = unzulässig
+        "guestGast": True,        # Gast + Gast = zulässig
+        "noStatus": True,         # kein Status -> alle Personen
+        "specialStatus": True,    # Sonderstatus -> Personen-Kategorie ausgesetzt
+    }
+
 
 
 def test_missing_waiver_for_active_person(load_app, browser_results):
