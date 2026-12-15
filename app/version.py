@@ -1,4 +1,4 @@
-APP_VERSION = "1.3"
+APP_VERSION = "1.4"
 
 
 if __name__ == "__main__":
