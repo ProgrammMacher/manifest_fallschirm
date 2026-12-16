@@ -1,6 +1,6 @@
 "use strict";
 
-const STUDENT_STATUSES = ["Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler GK 6"];
+const STUDENT_STATUSES = ["Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler Ergänz 4", "Schüler GK 6"];
 const TD_STATUSES = ["TD", "TD-Vereins-Schirm"];
 const VIDEO_STATUS_CODES = ["Video"];
 const AFF_TEACHER_STATUS = "Aff-Lehrer";

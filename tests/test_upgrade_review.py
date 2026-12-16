@@ -354,7 +354,7 @@ def test_startup_upgrade_writes_report_and_preserves_customer_masters(tmp_path, 
         db.engine.dispose()
     report = (path.parent / "upgrade_report.txt").read_text(encoding="utf-8")
     assert "Ursprungsversion: 20261203_special_status_active_only" in report
-    assert "Zielversion: 20261209_aircraft_offered_height" in report
+    assert "Zielversion: 20261217_loadentry_aff_repeat" in report
     assert "20261204_aircraft_payload" in report
     assert "20261205_legacy_archive_payload" in report
     assert "20261208_invoice_number_per_year" in report

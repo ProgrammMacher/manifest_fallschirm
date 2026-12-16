@@ -410,6 +410,7 @@ def create_app(*, selected_database: str | None = None, project_development: boo
     from app.models.status_definition import StatusDefinition
     from app.models.flugplatz import Flugplatz
     from app.models.billing_config import BillingPrice, BillingPricePeriod
+    from app.models.course import Course, CoursePrice
     from app.models.pricing_special_status import (
         PricingSpecialStatus,
         PricingSpecialStatusPrice,

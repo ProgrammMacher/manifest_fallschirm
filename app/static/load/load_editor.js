@@ -8,7 +8,7 @@
   // ---------------------------------------------------------------------------
   // 1) Konstanten
   // ---------------------------------------------------------------------------
-  const STUDENT_STATUSES = ["Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler GK 6"];
+  const STUDENT_STATUSES = ["Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler Ergänz 4", "Schüler GK 6"];
   const TD_STATUSES = ["TD", "TD-Vereins-Schirm"];
   const VIDEO_STATUS_CODES = ["Video"];
   const TANDEM_GUEST_ALLOWED_STATUSES = ["G-TD", "G-TD-Video", "Mitflieger"]; // Tandemgäste (alle Arten)

@@ -48,6 +48,11 @@ CANONICAL: Dict[str, str] = {
     "SCHUELER GK 6": "Schüler GK 6",
     "SCHÜLER GK 6": "Schüler GK 6",
 
+    "SCHUELER ERGAENZ 4": "Schüler Ergänz 4",
+    "SCHUELER ERGÄNZ 4": "Schüler Ergänz 4",
+    "SCHÜLER ERGAENZ 4": "Schüler Ergänz 4",
+    "SCHÜLER ERGÄNZ 4": "Schüler Ergänz 4",
+
     # -------------------------
     # Lehrer
     # -------------------------
@@ -149,6 +154,7 @@ OFFICIAL_STATUS_CODES = (
     "Schüler",
     "Schüler Ek 1",
     "Schüler Ek 2",
+    "Schüler Ergänz 4",
     "Schüler GK 6",
     "Schueler-Aff-1",
     "Schueler-Aff-2",
@@ -172,11 +178,11 @@ DISPLAY_LABELS: Dict[str, str] = {
 
 _STATUS_GROUPS: Dict[str, frozenset[str]] = {
     "student": frozenset({
-        "Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler GK 6",
+        "Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler Ergänz 4", "Schüler GK 6",
         "Schueler-Aff-1", "Schueler-Aff-2",
     }),
     "instruction_student": frozenset({
-        "Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler GK 6",
+        "Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler Ergänz 4", "Schüler GK 6",
     }),
     "teacher": frozenset({
         "Lehrer", "Lehrer Ek 1", "Lehrer Ek 2", "Lehrer GK 6",
@@ -194,13 +200,13 @@ _STATUS_GROUPS: Dict[str, frozenset[str]] = {
     }),
     "cost_marker": frozenset({"Miete", "Schirmmiete", "Orga"}),
     "cost_eligible": frozenset({
-        "Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler GK 6",
+        "Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler Ergänz 4", "Schüler GK 6",
         "Schueler-Aff-1", "Schueler-Aff-2",
         "G-TD", "G-TD-Video", "Mitflieger",
         "Miete", "Schirmmiete", "Orga",
     }),
     "gear_rental_forbidden": frozenset({
-        "Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler GK 6",
+        "Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler Ergänz 4", "Schüler GK 6",
         "Schueler-Aff-1", "Schueler-Aff-2",
         "G-TD", "G-TD-Video", "Mitflieger",
     }),

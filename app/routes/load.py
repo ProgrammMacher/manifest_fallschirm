@@ -353,6 +353,7 @@ def _archive_entry_css_class(load: Load, entry: LoadEntry) -> str:
         "Schüler",
         "Schüler Ek 1",
         "Schüler Ek 2",
+        "Schüler Ergänz 4",
         "Schüler GK 6",
         "SCHUELER-AFF-1",
         "SCHUELER-AFF-2",

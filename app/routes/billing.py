@@ -1304,7 +1304,7 @@ def _invoice_content_status_codes(invoice: Invoice) -> set[str]:
             codes.add("guest")
         elif status in {"G-TD", "G-TD-Video"}:
             codes.add("tandem_guest")
-        elif status in {"Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler GK 6"}:
+        elif status in {"Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler Ergänz 4", "Schüler GK 6"}:
             codes.add("student")
         elif status in {"Schueler-Aff-1", "Schueler-Aff-2"}:
             codes.add("aff_student")
@@ -1361,7 +1361,7 @@ def _billable_person_content_status_codes(person: Person | None, entries: list[L
             codes.add("guest")
         elif status in {"G-TD", "G-TD-Video"}:
             codes.add("tandem_guest")
-        elif status in {"Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler GK 6"}:
+        elif status in {"Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler Ergänz 4", "Schüler GK 6"}:
             codes.add("student")
         elif status in {"Schueler-Aff-1", "Schueler-Aff-2"}:
             codes.add("aff_student")

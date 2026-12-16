@@ -59,6 +59,13 @@ class LoadEntry(db.Model):
     is_video = db.Column(db.Boolean, nullable=False, default=False, server_default="0")
     gear_rental = db.Column(db.Boolean, nullable=False, default=False, server_default="0")
 
+    # AFF-Wiederholungssprung (kostenpflichtig, kein reguläres Kurskontingent).
+    # Nur im Zusammenhang mit Schueler-Aff-1/Schueler-Aff-2 fachlich relevant.
+    # False = regulärer AFF-Kurssprung; True = kostenpflichtige Wiederholung.
+    is_aff_repeat = db.Column(
+        db.Boolean, nullable=False, default=False, server_default="0"
+    )
+
     payload_kg = db.Column(db.Float, nullable=True)
 
     billed = db.Column(db.Boolean, nullable=False, default=False, server_default="0", index=True)

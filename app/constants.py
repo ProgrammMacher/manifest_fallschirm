@@ -11,6 +11,7 @@ STUDENT_STATUSES = {
     "Schüler",
     "Schüler Ek 1",
     "Schüler Ek 2",
+    "Schüler Ergänz 4",
     "Schüler GK 6",
     "Schueler-Aff-1",
     "Schueler-Aff-2",
@@ -128,3 +129,41 @@ PERSON_STATUSES = (
     | PARTNER_MEMBER_STATUSES
     | MEMBER_STATUSES
 )
+
+
+# ============================================================
+# Ausbildungskurse (Phase 1) – technische Kurskennungen
+# ------------------------------------------------------------
+# Kursreferenz auf Rechnungen erfolgt über invoice_item.manual_position_code.
+# Vollständige Kursrechnungen verwenden FULL_COURSE_CODES (geben Ausbildungssprünge
+# frei). Anzahlungen verwenden DEPOSIT_COURSE_CODES (geben KEINE Sprünge frei).
+# ============================================================
+FULL_COURSE_CODES = frozenset({
+    "course_ek1",
+    "course_ek2",
+    "course_ergaenz",
+    "course_gk",
+    "course_ffk",
+    "course_refresh",
+    "course_aff",
+})
+
+DEPOSIT_COURSE_CODES = frozenset({
+    "course_ek1_deposit",
+    "course_ek2_deposit",
+    "course_ergaenz_deposit",
+    "course_gk_deposit",
+    "course_ffk_deposit",
+    "course_refresh_deposit",
+    "course_aff_deposit",
+})
+
+# Statuscodes, die als verbrauchte klassische Ausbildungssprünge zählen.
+# Basisstatus "Schüler" ist bewusst NICHT enthalten; AFF-Status werden separat
+# (getrennt nach Lehreranzahl) behandelt.
+TRAINING_STATUSES = frozenset({
+    "Schüler Ek 1",
+    "Schüler Ek 2",
+    "Schüler Ergänz 4",
+    "Schüler GK 6",
+})

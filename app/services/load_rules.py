@@ -11,7 +11,9 @@ from app.helpers.status_code import normalize_status_code
 
 
 TEACHER_STATUS = "Lehrer"
-STUDENT_STATUSES = frozenset({"Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler GK 6"})
+STUDENT_STATUSES = frozenset(
+    {"Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler Ergänz 4", "Schüler GK 6"}
+)
 MAX_EXTRA_SEATS_PER_LOAD = 4
 MAX_INSTRUCTION_SEAT_DISTANCE = 3
 
@@ -210,7 +212,7 @@ def _validate_filler_rules(
         allowed_block_statuses = {
             "G-TD", "G-TD-Video", "TD", "TD-Vereins-Schirm", "Video",
             "Videomann", "Lehrer", "Schüler", "Schüler Ek 1", "Schüler Ek 2",
-            "Schüler GK 6",
+            "Schüler Ergänz 4", "Schüler GK 6",
         }
         incompatible_entries = [
             entry

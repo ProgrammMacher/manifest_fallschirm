@@ -583,7 +583,7 @@ th.resizable:hover::after {
                     {% endif %}
                   {% endif %}
                 {% endfor %}
-                {% if (not css_class) and (e.pricing_special_status_id is none) and e.status_code in ["Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler GK 6", "Schueler-Aff-1", "Schueler-Aff-2"] %}
+                {% if (not css_class) and (e.pricing_special_status_id is none) and e.status_code in ["Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler Ergänz 4", "Schüler GK 6", "Schueler-Aff-1", "Schueler-Aff-2"] %}
                   {% set css_class = "instruction-seat instruction-seat-1" %}
                 {% endif %}
 

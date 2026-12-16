@@ -15,6 +15,7 @@ from app.models.billing_config import (
 )
 from app.models.flugplatz import Flugplatz
 from app.models.status_definition import StatusDefinition
+from app.models.course import Course, CoursePrice
 
 
 _SEED_PERIOD_NAME = "Standardpreisliste ab 01.08.2026"
@@ -132,6 +133,9 @@ _STATUS_DEFINITIONS = (
     ("Miete Tandemmaster", "Miete Fallschirm Tandemmaster", 100, "19.00"),
     ("Miete Verein", "Miete Fallschirm Verein", 100, "7.00"),
     ("Orga", "Organisationspauschale", 100, "7.00"),
+    # --- Ausbildungskurse (Phase 1) ---
+    # Schüler Ergänz 4: zwischen Ek 2 (32) und GK 6 (33) einsortiert.
+    ("Schüler Ergänz 4", "Sprungschüler Ergänzungskurs", 33, "0.00"),
 )
 
 # code, height in metres, amount, payout basis
@@ -279,13 +283,49 @@ _PRICES = (
     ("TD-Vereins-Schirm", 7500, "-110.00", "net"),
     ("Verein", 7500, "70.00", "gross"),
     ("Video", 7500, "-80.00", "net"),
+    # --- Ausbildungskurse (Phase 1) ---
+    # Schüler Ergänz 4: 0 € im Kurs enthalten (wie Ek1/Ek2/GK6).
+    ("Schüler Ergänz 4", 600, "0.00", "gross"),
+    ("Schüler Ergänz 4", 1500, "0.00", "gross"),
+    ("Schüler Ergänz 4", 3000, "0.00", "gross"),
+    ("Schüler Ergänz 4", 3500, "0.00", "gross"),
+    ("Schüler Ergänz 4", 4000, "0.00", "gross"),
 )
 
 _ORGARULE_STATUSES = (
     "Aff-Lehrer", "Auffüller Gast", "Auffüller Partner-Verein", "Auffüller Verein",
     "G-TD", "G-TD-Video", "Gast", "Lehrer", "Mitflieger", "Partner-Verein",
     "Schueler-Aff-1", "Schueler-Aff-2", "Schüler", "Schüler Ek 1", "Schüler Ek 2",
-    "Schüler GK 6", "TD", "TD-Vereins-Schirm", "Verein", "Video",
+    "Schüler Ergänz 4", "Schüler GK 6",
+    "TD", "TD-Vereins-Schirm", "Verein", "Video",
+)
+
+
+# ---------------------------------------------------------------------------
+# Ausbildungskurse (Phase 1) – initiale Stammdaten für NEUE Installationen.
+# Die Preise sind Ausgangswerte; die Pflege erfolgt später über die Preismatrix.
+# `student_status` ist bei AFF kommasepariert (Phase 1: Aff-2, dann Aff-1).
+# ---------------------------------------------------------------------------
+# code, name, jumps, student_status, sort_order
+_COURSES = (
+    ("course_ek1", "Einweisungskurs 1", 1, "Schüler Ek 1", 10),
+    ("course_ek2", "Einweisungskurs 2", 2, "Schüler Ek 2", 20),
+    ("course_ergaenz", "Ergänzungskurs 4", 4, "Schüler Ergänz 4", 30),
+    ("course_gk", "Grundkurs 6", 6, "Schüler GK 6", 40),
+    ("course_ffk", "Freifallkurs", 0, "", 50),
+    ("course_refresh", "Refresh-Kurs", 0, "", 60),
+    ("course_aff", "AFF-Kurs", 7, "Schueler-Aff-2,Schueler-Aff-1", 70),
+)
+
+# course_code, price_eur (Brutto), vat_rate
+_COURSE_PRICES = (
+    ("course_ek1", "230.00", "0.00"),
+    ("course_ek2", "290.00", "0.00"),
+    ("course_ergaenz", "310.00", "0.00"),
+    ("course_gk", "600.00", "0.00"),
+    ("course_ffk", "230.00", "0.00"),
+    ("course_refresh", "50.00", "0.00"),
+    ("course_aff", "1600.00", "0.00"),
 )
 
 
@@ -361,6 +401,36 @@ def seed_neutral_installation() -> bool:
             BillingOrgaRule(id=rule_id, period_id=period.id, status_code=code, apply_orga=False)
             for rule_id, code in enumerate(_ORGARULE_STATUSES, start=1)
         )
+
+        # --- Ausbildungskurse (Phase 1): Kursdefinitionen + Preise der Startperiode ---
+        # Idempotent: nur wenn noch keine Kurse existieren. Gibt keine Sprungkontingente frei.
+        if Course.query.first() is None:
+            db.session.add_all(
+                Course(
+                    id=course_id,
+                    code=code,
+                    name=name,
+                    jumps=jumps,
+                    student_status=student_status,
+                    is_active=True,
+                    sort_order=sort_order,
+                )
+                for course_id, (code, name, jumps, student_status, sort_order)
+                in enumerate(_COURSES, start=1)
+            )
+            db.session.flush()
+            course_id_by_code = {c.code: c.id for c in Course.query.all()}
+            db.session.add_all(
+                CoursePrice(
+                    period_id=period.id,
+                    course_id=course_id_by_code[code],
+                    price_eur=Decimal(price_eur),
+                    vat_rate=Decimal(vat_rate),
+                )
+                for code, price_eur, vat_rate in _COURSE_PRICES
+                if code in course_id_by_code
+            )
+
         db.session.commit()
     except Exception:
         db.session.rollback()
