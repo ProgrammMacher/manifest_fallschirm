@@ -697,6 +697,16 @@
         </div>
       {% endif %}
 
+      {% if extra_position_no_results %}
+        <div style="margin-top: 4mm; padding: 6mm; text-align: center; border: 1px solid var(--line); border-radius: 4mm; background: #ffffff;">
+          <div style="font-size: 12pt; font-weight: 700;">
+            Für die gewählten Zusatzpositionen wurden keine passenden Personen oder Positionen gefunden.
+          </div>
+          <div class="muted" style="margin-top: 2mm;">
+            Bitte erweitern Sie den Zeitraum oder ändern Sie die Filter.
+          </div>
+        </div>
+      {% else %}
       <div class="summary-grid">
         {% for tile in summary_tiles %}
           <div class="summary-card">
@@ -873,12 +883,13 @@
       <table>
         <thead>
           <tr>
-            <th style="width: 13%;">Datum</th>
-            <th style="width: 10%;">Uhrzeit</th>
-            <th style="width: 10%;">Load</th>
-            <th style="width: 20%;">Flugplatz</th>
-            <th style="width: 20%;">Flugzeug</th>
-            <th style="width: 9%;" class="text-end">Sprünge</th>
+            <th style="width: 6%;">Nr.</th>
+            <th style="width: 12%;">Datum</th>
+            <th style="width: 9%;">Uhrzeit</th>
+            <th style="width: 9%;">Load</th>
+            <th style="width: 19%;">Flugplatz</th>
+            <th style="width: 19%;">Flugzeug</th>
+            <th style="width: 8%;" class="text-end">Sprünge</th>
             <th style="width: 9%;" class="text-end">Payload</th>
             <th style="width: 9%;">Tanken</th>
           </tr>
@@ -888,6 +899,7 @@
             {% set dt = l.actual_time or l.created_at %}
             {% set load_stats = per_load.get(l.id, {}) %}
             <tr>
+              <td class="text-muted">{{ loop.index }}</td>
               <td class="nowrap">{{ dt.strftime('%d.%m.%Y') if dt else '–' }}</td>
               <td class="nowrap">{{ dt.strftime('%H:%M') if dt else '–' }}</td>
               <td>Load {{ l.load_number }}</td>
@@ -898,7 +910,7 @@
               <td>{{ 'Ja' if l.fuel_required else 'Nein' }}</td>
             </tr>
           {% else %}
-            <tr><td colspan="8" class="muted">Keine Loads im aktuellen Filter.</td></tr>
+            <tr><td colspan="9" class="muted">Keine Loads im aktuellen Filter.</td></tr>
           {% endfor %}
         </tbody>
       </table>
@@ -907,7 +919,7 @@
     <section class="section">
       <h2 class="section-title">Gefilterte Positionen</h2>
       <p class="section-subtitle">Alle gefilterten Positionen (Load-basiert und manuelle Rechnungen) inklusive Preisaufschlüsselung.</p>
-      {% set detail_col_count = 8
+      {% set detail_col_count = 9
           + (1 if show_col_net else 0)
           + (1 if show_col_vat else 0)
           + (1 if show_col_vatrate else 0)
@@ -918,6 +930,7 @@
       <table class="detail-table">
         <thead>
           <tr>
+            <th style="width: 3.5%;">Nr.</th>
             <th>Datum</th>
             <th>Zeit</th>
             <th>Load</th>
@@ -939,6 +952,7 @@
             {% set status_bg = row.status_bg if row.status_bg is defined else None %}
             {% set status_border = row.status_border if row.status_border is defined else None %}
             <tr>
+              <td class="text-muted">{{ loop.index }}</td>
               <td class="nowrap">{{ row.date.strftime('%d.%m.%Y') if row.date else '–' }}</td>
               <td class="nowrap">{{ row.time or '–' }}</td>
               <td>{{ row.load_label if row.load_label else ('Load ' ~ row.load_number) }}</td>
@@ -967,7 +981,7 @@
         </tbody>
         <tfoot>
           <tr>
-            <th colspan="8" class="text-end">Summe</th>
+            <th colspan="9" class="text-end">Summe</th>
             {% if show_col_net %}<th class="text-end nowrap">{{ "{:,.2f}".format(matched_entries | sum(attribute='price_net')).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</th>{% endif %}
             {% if show_col_vat %}<th class="text-end nowrap">{{ "{:,.2f}".format(matched_entries | sum(attribute='price_vat')).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</th>{% endif %}
             {% if show_col_vatrate %}<th class="text-end">–</th>{% endif %}
@@ -985,6 +999,7 @@
         <table>
           <thead>
             <tr>
+              <th style="width: 6%;">Nr.</th>
               <th>Datum</th>
               <th>Zeit</th>
               <th>Load</th>
@@ -998,6 +1013,7 @@
           <tbody>
             {% for row in extra_rental_items %}
               <tr>
+                <td class="text-muted">{{ loop.index }}</td>
                 <td class="nowrap">{{ row.date.strftime('%d.%m.%Y') if row.date else '–' }}</td>
                 <td class="nowrap">{{ row.time or '–' }}</td>
                 <td>Load {{ row.load_number }}</td>
@@ -1019,6 +1035,7 @@
         <table>
           <thead>
             <tr>
+              <th style="width: 6%;">Nr.</th>
               <th>Datum</th>
               <th>Zeit</th>
               <th>Load</th>
@@ -1032,6 +1049,7 @@
           <tbody>
             {% for row in extra_orga_items %}
               <tr>
+                <td class="text-muted">{{ loop.index }}</td>
                 <td class="nowrap">{{ row.date.strftime('%d.%m.%Y') if row.date else '–' }}</td>
                 <td class="nowrap">{{ row.time or '–' }}</td>
                 <td>Load {{ row.load_number }}</td>
@@ -1126,9 +1144,9 @@
           <div class="metric-list">
             <div class="metric-row"><div class="metric-label">Durchgeführte Loads</div><div class="metric-value">{{ total_loads }}</div></div>
             <div class="metric-row"><div class="metric-label">Gefilterte Sprünge</div><div class="metric-value">{{ total_entries }}</div></div>
-            <div class="metric-row"><div class="metric-label">Summe abrechnungsfähig</div><div class="metric-value">{{ "{:,.2f}".format(billing_sum_billable).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</div></div>
-            <div class="metric-row"><div class="metric-label">Summe offen fakturiert</div><div class="metric-value">{{ "{:,.2f}".format(billing_sum_open_invoices).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</div></div>
-            <div class="metric-row"><div class="metric-label">Delta (abrechnungsfähig - offen)</div><div class="metric-value">{{ "{:,.2f}".format(billing_delta).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</div></div>
+            <div class="metric-row"><div class="metric-label">Rechnungsvolumen gesamt</div><div class="metric-value">{{ "{:,.2f}".format(billing_sum_billable).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</div></div>
+            <div class="metric-row"><div class="metric-label">Offene Posten</div><div class="metric-value">{{ "{:,.2f}".format(billing_sum_open_invoices).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</div></div>
+            <div class="metric-row"><div class="metric-label">Bereits bezahlt</div><div class="metric-value">{{ "{:,.2f}".format(billing_delta).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</div></div>
             <div class="metric-row"><div class="metric-label">Berichtszeitraum</div><div class="metric-value">{{ report_period_label }}</div></div>
           </div>
         </div>
@@ -1163,6 +1181,7 @@
         </div>
       </div>
     </section>
+      {% endif %}
   </main>
 </body>
 </html>

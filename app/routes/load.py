@@ -38,7 +38,7 @@ from app.models.aircraft import Aircraft
 from app.models.person import Person
 from app.models.flugplatz import Flugplatz
 from app.models.status_definition import StatusDefinition
-from app.models.billing_config import BillingConfig, BillingPrice, BillingPricePeriod
+from app.models.billing_config import BillingConfig, BillingPrice, BillingPricePeriod, BillingOrgaRule
 from app.models.invoice import Invoice
 from app.models.invoice_item import InvoiceItem
 from app.models.pricing_special_status import PricingSpecialStatus, PricingSpecialStatusPrice
@@ -2912,7 +2912,12 @@ def _make_entry_matcher(args):
     return entry_matches
 
 
-def _compute_extras_from_completed_loads(loads: list[Load], args):
+def _compute_extras_from_completed_loads(
+    loads: list[Load],
+    args,
+    *,
+    restrict_person_ids: set[int] | None = None,
+):
     """
     Berechnet Zusatzpositionen getrennt:
       - Schirmmiete (mit Tages-Cap, wenn max_count gesetzt) → PRO PERSON
@@ -2926,8 +2931,21 @@ def _compute_extras_from_completed_loads(loads: list[Load], args):
       (filtered_loads, rental_items, orga_items,
        rental_sum_net, rental_sum_vat, rental_sum_gross,
        orga_sum_net, orga_sum_vat, orga_sum_gross)
+
+    restrict_person_ids:
+      Optionale Statistik-Filtermenge (person_id-Set) für den Zusatzpositions-
+      filter (`extra_type`, Pass 2). Wird zusätzlich zu den bestehenden
+      Entry-Filtern (`_make_entry_matcher`) angewendet.
     """
     entry_matches = _make_entry_matcher(args)
+    if restrict_person_ids is not None:
+        _base_entry_matches = entry_matches
+
+        def entry_matches(e: LoadEntry) -> bool:
+            return (
+                _base_entry_matches(e)
+                and int(getattr(e, "person_id", 0) or 0) in restrict_person_ids
+            )
 
     # Deterministische Reihenfolge für Loads (MUSS VOR DER ENTRY-SAMMLUNG SEIN)
     loads_sorted = sorted(
@@ -3193,6 +3211,7 @@ def _build_manual_invoice_item_rows(args) -> list[dict]:
             manual_unit = (getattr(item, "manual_unit", "") or "").strip()
 
             rows.append({
+                "invoice_id": getattr(inv, "id", None),
                 "row_type": "manual_invoice",
                 "item_type": "Manuelle Rechnung",
                 "item_desc": (getattr(item, "description", "") or getattr(inv, "manual_title", "") or "Manuelle Position").strip(),
@@ -3242,8 +3261,75 @@ def _fmt_money_de(value, decimals: int = 2) -> str:
         d = Decimal(str(value or "0"))
     except Exception:
         d = Decimal("0.00")
-    s = f"{d:.{decimals}f}"
-    return s.replace(".", ",")
+    s = f"{d:,.{decimals}f}"
+    return s.replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def _statistics_filtered_invoice_kpis(context) -> dict:
+    """
+    Rechnungs-Kennzahlen auf derselben Datenbasis wie die aktuelle Statistik.
+
+    Berücksichtigt werden finale, nicht stornierte Rechnungen, die
+    - mindestens einen LoadEntry der gefilterten Statistikpositionen
+      (`matched_entries`) enthalten, oder
+    - zu den manuellen Rechnungen der gefilterten Statistik gehören
+      (`manual_invoice_rows`; im Zusatzpositionsmodus leer).
+
+    Definitionen wie im Billing-Report:
+      sum_billable      = Summe aller relevanten Rechnungsbeträge (total_amount)
+      sum_open_invoices = Summe der offenen Anteile (offene Posten)
+      delta             = sum_billable - sum_open_invoices (bereits bezahlt)
+    """
+    from app.routes.billing import _invoice_open_amount_for_kpi
+
+    entry_ids = sorted({
+        int(row.get("entry_id"))
+        for row in (context.get("matched_entries") or [])
+        if row.get("entry_id")
+    })
+    invoice_ids: set[int] = {
+        int(row.get("invoice_id"))
+        for row in (context.get("manual_invoice_rows") or [])
+        if row.get("invoice_id")
+    }
+
+    if entry_ids:
+        entry_invoice_rows = (
+            db.session.query(InvoiceItem.invoice_id)
+            .join(Invoice, Invoice.id == InvoiceItem.invoice_id)
+            .filter(
+                InvoiceItem.load_entry_id.in_(entry_ids),
+                Invoice.is_deleted.is_(False),
+                Invoice.stage == "final",
+            )
+            .distinct()
+            .all()
+        )
+        invoice_ids.update(int(row[0]) for row in entry_invoice_rows if row and row[0])
+
+    invoices = []
+    if invoice_ids:
+        invoices = (
+            Invoice.query.filter(
+                Invoice.id.in_(sorted(invoice_ids)),
+                Invoice.is_deleted.is_(False),
+                Invoice.stage == "final",
+            ).all()
+        )
+
+    sum_billable = sum(
+        (Decimal(str(inv.total_amount or "0.00")) for inv in invoices),
+        Decimal("0.00"),
+    )
+    sum_open_invoices = sum(
+        (_invoice_open_amount_for_kpi(inv) for inv in invoices),
+        Decimal("0.00"),
+    )
+    return {
+        "sum_billable": sum_billable,
+        "sum_open_invoices": sum_open_invoices,
+        "delta": sum_billable - sum_open_invoices,
+    }
 
 
 def _build_invoice_info_by_entry(entry_ids: list[int]) -> dict[int, dict[str, object]]:
@@ -3402,6 +3488,44 @@ def _iter_export_rows(loads: list[Load], args):
         orga_sum_net, orga_sum_vat, orga_sum_gross
     ) = _compute_extras_from_completed_loads(loads, args)
 
+    # Zusatzpositionsfilter (`extra_type`) als echter Statistikfilter:
+    # Pass 1 → qualifizierende Personen + relevante Loads; Pass 2 → reduzieren.
+    selected_extra_types = _selected_statistics_extra_types(args)
+    if selected_extra_types:
+        _base_entry_matches = entry_matches
+        _qualifying_person_ids, _keep_load_ids = _extra_position_filter_person_and_load_ids(
+            loads2,
+            selected_extra_types,
+            orga_items,
+            rental_items,
+            _base_entry_matches,
+        )
+
+        if not _qualifying_person_ids or not _keep_load_ids:
+            loads2 = []
+            rental_items = []
+            orga_items = []
+            rental_sum_net = rental_sum_vat = rental_sum_gross = Decimal("0.00")
+            orga_sum_net = orga_sum_vat = orga_sum_gross = Decimal("0.00")
+        else:
+            def entry_matches(e: LoadEntry) -> bool:
+                return (
+                    _base_entry_matches(e)
+                    and int(getattr(e, "person_id", 0) or 0) in _qualifying_person_ids
+                )
+
+            loads2 = [l for l in loads2 if getattr(l, "id", None) in _keep_load_ids]
+            (
+                loads2,
+                rental_items, orga_items,
+                rental_sum_net, rental_sum_vat, rental_sum_gross,
+                orga_sum_net, orga_sum_vat, orga_sum_gross
+            ) = _compute_extras_from_completed_loads(
+                loads2,
+                args,
+                restrict_person_ids=_qualifying_person_ids,
+            )
+
     entry_ids = [
         int(getattr(e, "id", 0) or 0)
         for l in loads2
@@ -3536,8 +3660,187 @@ def _iter_export_rows(loads: list[Load], args):
         }
 
     # 3) Manuelle Rechnungspositionen (rechnungsbasiert)
-    for row in _build_manual_invoice_item_rows(args):
-        yield row
+    # Bei aktivem Zusatzpositionsfilter gehören manuelle Rechnungen nicht zur
+    # Ergebnismenge (kein fachlicher Bezug zu Orga/Schirmmiete).
+    if not selected_extra_types:
+        for row in _build_manual_invoice_item_rows(args):
+            yield row
+
+
+# Anzeigereihenfolge der Statusauswahl unter /loads/statistics.
+# WICHTIG: Nur für die Statistik-Seite. Es werden weder die Datenbank noch
+# `sort_order` verändert, und der Load-Editor oder andere Statuslisten bleiben
+# unberührt. Auffüller-Status stehen direkt unter ihrem Hauptstatus.
+STATISTICS_STATUS_ORDER = (
+    "Verein",
+    "Auffüller Verein",
+    "Partner-Verein",
+    "Auffüller Partner-Verein",
+    "Gast",
+    "Auffüller Gast",
+    "Lehrer",
+    "AFF-LEHRER",
+    "Schüler",
+    "Schüler Ek 1",
+    "Schüler Ek 2",
+    "Schüler GK 6",
+    "SCHUELER-AFF-1",
+    "SCHUELER-AFF-2",
+    "G-TD",
+    "G-TD-Video",
+    "TD",
+    "TD-Vereins-Schirm",
+    "Video",
+    "Mitflieger",
+)
+
+# Reine Abrechnungsbestandteile (Pauschalen/Kosten), die nie als
+# `load_entry.status_code` vorkommen. Sie werden in der Statusauswahl der
+# Statistik nicht mehr angeboten, sondern über den separaten Filter
+# "Zusatzpositionen" (`extra_type=orga` / `extra_type=schirmmiete`) gefiltert.
+STATISTICS_EXTRA_POSITION_STATUS_CODES = {
+    "Orga",
+    "Miete Gast",
+    "Miete Tandemmaster",
+    "Miete Verein",
+}
+
+# Labels für den separaten Filter "Zusatzpositionen" unter /loads/statistics.
+STATISTICS_EXTRA_TYPE_LABELS = {
+    "orga": "Organisationspauschale",
+    "schirmmiete": "Schirmmiete",
+}
+
+
+def _selected_statistics_extra_types(args) -> list[str]:
+    """Gewählte Zusatzpositions-Filter (extra_type=orga|schirmmiete), stabil sortiert."""
+    if hasattr(args, "getlist"):
+        raw = args.getlist("extra_type")
+    else:
+        single = args.get("extra_type")
+        raw = [single] if single else []
+    values = {(t or "").strip().lower() for t in raw if (t or "").strip()}
+    return [key for key in STATISTICS_EXTRA_TYPE_LABELS if key in values]
+
+
+def _statistics_effective_period_id(load, matched_entries=None) -> int | None:
+    """Preismodell-ID eines Loads (pricing_model_id, sonst tagesaktuelles Modell)."""
+    model_id = getattr(load, "pricing_model_id", None)
+    if model_id:
+        try:
+            return int(model_id)
+        except Exception:
+            pass
+    for entry in (matched_entries or []):
+        try:
+            day = BillingService._entry_day(entry)
+            period = BillingService.get_active_price_period(day=day)
+        except Exception:
+            period = None
+        if period is not None:
+            try:
+                return int(period.id)
+            except Exception:
+                return None
+    return None
+
+
+def _extra_position_filter_person_and_load_ids(
+    loads,
+    selected_extra_types,
+    orga_items,
+    rental_items,
+    base_entry_matches,
+):
+    """
+    Pass 1 → Pass 2 des Zusatzpositionsfilters (`extra_type`).
+
+    Rückgabe: (qualifying_person_ids, keep_load_ids)
+
+    - qualifying_person_ids: Personen, die die gewählten Zusatzpositionen
+      tatsächlich verursacht haben (Vereinigungsmenge der gewählten Typen).
+    - keep_load_ids: Loads, die in die gefilterte Statistik übernommen werden.
+
+      * Schirmmiete (unverändert): Load enthält einen passenden Entry einer
+        Person mit Schirmmiete.
+      * Orga (präzisiert): Load enthält einen passenden Entry einer Person mit
+        Orga UND gehört zu einem Preismodell, das für diese Person tatsächlich
+        Orga erzeugt (`orga_fee_eur > 0` und Status-Regel `apply_orga = True`).
+    """
+    orga_person_ids: set[int] = set()
+    rental_person_ids: set[int] = set()
+    if "orga" in selected_extra_types:
+        orga_person_ids = {
+            int(item["person_id"]) for item in orga_items if item.get("person_id")
+        }
+    if "schirmmiete" in selected_extra_types:
+        rental_person_ids = {
+            int(item["person_id"]) for item in rental_items if item.get("person_id")
+        }
+
+    qualifying_person_ids = orga_person_ids | rental_person_ids
+    if not qualifying_person_ids:
+        return set(), set()
+
+    keep_load_ids: set[int] = set()
+    orga_rules_cache: dict[int, dict[str, bool]] = {}
+    orga_amount_cache: dict[int, float] = {}
+
+    for load in loads:
+        load_id = getattr(load, "id", None)
+        if load_id is None:
+            continue
+        matched_entries = [
+            e
+            for e in (getattr(load, "entries", None) or [])
+            if base_entry_matches(e)
+            and int(getattr(e, "person_id", 0) or 0) in qualifying_person_ids
+        ]
+        if not matched_entries:
+            continue
+
+        # Schirmmiete: unverändert – passende Person im Load genügt.
+        if rental_person_ids and any(
+            int(getattr(e, "person_id", 0) or 0) in rental_person_ids
+            for e in matched_entries
+        ):
+            keep_load_ids.add(load_id)
+            continue
+
+        # Orga: zusätzlich muss das Preismodell des Loads tatsächlich Orga
+        # für die jeweilige Person erzeugen.
+        if not orga_person_ids:
+            continue
+        period_id = _statistics_effective_period_id(load, matched_entries)
+        if period_id is None:
+            continue
+        if period_id not in orga_amount_cache:
+            try:
+                amount, _mode, _vat_rate = BillingService._get_orga_config(period_id=period_id)
+            except Exception:
+                amount = 0
+            orga_amount_cache[period_id] = amount
+        if orga_amount_cache[period_id] <= 0:
+            continue
+        if period_id not in orga_rules_cache:
+            try:
+                rules = BillingOrgaRule.query.filter_by(period_id=period_id).all()
+                orga_rules_cache[period_id] = {
+                    rule.status_code: bool(rule.apply_orga) for rule in rules
+                }
+            except Exception:
+                orga_rules_cache[period_id] = {}
+        rules_map = orga_rules_cache[period_id]
+        for entry in matched_entries:
+            if int(getattr(entry, "person_id", 0) or 0) not in orga_person_ids:
+                continue
+            code = normalize_status_code(getattr(entry, "status_code", "") or "")
+            if rules_map.get(code, True):
+                keep_load_ids.add(load_id)
+                break
+
+    return qualifying_person_ids, keep_load_ids
+
 
 def _build_statistics_context(args):
     print_filter_summary: list[str] = []
@@ -3584,6 +3887,24 @@ def _build_statistics_context(args):
         .order_by(StatusDefinition.sort_order.asc(), StatusDefinition.code.asc())
         .all()
     )
+    # Anzeigereihenfolge ausschließlich für /loads/statistics.
+    # Die Datenbank und `sort_order` bleiben unverändert; nicht gelistete
+    # Status behalten die bisherige DB-Reihenfolge (stabiler Sort) und landen
+    # am Ende der Liste.
+    _stats_status_rank = {code: idx for idx, code in enumerate(STATISTICS_STATUS_ORDER)}
+    statuses.sort(
+        key=lambda s: (
+            _stats_status_rank.get(s.code, len(STATISTICS_STATUS_ORDER)),
+            s.code,
+        )
+    )
+    # Reine Abrechnungsbestandteile (Orga / Miete *) sind keine echten
+    # Sprungstatus und werden in der Statusauswahl nicht angeboten.
+    # Sie werden separat über den Filter "Zusatzpositionen" gefiltert.
+    statuses = [
+        s for s in statuses
+        if (s.code or "").strip() not in STATISTICS_EXTRA_POSITION_STATUS_CODES
+    ]
 
     date_from = (args.get("from") or "").strip()
     date_to = (args.get("to") or "").strip()
@@ -3626,6 +3947,11 @@ def _build_statistics_context(args):
     if selected_statuses:
         print_filter_summary.append(f"Status: {', '.join(selected_statuses)}")
 
+    selected_extra_types = _selected_statistics_extra_types(args)
+    if selected_extra_types:
+        extra_labels = [STATISTICS_EXTRA_TYPE_LABELS[t] for t in selected_extra_types]
+        print_filter_summary.append(f"Zusatzpositionen: {', '.join(extra_labels)}")
+
     if args.get("tanken") == "1":
         print_filter_summary.append("Tanken: Ja")
     elif args.get("tanken") == "0":
@@ -3648,7 +3974,62 @@ def _build_statistics_context(args):
         extra_orga_sum_net, extra_orga_sum_vat, extra_orga_sum_gross
     ) = _compute_extras_from_completed_loads(loads, args)
 
+    entry_matches = _make_entry_matcher(args)
+    extra_position_no_results = False
+    qualifying_person_ids: set[int] | None = None
+
+    if selected_extra_types:
+        # Pass 1 (siehe oben): qualifizierende Personen + relevante Loads
+        # ermitteln. Orga berücksichtigt zusätzlich das Preismodell, aus dem
+        # die Orga tatsächlich entsteht; Schirmmiete bleibt unverändert.
+        _base_entry_matches = entry_matches
+        _qualifying_person_ids, _keep_load_ids = _extra_position_filter_person_and_load_ids(
+            loads,
+            selected_extra_types,
+            extra_orga_items,
+            extra_rental_items,
+            _base_entry_matches,
+        )
+
+        if not _qualifying_person_ids or not _keep_load_ids:
+            extra_position_no_results = True
+            loads = []
+            extra_rental_items = []
+            extra_orga_items = []
+            extra_rental_sum_net = Decimal("0.00")
+            extra_rental_sum_vat = Decimal("0.00")
+            extra_rental_sum_gross = Decimal("0.00")
+            extra_orga_sum_net = Decimal("0.00")
+            extra_orga_sum_vat = Decimal("0.00")
+            extra_orga_sum_gross = Decimal("0.00")
+        else:
+            # Pass 2: gesamte Statistik auf die passenden Personen/Loads reduzieren.
+            qualifying_person_ids = _qualifying_person_ids
+
+            def entry_matches(e: LoadEntry) -> bool:
+                return (
+                    _base_entry_matches(e)
+                    and int(getattr(e, "person_id", 0) or 0) in qualifying_person_ids
+                )
+
+            loads = [l for l in loads if getattr(l, "id", None) in _keep_load_ids]
+            (
+                loads,
+                extra_rental_items, extra_orga_items,
+                extra_rental_sum_net, extra_rental_sum_vat, extra_rental_sum_gross,
+                extra_orga_sum_net, extra_orga_sum_vat, extra_orga_sum_gross
+            ) = _compute_extras_from_completed_loads(
+                loads,
+                args,
+                restrict_person_ids=qualifying_person_ids,
+            )
+
     manual_invoice_rows = _build_manual_invoice_item_rows(args)
+    if selected_extra_types:
+        # Bei aktivem Zusatzpositionsfilter (Orga/Schirmmiete) gehören manuelle
+        # Rechnungen (Beiträge, Kurse, …) nicht zur Ergebnismenge – sie haben
+        # keinen fachlichen Bezug zu den gewählten Zusatzpositionen.
+        manual_invoice_rows = []
     manual_invoice_count = len({r.get("invoice_number") for r in manual_invoice_rows if r.get("invoice_number")})
     manual_item_count = len(manual_invoice_rows)
     manual_sum_gross = sum(Decimal(str(r.get("gross") or "0.00")) for r in manual_invoice_rows)
@@ -3662,8 +4043,6 @@ def _build_statistics_context(args):
         if int(getattr(e, "id", 0) or 0) > 0
     ]
     invoice_info_by_entry = _build_invoice_info_by_entry(stats_entry_ids)
-
-    entry_matches = _make_entry_matcher(args)
 
     total_loads = len(loads)
     total_entries = 0
@@ -3886,6 +4265,12 @@ def _build_statistics_context(args):
         "aircrafts": aircrafts,
         "persons": persons,
         "statuses": statuses,
+        "selected_extra_types": selected_extra_types,
+        "extra_position_no_results": extra_position_no_results,
+        "extra_position_no_results_message": (
+            "Für die gewählten Zusatzpositionen wurden keine passenden Personen oder Positionen gefunden. "
+            "Bitte erweitern Sie den Zeitraum oder ändern Sie die Filter."
+        ),
         "total_loads": total_loads,
         "total_entries": total_entries,
         "tank_loads": tank_loads,
@@ -4019,6 +4404,10 @@ def statistics_report_pdf():
         f"{generated_at_local.strftime('%Y_%m_%d_%H_%M')}.pdf"
     )
 
+    # Rechnungs-Kennzahlen auf derselben Datenbasis wie die aktive Statistik
+    # (Zeitraum-/Status-/Personen-/Zusatzpositionsfilter).
+    billing_kpis = _statistics_filtered_invoice_kpis(context)
+
     context.update(
         billing_config=billing_config,
         logo_data_uri=logo_data_uri or fallback_logo_data_uri,
@@ -4026,9 +4415,9 @@ def statistics_report_pdf():
         compact_mode=compact_mode,
         report_generated_label=context["print_generated_at"].strftime("%d.%m.%Y %H:%M"),
         report_filename=report_filename,
-        billing_sum_billable=billing_ctx.get("sum_billable", Decimal("0.00")),
-        billing_sum_open_invoices=billing_ctx.get("sum_open_invoices", Decimal("0.00")),
-        billing_delta=billing_ctx.get("delta", Decimal("0.00")),
+        billing_sum_billable=billing_kpis.get("sum_billable", Decimal("0.00")),
+        billing_sum_open_invoices=billing_kpis.get("sum_open_invoices", Decimal("0.00")),
+        billing_delta=billing_kpis.get("delta", Decimal("0.00")),
         billing_billable_rows=billing_ctx.get("billable_rows", []),
         billing_invoices=billing_ctx.get("invoices", []),
     )
@@ -4246,6 +4635,8 @@ def statistics_export_xlsx():
     PRICE_COLS    = {"gross", "net", "vat"}
     VAT_RATE_COLS = {"vat_rate"}
     INT_COLS      = {"load_id", "load_number", "person_id", "invoice_year", "invoice_seq"}
+    # Höhenangaben: deutsche Tausendertrennung (z. B. "3.000 m") – nur Darstellung.
+    HEIGHT_COLS   = {"height_m", "entry_height_m"}
     PERSON_NAME_COL_IDX = columns.index("person_name") + 1
     STATUS_CODE_COL_IDX = columns.index("status_code") + 1
 
@@ -4297,6 +4688,9 @@ def statistics_export_xlsx():
                 excel_row.append(_to_float(v))
             elif c in INT_COLS:
                 excel_row.append(_to_int(v))
+            elif c in HEIGHT_COLS:
+                # Höhenwerte mit deutscher Tausendertrennung, z. B. 3000 -> "3.000 m"
+                excel_row.append(_fmt_de(v, suffix="m", decimals=0))
             else:
                 excel_row.append(v if v is not None else "")
         ws.append(excel_row)
