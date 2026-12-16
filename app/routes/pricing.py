@@ -1,7 +1,7 @@
 # C:\manifest_fallschirm\app\routes\pricing.py
 from __future__ import annotations
 
-from datetime import datetime, date
+from datetime import datetime, date, time as dt_time
 from decimal import Decimal, InvalidOperation
 from typing import Dict, Tuple, List, Optional, Set, Iterable
 import os
@@ -21,6 +21,8 @@ from app.models.billing_config import (
     BillingOrgaRule,
 )
 from app.models.status_definition import StatusDefinition
+from app.models.course import Course, CoursePrice
+from app.models.price_audit_log import PriceAuditLog
 from app.services.price_seed_service import PriceSeedService
 from app.helpers.status_code import (
     OFFICIAL_STATUS_CODES,
@@ -379,6 +381,110 @@ def _find_used_price_conflicts(period_id: int, form) -> List[str]:
         conflicts.append("Orga – Organisationspauschale")
 
     return conflicts
+
+
+# ---------------------------------------------------------
+# Ausbildungskurse (Phase 2) – Kursdefinitionen + Kurspreise
+# ---------------------------------------------------------
+def _active_courses_ordered() -> List[Course]:
+    """Aktive Kursdefinitionen in fachlicher Reihenfolge (sort_order, id).
+
+    Entspricht der bestehenden Preismatrix-Logik, die nur aktive Statusdefinitionen
+    zeigt: inaktive Kurse werden in der Kurssektion nicht angeboten/bearbeitet
+    (sie bleiben in der DB für Historie erhalten, sind aber nicht buchbar).
+    """
+    return (
+        Course.query
+        .filter(Course.is_active.is_(True))
+        .order_by(Course.sort_order.asc(), Course.id.asc())
+        .all()
+    )
+
+
+def _course_price_map(period_id: Optional[int]) -> Dict[int, CoursePrice]:
+    if not period_id:
+        return {}
+    rows = CoursePrice.query.filter_by(period_id=period_id).all()
+    return {int(row.course_id): row for row in rows}
+
+
+def _used_course_codes_for_period(period_id: Optional[int]) -> Set[str]:
+    """
+    Kurscodes, deren (pauschaler) Kurspreis in dieser Periode bereits in einer
+    endgültigen Rechnung verwendet wurde (konservativ über Rechnungsdatum in der
+    Perioden-Gültigkeit). In Phase 2 i. d. R. leer (Kursrechnungen ab Phase 3).
+    Schützt vorhandene Kurspreise vor nachträglicher Änderung.
+    """
+    if not period_id:
+        return set()
+    period = db.session.get(BillingPricePeriod, int(period_id))
+    if period is None:
+        return set()
+
+    known = {c.code for c in _active_courses_ordered()}
+    q = (
+        db.session.query(InvoiceItem.manual_position_code)
+        .join(Invoice, Invoice.id == InvoiceItem.invoice_id)
+        .filter(
+            Invoice.stage == "final",
+            Invoice.is_deleted.is_(False),
+            InvoiceItem.manual_position_code.isnot(None),
+        )
+    )
+    if period.valid_from:
+        q = q.filter(
+            Invoice.created_at >= datetime.combine(period.valid_from, dt_time.min)
+        )
+    if period.valid_to:
+        q = q.filter(
+            Invoice.created_at <= datetime.combine(period.valid_to, dt_time.max)
+        )
+    found = {row[0] for row in q.all() if row[0]}
+    return {code for code in found if code in known}
+
+
+def _parse_course_decimal(raw: Optional[str]):
+    """
+    Strikte Dezimalprüfung für Kursfelder.
+    Rückgabe (kind, value):
+      ("empty", None)   – leeres Feld (keine Änderung / bleibt fehlend)
+      ("invalid", None) – keine gültige, endliche Zahl
+      ("price", Decimal) – endliche Zahl (>= 0, auf Cent gerundet)
+    Akzeptiert deutsches Format (1.234,56) und Punkt-Dezimal (230.00).
+    Lehnt NaN, Infinity, -Infinity, negative Werte und ungültige Zeichen ab.
+    """
+    if raw is None:
+        return ("empty", None)
+    s = str(raw).strip()
+    if s == "":
+        return ("empty", None)
+    s = s.replace("€", "").replace(" ", "")
+    if "," in s:
+        s = s.replace(".", "").replace(",", ".")
+    try:
+        value = Decimal(s)
+    except InvalidOperation:
+        return ("invalid", None)
+    # NaN / sNaN / Infinity / -Infinity zuverlässig ausschließen.
+    try:
+        if not value.is_finite():
+            return ("invalid", None)
+    except Exception:
+        return ("invalid", None)
+    try:
+        value = value.quantize(Decimal("0.01"))
+    except (InvalidOperation, ValueError):
+        return ("invalid", None)
+    if not value.is_finite() or value < 0:
+        return ("invalid", None)
+    return ("price", value)
+
+
+def _admin_actor() -> str:
+    try:
+        return (session.get("admin_user") or session.get("username") or "admin").strip() or "admin"
+    except Exception:
+        return "admin"
 
 
 def _used_special_status_price_keys(period_id: int) -> Set[Tuple[int, int]]:
@@ -786,6 +892,26 @@ def pricing_matrix():
     if selected_period_id:
         orga = _load_orga_for_period(selected_period_id)
 
+    # --- Ausbildungskurse: Kursdefinitionen + Kurspreise der gewählten Periode ---
+    course_rows = []
+    missing_course_prices = False
+    if selected_period_id:
+        cprice_map = _course_price_map(selected_period_id)
+        used_course_codes = _used_course_codes_for_period(selected_period_id)
+        for course in _active_courses_ordered():
+            cp = cprice_map.get(int(course.id))
+            has_price = cp is not None and cp.price_eur is not None
+            if not has_price:
+                missing_course_prices = True
+            course_rows.append({
+                "code": course.code,
+                "name": course.name,
+                "price": cp.price_eur if cp is not None else None,
+                "vat_rate": cp.vat_rate if cp is not None else None,
+                "has_price": has_price,
+                "locked": course.code in used_course_codes,
+            })
+
     return render_template(
         "billing/index.html",
         periods=periods,
@@ -796,6 +922,8 @@ def pricing_matrix():
         active_work_period=active_work_period,
         matrix=matrix,
         special_matrix=special_matrix,
+        course_rows=course_rows,
+        missing_course_prices=missing_course_prices,
         used_price_keys=used_price_keys,
         used_vat_codes=used_vat_codes,
         orga_price_locked=orga_price_locked,
@@ -1310,12 +1438,51 @@ def save_prices():
             kind_sp_check, _v_sp = _parse_price_token(raw_sp)
             if kind_sp_check in ("empty", "invalid"):
                 price_input_errors.append(f"{ss_name} ({h} m)")
-    if price_input_errors:
-        flash(
-            "Bitte geben Sie für folgende Felder einen Preis oder „nz“ ein: "
-            + ", ".join(price_input_errors),
-            "danger",
-        )
+
+    # -----------------------------------------------------
+    # 0b) Vorab-Validierung Kurspreise (Ausbildungskurse)
+    # -----------------------------------------------------
+    parsed_courses: List[Dict[str, object]] = []
+    course_input_errors: List[str] = []
+    known_courses = {c.code: c for c in _active_courses_ordered()}
+    for raw_code in request.form.getlist("course_code"):
+        code = (raw_code or "").strip()
+        course = known_courses.get(code)
+        if course is None:
+            continue  # Schutz vor Manipulation fremder Kurs-IDs
+        price_kind, price_val = _parse_course_decimal(request.form.get(f"course_price_{code}"))
+        vat_kind, vat_val = _parse_course_decimal(request.form.get(f"course_vat_{code}"))
+        if price_kind == "invalid":
+            course_input_errors.append(f"Kurspreis {course.name}")
+            continue
+        if vat_kind == "invalid":
+            course_input_errors.append(f"MwSt. {course.name}")
+            continue
+        if vat_val is not None and vat_val > Decimal("100.00"):
+            course_input_errors.append(f"MwSt. {course.name}")
+            continue
+        if price_kind == "empty" and vat_kind == "empty":
+            continue  # keine Änderung / bleibt fehlend (NICHT 0 €)
+        parsed_courses.append({
+            "code": code,
+            "name": course.name,
+            "price": price_val if price_kind == "price" else None,
+            "vat": vat_val if vat_kind == "price" else None,
+        })
+
+    if price_input_errors or course_input_errors:
+        if price_input_errors:
+            flash(
+                "Bitte geben Sie für folgende Felder einen Preis oder „nz“ ein: "
+                + ", ".join(price_input_errors),
+                "danger",
+            )
+        if course_input_errors:
+            flash(
+                "Bitte gültige Werte (Kurspreis ≥ 0, MwSt. 0–100) eingeben für: "
+                + ", ".join(course_input_errors),
+                "danger",
+            )
         return redirect(url_for("pricing.pricing_matrix", period_id=period_id))
 
     try:
@@ -1447,6 +1614,67 @@ def save_prices():
                         if duplicate is bp:
                             continue
                         db.session.delete(duplicate)
+
+            # =================================================
+            # 4b) KURSPREISE (Ausbildungskurse) – ausschließlich course_price
+            # =================================================
+            used_course_codes = _used_course_codes_for_period(period_id)
+            for item in parsed_courses:
+                code = str(item["code"])
+                course = known_courses.get(code)
+                if course is None:
+                    continue
+                new_price = item["price"]
+                new_vat = item["vat"]
+                cp = (
+                    CoursePrice.query
+                    .filter_by(period_id=period_id, course_id=course.id)
+                    .first()
+                )
+                if code in used_course_codes:
+                    locked_change = (
+                        cp is None
+                        or (new_price is not None and new_price != cp.price_eur)
+                        or (new_vat is not None and new_vat != cp.vat_rate)
+                    )
+                    if locked_change:
+                        _remember_locked(f"Kurs {course.name}")
+                        continue
+                old_price = cp.price_eur if cp is not None else None
+                old_vat = cp.vat_rate if cp is not None else None
+                if cp is None:
+                    if new_price is None:
+                        continue  # ohne Preis keine Neuanlage
+                    cp = CoursePrice(
+                        period_id=period_id,
+                        course_id=course.id,
+                        price_eur=new_price,
+                        vat_rate=new_vat if new_vat is not None else Decimal("0.00"),
+                    )
+                    db.session.add(cp)
+                else:
+                    if new_price is not None:
+                        cp.price_eur = new_price
+                    if new_vat is not None:
+                        cp.vat_rate = new_vat
+                final_price = cp.price_eur
+                final_vat = cp.vat_rate
+                if old_price != final_price or old_vat != final_vat:
+                    db.session.add(
+                        PriceAuditLog(
+                            user=_admin_actor(),
+                            action=f"Kurspreis '{course.name}' geändert",
+                            old_value=str({
+                                "price_eur": str(old_price) if old_price is not None else None,
+                                "vat_rate": str(old_vat) if old_vat is not None else None,
+                            }),
+                            new_value=str({
+                                "price_eur": str(final_price),
+                                "vat_rate": str(final_vat),
+                            }),
+                            reason=f"Preismatrix Ausbildungskurse (Periode {period_id})",
+                        )
+                    )
 
             # =================================================
             # 4a) SONDERSTATUS UND PERIODENPREISE
@@ -1829,6 +2057,13 @@ def copy_from_matrix():
             # Orga-Config aus der Vorlage-Periode (falls vorhanden)
             src_cfg = _get_orga_cfg_db(source_period_id)
 
+            # Ausbildungskurse: Kurspreise der Vorlage-Periode übernehmen (falls vorhanden).
+            src_course_prices = (
+                CoursePrice.query
+                .filter_by(period_id=source_period_id)
+                .all()
+            )
+
             for p in src_prices:
                 db.session.add(
                     BillingPrice(
@@ -1836,6 +2071,16 @@ def copy_from_matrix():
                         status_code=p.status_code,
                         height_m=int(p.height_m),
                         price_eur=p.price_eur,
+                    )
+                )
+
+            for p in src_course_prices:
+                db.session.add(
+                    CoursePrice(
+                        period_id=new_period.id,
+                        course_id=p.course_id,
+                        price_eur=p.price_eur,
+                        vat_rate=p.vat_rate,
                     )
                 )
 

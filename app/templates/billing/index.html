@@ -868,6 +868,84 @@
     <div class="form-text text-warning">Mitgliedsbeiträge sind für diese Preisperiode noch nicht vollständig eingerichtet.</div>
     {% endif %}
 
+    {% if selected_period_id %}
+    <h5 class="fw-bold mt-4">Ausbildungskurse</h5>
+    <p class="text-muted small mb-2">
+      Preisperiode: <strong>{{ selected_period.name }}</strong>. Pauschalpreise – unabhängig von der Absprunghöhe.
+    </p>
+    {% if missing_course_prices %}
+    <div class="alert alert-warning py-2 mb-2 small">
+      Für diese Preisperiode sind noch nicht alle Kurspreise eingerichtet. Fehlende Felder bleiben leer
+      (nicht 0&nbsp;€). Einen Preis eintragen, um den Kurs für diese Periode anzulegen.
+    </div>
+    {% endif %}
+    {% if course_rows %}
+    <div class="table-responsive">
+      <table class="table table-sm table-bordered align-middle mb-0">
+        <thead class="table-light">
+          <tr>
+            <th style="width:40%">Ausbildungskurs</th>
+            <th class="text-end" style="width:20%">Kurspreis brutto (€)</th>
+            <th class="text-end" style="width:15%">MwSt. (%)</th>
+            <th style="width:25%">Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in course_rows %}
+          <tr>
+            <td>
+              {{ row.name }}
+              <input type="hidden" name="course_code" value="{{ row.code }}">
+            </td>
+            <td>
+              <input type="text"
+                     class="form-control form-control-sm text-end{% if row.locked %} pricing-locked-input{% endif %}"
+                     name="course_price_{{ row.code }}" inputmode="decimal"
+                     value="{{ ('%.2f'|format(row.price)).replace('.', ',') if row.has_price else '' }}"
+                     placeholder="{{ 'nicht eingerichtet' if not row.has_price else '' }}"
+                     {% if row.locked %}readonly aria-readonly="true" title="Dieser Kurspreis wurde bereits in einer Rechnung verwendet und ist gesperrt. Legen Sie bei Bedarf eine neue Preismatrix an."{% endif %}>
+              {% if row.locked %}
+              <div class="pricing-locked-hint">Bereits in Rechnung verwendet, ggf. neue Preismatrix anlegen</div>
+              {% endif %}
+            </td>
+            <td>
+              <input type="text"
+                     class="form-control form-control-sm text-end{% if row.locked %} pricing-locked-input{% endif %}"
+                     name="course_vat_{{ row.code }}" inputmode="decimal"
+                     value="{{ ('%.2f'|format(row.vat_rate)).replace('.', ',') if row.has_price else '' }}"
+                     placeholder="{{ 'nicht eingerichtet' if not row.has_price else '' }}"
+                     {% if row.locked %}readonly aria-readonly="true" title="Die MwSt dieses Kurses wurde bereits in einer Rechnung verwendet. Legen Sie bei Bedarf eine neue Preismatrix an."{% endif %}>
+              {% if row.locked %}
+              <div class="pricing-locked-hint">Bereits in Rechnung verwendet, ggf. neue Preismatrix anlegen</div>
+              {% endif %}
+            </td>
+            <td>
+              {% if row.locked %}
+                <span class="badge bg-danger">verwendet – gesperrt</span>
+              {% elif row.has_price %}
+                <span class="badge bg-success">eingerichtet</span>
+              {% else %}
+                <span class="badge bg-warning text-dark">fehlt</span>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div class="form-text mt-1">
+      Komma als Dezimaltrennzeichen (z.&nbsp;B. 1.600,00). Kurse ohne Preis bleiben leer und werden
+      nicht als 0&nbsp;€ gewertet.
+    </div>
+    {% else %}
+    <div class="alert alert-info py-2 mb-2 small">
+      Für diese Installation sind noch keine Kursdefinitionen hinterlegt. Bitte zuerst die
+      Kursinitialisierung ausführen (Phase 1, <code>init_courses.py --period-id …</code>);
+      danach die Kurspreise je Preisperiode hier pflegen.
+    </div>
+    {% endif %}
+    {% endif %}
+
     <button type="submit" class="btn btn-success mt-3">
       Preismatrix speichern
     </button>
