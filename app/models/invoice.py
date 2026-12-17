@@ -50,6 +50,17 @@ class Invoice(db.Model):
     membership_type_snapshot = db.Column(db.String(10), nullable=True)
     membership_months = db.Column(db.Integer, nullable=True)
 
+    # Verwendete Preisperiode (Phase 3: dauerhafte Zuordnung von Kursrechnungen).
+    # NULL bei historischen Rechnungen, bei Load-basierten Rechnungen (Periode
+    # steht am Load) und bei Rechnungen ohne Kursbezug.
+    pricing_period_id = db.Column(
+        db.Integer,
+        db.ForeignKey("billing_price_period.id"),
+        nullable=True,
+        index=True,
+    )
+    pricing_period = db.relationship("BillingPricePeriod", lazy="selectin")
+
 
     # Zu welcher Person gehört die Rechnung?
     person_id = db.Column(

@@ -1,7 +1,7 @@
 # C:\manifest_fallschirm\app\routes\pricing.py
 from __future__ import annotations
 
-from datetime import datetime, date, time as dt_time
+from datetime import datetime, date
 from decimal import Decimal, InvalidOperation
 from typing import Dict, Tuple, List, Optional, Set, Iterable
 import os
@@ -428,17 +428,10 @@ def _used_course_codes_for_period(period_id: Optional[int]) -> Set[str]:
         .filter(
             Invoice.stage == "final",
             Invoice.is_deleted.is_(False),
+            Invoice.pricing_period_id == int(period_id),
             InvoiceItem.manual_position_code.isnot(None),
         )
     )
-    if period.valid_from:
-        q = q.filter(
-            Invoice.created_at >= datetime.combine(period.valid_from, dt_time.min)
-        )
-    if period.valid_to:
-        q = q.filter(
-            Invoice.created_at <= datetime.combine(period.valid_to, dt_time.max)
-        )
     found = {row[0] for row in q.all() if row[0]}
     return {code for code in found if code in known}
 

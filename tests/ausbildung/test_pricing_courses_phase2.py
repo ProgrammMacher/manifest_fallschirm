@@ -294,7 +294,8 @@ def test_used_course_price_is_locked(app):
         person = Person(first_name="Test", last_name="Kunde", phone="1", weight_kg=80)
         db.session.add(person)
         db.session.flush()
-        invoice = Invoice(person_id=person.id, stage="final", total_amount=Decimal("600.00"))
+        invoice = Invoice(person_id=person.id, stage="final",
+                          pricing_period_id=1, total_amount=Decimal("600.00"))
         db.session.add(invoice)
         db.session.flush()
         gk = Course.query.filter_by(code="course_gk").one()
@@ -413,7 +414,8 @@ def _create_used_gk(app):
         person = Person(first_name="Test", last_name="Kunde", phone="1", weight_kg=80)
         db.session.add(person)
         db.session.flush()
-        invoice = Invoice(person_id=person.id, stage="final", total_amount=Decimal("600.00"))
+        invoice = Invoice(person_id=person.id, stage="final",
+                          pricing_period_id=1, total_amount=Decimal("600.00"))
         db.session.add(invoice)
         db.session.flush()
         gk = Course.query.filter_by(code="course_gk").one()

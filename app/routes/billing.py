@@ -84,7 +84,10 @@ from app.constants import (
     INVOICE_PAYMENT_STATE_PAID,
     INVOICE_PAYMENT_STATE_SEPA_RETURNED,
     INVOICE_PAYMENT_STATES,
+    FULL_COURSE_CODES,
+    DEPOSIT_COURSE_CODES,
 )
+from app.models.course import Course, CoursePrice
 
 bp = Blueprint("billing", __name__, url_prefix="/billing")
 
@@ -1095,6 +1098,99 @@ def _format_decimal_de_for_input(value: Decimal | int | float | None, fallback: 
         return fallback
 
 
+# ---------------------------------------------------------
+# Ausbildungskurse in der manuellen Rechnungsstellung (Phase 3)
+# ---------------------------------------------------------
+def _manual_active_courses() -> list[Course]:
+    """Aktive Kursdefinitionen in fachlicher Reihenfolge."""
+    return (
+        Course.query
+        .filter(Course.is_active.is_(True))
+        .order_by(Course.sort_order.asc(), Course.id.asc())
+        .all()
+    )
+
+
+def _resolve_manual_invoice_period(service_date: date) -> BillingPricePeriod | None:
+    """Preisperiode für die Rechnungsstellung: aktives Preismodell (Session) bevorzugt,
+    sonst die zeitlich passende Periode mit Preisen zum Leistungsdatum."""
+    try:
+        pid = session.get("active_pricing_model_id")
+        if pid is not None:
+            period = db.session.get(BillingPricePeriod, int(pid))
+            if period is not None:
+                return period
+    except Exception:
+        pass
+    try:
+        return BillingService.get_active_price_period(day=service_date)
+    except Exception:
+        return None
+
+
+def _manual_course_options(service_date: date) -> list[dict]:
+    """Kursoptionen (vollständig + Anzahlung) mit Matrixpreis/-MwSt der Periode."""
+    period = _resolve_manual_invoice_period(service_date)
+    options: list[dict] = []
+    for course in _manual_active_courses():
+        cp = None
+        if period is not None:
+            cp = CoursePrice.query.filter_by(period_id=period.id, course_id=course.id).first()
+        options.append({
+            "code": course.code,
+            "deposit_code": f"{course.code}_deposit",
+            "name": course.name,
+            "price": cp.price_eur if cp is not None else None,
+            "vat_rate": cp.vat_rate if cp is not None else Decimal("0.00"),
+            "has_price": cp is not None and cp.price_eur is not None,
+        })
+    return options
+
+
+def _manual_course_price_for(course: Course, period: BillingPricePeriod | None):
+    if period is None:
+        return None
+    return CoursePrice.query.filter_by(period_id=period.id, course_id=course.id).first()
+
+
+def _suggest_deposit_prepaid(person_id: int, course_code: str) -> Decimal:
+    """Vorschlag für anrechenbare, erhaltene Anzahlungen (nur bezahlte Deposit-Rechnungen,
+    abzüglich bereits über prepaid_voucher_amount angerechneter Beträge). Reine Anzeigehilfe."""
+    if not person_id or not course_code:
+        return Decimal("0.00")
+    deposit_code = f"{course_code}_deposit"
+    try:
+        paid_deposits = (
+            db.session.query(func.coalesce(func.sum(Invoice.total_amount), 0))
+            .join(InvoiceItem, InvoiceItem.invoice_id == Invoice.id)
+            .filter(
+                Invoice.person_id == person_id,
+                Invoice.stage == "final",
+                Invoice.is_deleted.is_(False),
+                Invoice.is_paid.is_(True),
+                InvoiceItem.item_source == "manual",
+                InvoiceItem.manual_position_code == deposit_code,
+            )
+            .scalar()
+        )
+        already_credited = (
+            db.session.query(func.coalesce(func.sum(Invoice.prepaid_voucher_amount), 0))
+            .join(InvoiceItem, InvoiceItem.invoice_id == Invoice.id)
+            .filter(
+                Invoice.person_id == person_id,
+                Invoice.stage == "final",
+                Invoice.is_deleted.is_(False),
+                InvoiceItem.item_source == "manual",
+                InvoiceItem.manual_position_code == course_code,
+            )
+            .scalar()
+        )
+    except Exception:
+        return Decimal("0.00")
+    suggested = Decimal(str(paid_deposits or 0)) - Decimal(str(already_credited or 0))
+    return suggested if suggested > Decimal("0.00") else Decimal("0.00")
+
+
 def _invoice_has_load_items(invoice: Invoice | None) -> bool:
     if not invoice:
         return False
@@ -1926,6 +2022,18 @@ def membership_create():
     return redirect(url_for("billing.membership_overview", year=year))
 
 
+@bp.route("/course/deposit-suggestion", methods=["GET"])
+def course_deposit_suggestion():
+    """Vorschlag für anrechenbare erhaltene Anzahlungen (nur bezahlte Deposit-Rechnungen,
+    abzüglich bereits angerechneter Beträge). Reine Lesehilfe für das manuelle Formular."""
+    person_id = request.args.get("person_id", type=int)
+    course_code = (request.args.get("course_code") or "").strip()
+    if not person_id or course_code not in FULL_COURSE_CODES:
+        return jsonify({"suggested": "0.00"})
+    suggested = _suggest_deposit_prepaid(person_id, course_code)
+    return jsonify({"suggested": str(suggested)})
+
+
 @bp.route("/manual/new", methods=["GET", "POST"])
 def manual_invoice_new():
     def _parse_int_loose(raw: str | None) -> int | None:
@@ -1955,11 +2063,13 @@ def manual_invoice_new():
             "unit": "",
             "unit_price_gross": "0,00",
             "vat_rate": "19,00",
+            "position_code": "",
         }
 
     def _build_manual_form_data_from_invoice(invoice: Invoice | None) -> dict:
         form_data = {
             "draft_invoice_id": invoice.id if invoice else None,
+            "pricing_period_id": (invoice.pricing_period_id if invoice else None),
             "service_date": (invoice.service_date if invoice and invoice.service_date else date.today()).strftime("%Y-%m-%d"),
             "prepaid_voucher_amount": _format_decimal_de_for_input(invoice.prepaid_voucher_amount, "") if invoice and Decimal(str(invoice.prepaid_voucher_amount or 0)) > Decimal("0.00") else "",
             "manual_title": (invoice.manual_title if invoice else "") or "Manuelle Positionen",
@@ -1981,6 +2091,7 @@ def manual_invoice_new():
                         "unit": item.manual_unit or "",
                         "unit_price_gross": _format_decimal_de_for_input(item.unit_price_gross, "0,00"),
                         "vat_rate": _format_decimal_de_for_input(item.vat_rate, "19,00"),
+                        "position_code": (item.manual_position_code or ""),
                     }
                 )
         if not form_data["lines"]:
@@ -1993,12 +2104,14 @@ def manual_invoice_new():
         units = form.getlist("line_unit[]")
         unit_prices = form.getlist("line_unit_price_gross[]")
         vat_rates = form.getlist("line_vat_rate[]")
+        position_codes = form.getlist("line_position_code[]")
         line_count = max(
             len(descriptions),
             len(quantities),
             len(units),
             len(unit_prices),
             len(vat_rates),
+            len(position_codes),
             1,
         )
 
@@ -2011,6 +2124,7 @@ def manual_invoice_new():
                     "unit": units[i] if i < len(units) else "",
                     "unit_price_gross": unit_prices[i] if i < len(unit_prices) else "",
                     "vat_rate": vat_rates[i] if i < len(vat_rates) else "",
+                    "position_code": position_codes[i] if i < len(position_codes) else "",
                 }
             )
 
@@ -2019,6 +2133,7 @@ def manual_invoice_new():
 
         return {
             "draft_invoice_id": draft_invoice_id,
+            "pricing_period_id": (form.get("pricing_period_id") or "").strip(),
             "service_date": (form.get("service_date") or "").strip(),
             "prepaid_voucher_amount": (form.get("prepaid_voucher_amount") or "").strip(),
             "manual_title": (form.get("manual_title") or "").strip() or "Manuelle Positionen",
@@ -2031,12 +2146,18 @@ def manual_invoice_new():
         }
 
     def _render_manual_form(*, form_data: dict, selected_person: Person | None, draft_invoice: Invoice | None):
+        sd_raw = (form_data.get("service_date") or "").strip() if form_data else ""
+        try:
+            option_date = datetime.strptime(sd_raw, "%Y-%m-%d").date() if sd_raw else date.today()
+        except Exception:
+            option_date = date.today()
         return render_template(
             "billing/manual_invoice_new.html",
             selected_person=selected_person,
             today=date.today(),
             form_data=form_data,
             draft_invoice=draft_invoice,
+            course_options=_manual_course_options(option_date),
         )
 
     def _is_manual_recipient_person(person: Person | None) -> bool:
@@ -2249,6 +2370,28 @@ def manual_invoice_new():
     units = request.form.getlist("line_unit[]")
     unit_prices = request.form.getlist("line_unit_price_gross[]")
     vat_rates = request.form.getlist("line_vat_rate[]")
+    position_codes = request.form.getlist("line_position_code[]")
+
+    # Preisperiode bestimmen: Ein bestehender Entwurf behält seine ursprüngliche
+    # Periode (kein unbemerktes Umstellen durch eine inzwischen geänderte aktive
+    # Preismatrix). Ein bewusster Wechsel ist nur über eine explizit abweichend
+    # übermittelte pricing_period_id erkennbar und wird dann übernommen.
+    stored_period_id = (
+        getattr(draft_invoice, "pricing_period_id", None) if draft_invoice else None
+    )
+    submitted_period_raw = (request.form.get("pricing_period_id") or "").strip()
+    submitted_period_id = (
+        _parse_int_loose(submitted_period_raw) if submitted_period_raw else None
+    )
+    if draft_invoice is not None and stored_period_id is not None:
+        if submitted_period_id is not None and submitted_period_id != stored_period_id:
+            manual_period = db.session.get(BillingPricePeriod, submitted_period_id)
+        else:
+            manual_period = db.session.get(BillingPricePeriod, stored_period_id)
+    else:
+        manual_period = _resolve_manual_invoice_period(service_date)
+
+    course_line_errors: list[str] = []
 
     manual_lines = []
     for i, desc in enumerate(descriptions):
@@ -2257,10 +2400,61 @@ def manual_invoice_new():
         unit_label = (units[i] if i < len(units) else "").strip()
         unit_raw = (unit_prices[i] if i < len(unit_prices) else "").strip()
         vat_raw = (vat_rates[i] if i < len(vat_rates) else "").strip()
+        code_raw = (position_codes[i] if i < len(position_codes) else "").strip()
 
-        if not desc and not qty_raw and not unit_label and not unit_raw and not vat_raw:
+        is_full = code_raw in FULL_COURSE_CODES
+        is_deposit = code_raw in DEPOSIT_COURSE_CODES
+
+        if (not desc and not qty_raw and not unit_label and not unit_raw
+                and not vat_raw and not is_full and not is_deposit):
             continue
 
+        if is_full:
+            course = Course.query.filter_by(code=code_raw, is_active=True).first()
+            cp = _manual_course_price_for(course, manual_period) if course is not None else None
+            if course is None or cp is None or cp.price_eur is None:
+                course_line_errors.append(code_raw)
+                continue
+            manual_lines.append({
+                "description": course.name,
+                "quantity": Decimal("1"),
+                "manual_unit": "",
+                "unit_price_gross": Decimal(str(cp.price_eur)),
+                "vat_rate": Decimal(str(cp.vat_rate if cp.vat_rate is not None else 0)),
+                "manual_position_code": code_raw,
+            })
+            continue
+
+        if is_deposit:
+            base_code = code_raw[: -len("_deposit")]
+            course = Course.query.filter_by(code=base_code, is_active=True).first()
+            if course is None:
+                course_line_errors.append(code_raw)
+                continue
+            try:
+                amount = _parse_decimal_de(unit_raw, allow_negative=False) if unit_raw else Decimal("0")
+            except Exception:
+                amount = Decimal("0")
+            if amount <= Decimal("0"):
+                course_line_errors.append(code_raw)
+                continue
+            cp = _manual_course_price_for(course, manual_period)
+            vat_rate = (
+                Decimal(str(cp.vat_rate))
+                if cp is not None and cp.vat_rate is not None
+                else Decimal("0")
+            )
+            manual_lines.append({
+                "description": f"Anzahlung {course.name}",
+                "quantity": Decimal("1"),
+                "manual_unit": "",
+                "unit_price_gross": amount.quantize(Decimal("0.01")),
+                "vat_rate": vat_rate,
+                "manual_position_code": code_raw,
+            })
+            continue
+
+        # Normale manuelle Position
         try:
             qty = _parse_decimal_de(qty_raw, allow_negative=True) if qty_raw else Decimal("0")
             unit = _parse_decimal_de(unit_raw, allow_negative=True) if unit_raw else Decimal("0")
@@ -2284,6 +2478,18 @@ def manual_invoice_new():
             }
         )
 
+    if course_line_errors:
+        flash(
+            "Kursposition nicht übernehmbar (Preis in der aktuellen Preisperiode fehlt "
+            "oder Anzahlungsbetrag ungültig): " + ", ".join(course_line_errors),
+            "warning",
+        )
+        return _render_manual_form(
+            form_data=form_data,
+            selected_person=person,
+            draft_invoice=draft_invoice,
+        )
+
     if not manual_lines:
         flash("Bitte mindestens eine gültige Position eingeben.", "warning")
         return _render_manual_form(
@@ -2291,6 +2497,18 @@ def manual_invoice_new():
             selected_person=person,
             draft_invoice=draft_invoice,
         )
+
+    # Preisperiodenzuordnung nur für preisgebundene Rechnungen (Kurs / Kurs-Anzahlung).
+    # Reine manuelle Rechnungen erhalten ausdrücklich keine Preisperiode; zusätzliche
+    # freie Positionen neben einer Kurszeile ändern den Kursbezug nicht.
+    has_course_line = any(
+        (str(line.get("manual_position_code") or "").strip() in FULL_COURSE_CODES)
+        or (str(line.get("manual_position_code") or "").strip() in DEPOSIT_COURSE_CODES)
+        for line in manual_lines
+    )
+    effective_pricing_period_id = (
+        manual_period.id if (has_course_line and manual_period is not None) else None
+    )
 
     preview_total = Decimal("0.00")
     for line in manual_lines:
@@ -2339,6 +2557,7 @@ def manual_invoice_new():
         draft_invoice.person_id = person.id
         draft_invoice.service_date = service_date
         draft_invoice.manual_title = manual_title
+        draft_invoice.pricing_period_id = effective_pricing_period_id
         draft_invoice.billing_address_name = billing_address_name
         draft_invoice.billing_address_street = billing_address_street
         draft_invoice.billing_address_zip = billing_address_zip
@@ -2390,6 +2609,7 @@ def manual_invoice_new():
             prepaid_voucher_amount=parsed_prepaid,
         )
         if invoice:
+            invoice.pricing_period_id = effective_pricing_period_id
             db.session.commit()
 
     if not invoice:

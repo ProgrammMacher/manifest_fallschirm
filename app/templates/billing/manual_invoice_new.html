@@ -18,12 +18,16 @@
       <form method="post" id="manualInvoiceForm">
         {% set form_data = form_data or {} %}
         {% set form_lines = form_data.get('lines', []) %}
+        <input type="hidden" name="pricing_period_id" value="{{ form_data.get('pricing_period_id') or '' }}">
         {% set is_edit_mode = form_data.get('draft_invoice_id') is not none %}
         {% if is_edit_mode %}
           <input type="hidden" name="draft_invoice_id" value="{{ form_data.draft_invoice_id }}">
           <div class="alert alert-info d-flex align-items-center mb-3" role="alert">
             <strong class="me-2">Entwurf geladen:</strong>
             <span>#{{ form_data.draft_invoice_id }}{% if selected_person and selected_person.full_name %} für {{ selected_person.full_name }}{% endif %}. Änderungen können gespeichert und erneut als Vorschau geprüft werden.</span>
+          </div>
+          <div class="form-text mb-2">
+            Die beim Anlegen verwendete Preisperiode bleibt beim Speichern erhalten.
           </div>
         {% endif %}
         <h5 class="fw-bold mb-3">Empfänger und Leistungsdatum</h5>
@@ -71,6 +75,52 @@
             <div class="form-text">Voreinstellung: Manuelle Positionen. Dieser Text wird im Verwendungszweck verwendet.</div>
           </div>
         </div>
+
+        <h5 class="fw-bold mt-4 mb-2">Ausbildungskurs (optional)</h5>
+        <div class="row g-2 mb-2">
+          <div class="col-md-8">
+            <label class="form-label" for="courseSelection">Kurs auswählen</label>
+            <select class="form-select" id="courseSelection">
+              <option value="">Kein Kurs (nur manuelle Positionen)</option>
+              <optgroup label="Vollständige Kursrechnung">
+                {% for o in (course_options or []) %}
+                <option value="{{ o.code }}" data-kind="full" data-name="{{ o.name }}"
+                        data-price="{{ ('%.2f'|format(o.price)).replace('.', ',') if o.has_price else '' }}"
+                        data-vat="{{ ('%.2f'|format(o.vat_rate)).replace('.', ',') }}"
+                        {% if not o.has_price %}disabled{% endif %}>
+                  {{ o.name }}{% if o.has_price %} – {{ ('%.2f'|format(o.price)).replace('.', ',') }} € (MwSt. {{ ('%.2f'|format(o.vat_rate)).replace('.', ',') }} %){% else %} – Preis fehlt in dieser Preisperiode{% endif %}
+                </option>
+                {% endfor %}
+              </optgroup>
+              <optgroup label="Anzahlungsrechnung">
+                {% for o in (course_options or []) %}
+                <option value="{{ o.deposit_code }}" data-kind="deposit" data-name="{{ o.name }}"
+                        data-vat="{{ ('%.2f'|format(o.vat_rate)).replace('.', ',') }}"
+                        {% if not o.has_price %}disabled{% endif %}>
+                  Anzahlung {{ o.name }}{% if o.has_price %} (Kurspreis {{ ('%.2f'|format(o.price)).replace('.', ',') }} €){% endif %}
+                </option>
+                {% endfor %}
+              </optgroup>
+            </select>
+            <div class="form-text">
+              Auswahl füllt die erste Position. Vollständige Kursrechnung: Preis/MwSt. aus der
+              Preismatrix (schreibgeschützt). Anzahlung: Betrag in der Position selbst eintragen
+              (kostenpflichtig, kein Sprungkontingent; zählt erst bei bezahlter Anzahlungsrechnung).
+            </div>
+          </div>
+          <div class="col-md-4">
+            <label class="form-label">Erhaltene Anzahlung</label>
+            <div class="d-flex gap-2">
+              <button type="button" class="btn btn-outline-secondary btn-sm" id="checkDepositBtn">
+                Vorschlag prüfen
+              </button>
+            </div>
+            <div class="form-text" id="depositSuggestionText">
+              Nur bezahlte Anzahlungsrechnungen und noch nicht angerechnete Beträge werden angerechnet.
+            </div>
+          </div>
+        </div>
+
         <div class="table-responsive">
           <table class="table table-bordered align-middle" id="manualLinesTable">
             <thead class="table-light">
@@ -87,6 +137,7 @@
               {% for line in form_lines %}
               <tr>
                 <td>
+                  <input type="hidden" name="line_position_code[]" value="{{ line.position_code if line and line.position_code else '' }}">
                   <textarea class="form-control" name="line_description[]" placeholder="z. B. Packservice" rows="2" required>{{ line.description if line and line.description else '' }}</textarea>
                 </td>
                 <td><input type="text" class="form-control text-end" name="line_quantity[]" inputmode="decimal" value="{{ line.quantity if line and line.quantity else '1,00' }}" placeholder="z. B. 1,50" required></td>
@@ -216,6 +267,7 @@
     const tr = document.createElement("tr");
     tr.innerHTML = `
       <td>
+        <input type="hidden" name="line_position_code[]" value="">
         <textarea class="form-control" name="line_description[]" placeholder="z. B. Packservice" rows="2" required></textarea>
       </td>
       <td><input type="text" class="form-control text-end" name="line_quantity[]" inputmode="decimal" value="1,00" placeholder="z. B. 1,50" required></td>
@@ -243,5 +295,73 @@ function removeManualLine(btn) {
   const row = btn.closest("tr");
   if (row) row.remove();
 }
+</script>
+<script>
+(function () {
+  const sel = document.getElementById("courseSelection");
+  const checkBtn = document.getElementById("checkDepositBtn");
+  const sugText = document.getElementById("depositSuggestionText");
+
+  function firstRow() {
+    return document.querySelector("#manualLinesBody tr");
+  }
+
+  function applyCourseSelection() {
+    if (!sel) return;
+    const opt = sel.options[sel.selectedIndex];
+    const kind = sel.value ? (opt && opt.dataset.kind) : "";
+    const row = firstRow();
+    if (!row) return;
+    const codeHidden = row.querySelector('input[name="line_position_code[]"]');
+    const desc = row.querySelector('textarea[name="line_description[]"]');
+    const price = row.querySelector('input[name="line_unit_price_gross[]"]');
+    const vat = row.querySelector('input[name="line_vat_rate[]"]');
+    const qty = row.querySelector('input[name="line_quantity[]"]');
+
+    if (!sel.value || !kind) {
+      if (codeHidden) codeHidden.value = "";
+      if (price) { price.readOnly = false; }
+      if (vat) { vat.readOnly = false; }
+      return;
+    }
+    const name = opt.dataset.name || "";
+    if (qty) qty.value = "1,00";
+    if (codeHidden) codeHidden.value = sel.value;
+    if (vat) { vat.value = opt.dataset.vat || "0,00"; vat.readOnly = true; }
+
+    if (kind === "full") {
+      if (desc) desc.value = name;
+      if (price) { price.value = opt.dataset.price || "0,00"; price.readOnly = true; }
+    } else if (kind === "deposit") {
+      if (desc) desc.value = "Anzahlung " + name;
+      if (price) { price.value = ""; price.readOnly = false; price.placeholder = "Anzahlungsbetrag"; }
+    }
+  }
+
+  if (sel) sel.addEventListener("change", applyCourseSelection);
+
+  if (checkBtn) {
+    checkBtn.addEventListener("click", async function () {
+      const pid = (document.getElementById("manualPersonId") || {}).value || "";
+      const code = sel && sel.value || "";
+      const opt = sel ? sel.options[sel.selectedIndex] : null;
+      const kind = opt && opt.dataset ? opt.dataset.kind : "";
+      if (!pid || kind !== "full" || !code) {
+        if (sugText) sugText.textContent = "Bitte Person und vollständigen Ausbildungskurs auswählen.";
+        return;
+      }
+      try {
+        const res = await fetch("/billing/course/deposit-suggestion?person_id="
+          + encodeURIComponent(pid) + "&course_code=" + encodeURIComponent(code));
+        const data = await res.json();
+        const suggested = String(data.suggested || "0.00").replace(".", ",");
+        if (sugText) sugText.textContent = "Erhaltene, noch nicht angerechnete Anzahlung: "
+          + suggested + " \u20AC. Betrag bei Bedarf im Feld \u201e\u00A0Vorkasse / Gutschein\u201c eintragen.";
+      } catch (_) {
+        if (sugText) sugText.textContent = "Vorschlag konnte nicht ermittelt werden.";
+      }
+    });
+  }
+})();
 </script>
 {% endblock %}
