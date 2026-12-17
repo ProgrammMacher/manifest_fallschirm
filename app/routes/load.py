@@ -2707,6 +2707,26 @@ def save_load(id):
         return fail(" | ".join(deduped), "danger")
 
     # --------------------------------------------------------
+    # Kurskontingent (Phase 6): serverseitige Prüfung VOR dem Schreiben.
+    # Bezahlte Sitze sind unverändert und werden nicht erneut geprüft.
+    # --------------------------------------------------------
+    from app.services.jump_balance import validate_course_quota_for_save
+
+    quota_existing = [
+        (seat, entry.person_id, entry.status_code)
+        for seat, entry in existing_by_seat.items()
+        if seat not in paid_seats
+    ]
+    quota_desired = [
+        (seat, data["person"].id, data["status"])
+        for seat, data in desired.items()
+        if data is not None and seat not in paid_seats
+    ]
+    quota_error = validate_course_quota_for_save(quota_existing, quota_desired)
+    if quota_error:
+        return fail(quota_error)
+
+    # --------------------------------------------------------
     # Jetzt schreiben wir wirklich
     # --------------------------------------------------------
     try:
