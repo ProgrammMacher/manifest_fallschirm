@@ -134,6 +134,7 @@ def _invoices(app, person_id=None):
             "seq_number": inv.seq_number,
             "invoice_year": inv.invoice_year,
             "pricing_period_id": inv.pricing_period_id,
+            "service_date": inv.service_date.isoformat() if inv.service_date else None,
             "total": Decimal(str(inv.total_amount or 0)),
             "prepaid": Decimal(str(inv.prepaid_voucher_amount or 0)),
             "is_paid": bool(inv.is_paid),
@@ -838,3 +839,49 @@ def test_finalized_free_manual_invoice_keeps_null_period(app):
     final = _latest_invoice(app)
     assert final["stage"] == "final"
     assert final["pricing_period_id"] is None
+
+
+# ---------------------------------------------------------------------------
+# 8) Leistungsdatum: Anzahlung und vollständige Kursrechnung sind unabhängig
+# ---------------------------------------------------------------------------
+def test_deposit_and_full_course_service_dates_are_independent(app):
+    client = _client(app)
+
+    # Anzahlung mit (vorläufigem) Leistungsdatum anlegen und als bezahlt markieren.
+    deposit_svc = "2027-06-12"
+    _post_manual(client, app, [_line(price="100,00", code="course_ek2_deposit")],
+                 service_date=deposit_svc)
+    deposit = _latest_invoice(app)
+    _finalize(client, deposit["id"])
+    _mark_paid(app, deposit["id"])
+
+    # Vollständige Kursrechnung zu einem abweichenden tatsächlichen Kursdatum.
+    full_svc = "2027-07-01"
+    _post_manual(client, app, [_line(code="course_ek2")],
+                 prepaid="100,00", service_date=full_svc)
+    full = _latest_invoice(app)
+    _finalize(client, full["id"], prepaid="100,00")
+
+    rows = _invoices(app)
+    # Keine automatische Erstellung weiterer Rechnungen.
+    assert len(rows) == 2
+    deposit_after = next(r for r in rows if r["id"] == deposit["id"])
+    full_after = next(r for r in rows if r["id"] == full["id"])
+
+    # Leistungsdaten bleiben unabhängig und unverändert.
+    assert deposit_after["service_date"] == deposit_svc
+    assert full_after["service_date"] == full_svc
+
+    # Vollständige Rechnung trägt den vollen Kurswert, Anzahlung wird angerechnet.
+    assert full_after["total"] == Decimal("290.00")
+    assert full_after["prepaid"] == Decimal("100.00")
+    assert (full_after["total"] - full_after["prepaid"]) == Decimal("190.00")
+    assert full_after["items"][0]["code"] == "course_ek2"
+
+    # Anzahlung bleibt eigenständig, bezahlt und ohne Sprungkontingent.
+    assert deposit_after["is_paid"] is True
+    assert deposit_after["items"][0]["code"] == "course_ek2_deposit"
+    assert deposit_after["items"][0]["load_entry_id"] is None
+
+    # Bereits angerechnete Anzahlung wird nicht erneut vorgeschlagen.
+    assert _suggestion(client, app) == Decimal("0.00")

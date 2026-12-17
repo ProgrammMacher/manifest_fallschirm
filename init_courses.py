@@ -53,7 +53,7 @@ def main(argv=None) -> int:
 
     from app import create_app
 
-    create_app()
+    app = create_app()
 
     from app.services.course_initialization import (
         CourseInitializationError,
@@ -61,11 +61,12 @@ def main(argv=None) -> int:
     )
 
     try:
-        result = initialize_courses(
-            period_id=args.period_id,
-            period_name=args.period_name,
-            dry_run=dry_run,
-        )
+        with app.app_context():
+            result = initialize_courses(
+                period_id=args.period_id,
+                period_name=args.period_name,
+                dry_run=dry_run,
+            )
     except CourseInitializationError as exc:
         print(f"ABBRUCH: {exc}", file=sys.stderr)
         return 3
