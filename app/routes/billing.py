@@ -1796,6 +1796,26 @@ def overview():
     return render_template("billing/overview.html")
 
 
+@bp.route("/courses")
+def course_invoices():
+    """Einstiegsseite für Ausbildungskurs- und Anzahlungsrechnungen."""
+    today = date.today()
+    students = (
+        Person.query.filter(
+            db.or_(Person.is_student.is_(True), Person.is_aff_student.is_(True))
+        )
+        .order_by(Person.last_name.asc(), Person.first_name.asc(), Person.id.asc())
+        .all()
+    )
+    return render_template(
+        "billing/course_billing.html",
+        course_options=_manual_course_options(today),
+        period=_resolve_manual_invoice_period(today),
+        today=today,
+        students=students,
+    )
+
+
 def _membership_period(year: int) -> BillingPricePeriod:
     # Maßgeblich ist die aktuell gültige Preisperiode (heute), nicht der 1. Januar des Beitragsjahrs.
     period = BillingService.get_active_price_period(day=now_local().date())
@@ -2160,6 +2180,59 @@ def manual_invoice_new():
             course_options=_manual_course_options(option_date),
         )
 
+    def _apply_course_prefill(form_data: dict, args) -> None:
+        code = (args.get("course_code") or "").strip()
+        service_date = (args.get("service_date") or "").strip()
+        if service_date:
+            try:
+                datetime.strptime(service_date, "%Y-%m-%d")
+                form_data["service_date"] = service_date
+            except Exception:
+                pass
+        if not code:
+            return
+        option_date = date.today()
+        try:
+            if form_data.get("service_date"):
+                option_date = datetime.strptime(form_data["service_date"], "%Y-%m-%d").date()
+        except Exception:
+            option_date = date.today()
+        options = _manual_course_options(option_date)
+        option = next(
+            (o for o in options if code in (o["code"], o["deposit_code"])),
+            None,
+        )
+        if option is None:
+            return
+        is_deposit = code == option["deposit_code"]
+        if is_deposit:
+            amount_raw = (args.get("deposit_amount") or "").strip()
+            try:
+                amount = _parse_decimal_de(amount_raw) if amount_raw else Decimal("0.00")
+            except Exception:
+                amount = Decimal("0.00")
+            form_data["manual_title"] = f"Anzahlung {option['name']}"
+            form_data["lines"] = [{
+                "description": f"Anzahlung {option['name']}",
+                "quantity": "1,00",
+                "unit": "Stück",
+                "unit_price_gross": _format_decimal_de_for_input(amount, ""),
+                "vat_rate": _format_decimal_de_for_input(option["vat_rate"], "0,00"),
+                "position_code": option["deposit_code"],
+            }]
+            return
+        if not option["has_price"]:
+            return
+        form_data["manual_title"] = option["name"]
+        form_data["lines"] = [{
+            "description": option["name"],
+            "quantity": "1,00",
+            "unit": "Stück",
+            "unit_price_gross": _format_decimal_de_for_input(option["price"], "0,00"),
+            "vat_rate": _format_decimal_de_for_input(option["vat_rate"], "0,00"),
+            "position_code": option["code"],
+        }]
+
     def _is_manual_recipient_person(person: Person | None) -> bool:
         if not person:
             return False
@@ -2274,7 +2347,7 @@ def manual_invoice_new():
 
     # Fallback: Wenn kein expliziter draft_invoice_id gesetzt ist, aber eine Person
     # vorhanden ist, den aktuellen manuellen Entwurf der Person vorbefuellen.
-    if not draft_invoice and selected_person:
+    if not draft_invoice and selected_person and not request.args.get("fresh"):
         candidate_drafts = (
             Invoice.query
             .options(selectinload(Invoice.items), joinedload(Invoice.person))
@@ -2293,6 +2366,8 @@ def manual_invoice_new():
 
     if request.method == "GET":
         form_data = _build_manual_form_data_from_invoice(draft_invoice)
+        if draft_invoice is None:
+            _apply_course_prefill(form_data, request.args)
         return _render_manual_form(
             form_data=form_data,
             selected_person=selected_person,
@@ -2418,7 +2493,7 @@ def manual_invoice_new():
             manual_lines.append({
                 "description": course.name,
                 "quantity": Decimal("1"),
-                "manual_unit": "",
+                "manual_unit": "Stück",
                 "unit_price_gross": Decimal(str(cp.price_eur)),
                 "vat_rate": Decimal(str(cp.vat_rate if cp.vat_rate is not None else 0)),
                 "manual_position_code": code_raw,
@@ -2447,7 +2522,7 @@ def manual_invoice_new():
             manual_lines.append({
                 "description": f"Anzahlung {course.name}",
                 "quantity": Decimal("1"),
-                "manual_unit": "",
+                "manual_unit": "Stück",
                 "unit_price_gross": amount.quantize(Decimal("0.01")),
                 "vat_rate": vat_rate,
                 "manual_position_code": code_raw,

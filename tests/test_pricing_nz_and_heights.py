@@ -478,8 +478,8 @@ def test_status_list_without_person_includes_student_and_teacher_statuses(nz_app
         assert code in codes, f"{code} missing without person: {codes}"
 
 
-def test_status_list_with_student_person_still_shows_student_statuses(nz_app):
-    """Schüler-Person gewählt: Schülerstatus bleiben sichtbar, Lehrer nicht."""
+def test_status_list_with_student_person_without_course_shows_schueler(nz_app):
+    """Schüler-Person ohne Kursrechnung: nur Schüler, keine Kursstatus/Lehrer."""
     from app import db
     from app.models.person import Person
 
@@ -495,8 +495,11 @@ def test_status_list_with_student_person_still_shows_student_statuses(nz_app):
 
     client = nz_app.test_client()
     codes = _status_codes_at(client, person_id=person_id)
+    assert "Schüler" in codes
     for code in _STUDENT_STATUSES:
-        assert code in codes, f"{code} missing for student person: {codes}"
+        if code == "Schüler":
+            continue
+        assert code not in codes, f"{code} unexpectedly offered: {codes}"
     assert "Lehrer" not in codes
 
 

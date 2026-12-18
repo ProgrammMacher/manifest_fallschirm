@@ -1,0 +1,256 @@
+{% extends "base.html" %}
+{% block title %}Ausbildungskurse abrechnen{% endblock %}
+
+{% block header %}Ausbildungskurse abrechnen{% endblock %}
+
+{% block content %}
+<div class="container">
+
+  <div class="d-flex justify-content-between align-items-start mb-4">
+    <div>
+      <h2 class="fw-bold mb-1">Ausbildungskurse abrechnen</h2>
+      <div class="text-muted">
+        {% if period %}
+          Aktive Preisperiode: {{ period.name }}
+        {% else %}
+          Keine aktive Preisperiode mit Kursen gefunden.
+        {% endif %}
+      </div>
+    </div>
+    <a href="{{ url_for('billing.overview') }}" class="btn btn-outline-secondary">Zurück zur Übersicht</a>
+  </div>
+
+  {% if not course_options or not period %}
+    <div class="alert alert-warning">
+      Es ist keine Preismatrix mit Ausbildungskursen verfügbar. Bitte zuerst die Preismatrix
+      und die Kursdefinitionen pflegen.
+    </div>
+  {% else %}
+  <form method="GET" action="{{ url_for('billing.manual_invoice_new') }}"
+        id="courseBillingForm" class="card shadow-sm">
+    <input type="hidden" name="fresh" value="1">
+    <div class="card-body">
+
+      <h5 class="fw-bold mb-3">1. Person auswählen</h5>
+      <div class="row g-2 mb-4">
+        <div class="col-md-6 position-relative">
+          <label class="form-label" for="coursePersonInput">Person suchen</label>
+          <input type="text" class="form-control" id="coursePersonInput"
+                 placeholder="Name eingeben …" autocomplete="off">
+          <input type="hidden" id="coursePersonId" name="person_id" value="">
+          <div id="coursePersonList"
+               class="list-group position-absolute w-100 shadow"
+               style="display:none; z-index:2000; max-height:260px; overflow:auto;"></div>
+          <div class="form-text">Die Rechnung wird auf die ausgewählte Person ausgestellt.</div>
+        </div>
+        <div class="col-md-6">
+          <label class="form-label" for="coursePersonSelect">Schüler aus Liste</label>
+          <select class="form-select" id="coursePersonSelect">
+            <option value="">– Schüler auswählen –</option>
+            {% for student in students %}
+            <option value="{{ student.id }}">{{ student.full_name }}</option>
+            {% endfor %}
+          </select>
+          <div class="form-text">
+            Nur Personen mit Schüler- oder AFF-Schüler-Kennzeichnung. Auswahl und Suche
+            verwenden dieselbe Personenzuordnung.
+          </div>
+        </div>
+      </div>
+
+      <h5 class="fw-bold mb-3">2. Kurs und Rechnungsart</h5>
+      <div class="row g-2 mb-3">
+        <div class="col-md-6">
+          <label class="form-label" for="courseSelect">Ausbildungskurs</label>
+          <select class="form-select" id="courseSelect" name="course_code" required>
+            <option value="">– auswählen –</option>
+            <optgroup label="Vollständige Kursrechnung">
+              {% for o in course_options %}
+              <option value="{{ o.code }}" data-kind="full" data-name="{{ o.name }}"
+                      data-price="{{ ('%.2f'|format(o.price)).replace('.', ',') if o.has_price else '' }}"
+                      data-vat="{{ ('%.2f'|format(o.vat_rate)).replace('.', ',') }}"
+                      {% if not o.has_price %}disabled{% endif %}>
+                {{ o.name }}{% if o.has_price %} – {{ ('%.2f'|format(o.price)).replace('.', ',') }} € (MwSt. {{ ('%.2f'|format(o.vat_rate)).replace('.', ',') }} %){% else %} – Preis fehlt{% endif %}
+              </option>
+              {% endfor %}
+            </optgroup>
+            <optgroup label="Anzahlungsrechnung">
+              {% for o in course_options %}
+              <option value="{{ o.deposit_code }}" data-kind="deposit" data-name="{{ o.name }}"
+                      data-vat="{{ ('%.2f'|format(o.vat_rate)).replace('.', ',') }}"
+                      {% if not o.has_price %}disabled{% endif %}>
+                Anzahlung {{ o.name }}{% if o.has_price %} (Kurspreis {{ ('%.2f'|format(o.price)).replace('.', ',') }} €){% endif %}
+              </option>
+              {% endfor %}
+            </optgroup>
+          </select>
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">Leistungsdatum</label>
+          <input type="date" class="form-control" name="service_date"
+                 value="{{ today.strftime('%Y-%m-%d') }}" required>
+        </div>
+      </div>
+
+      <div class="row g-2 mb-3" id="depositRow" style="display:none;">
+        <div class="col-md-6">
+          <label class="form-label" for="depositAmount">Anzahlungsbetrag (Brutto) €</label>
+          <input type="text" class="form-control" id="depositAmount" name="deposit_amount"
+                 inputmode="decimal" placeholder="z. B. 100,00">
+          <div class="form-text">
+            Frei wählbar; wird als eigenständige Rechnung ohne Sprungkontingent gespeichert.
+          </div>
+        </div>
+      </div>
+
+      <div class="alert alert-info" id="courseSummary">Bitte einen Kurs auswählen.</div>
+
+      <div class="d-flex gap-2">
+        <button type="submit" class="btn btn-primary" id="courseSubmitBtn">
+          Weiter zur Rechnungsstellung
+        </button>
+        <a href="{{ url_for('billing.manual_invoice_new') }}" class="btn btn-outline-secondary">
+          Ohne Kurs (manuelle Rechnung)
+        </a>
+      </div>
+      <div class="form-text mt-2">
+        Die Rechnung wird im bekannten Formular als Entwurf erstellt und kann dort geprüft und
+        finalisiert werden.
+      </div>
+    </div>
+  </form>
+  {% endif %}
+</div>
+<script>
+(function () {
+  const personInput = document.getElementById("coursePersonInput");
+  const personIdInput = document.getElementById("coursePersonId");
+  const personSelect = document.getElementById("coursePersonSelect");
+  const personList = document.getElementById("coursePersonList");
+  const courseSelect = document.getElementById("courseSelect");
+  const depositRow = document.getElementById("depositRow");
+  const depositInput = document.getElementById("depositAmount");
+  const summary = document.getElementById("courseSummary");
+  const form = document.getElementById("courseBillingForm");
+  if (!form || !courseSelect) return;
+
+  let searchTimer = null;
+
+  async function searchPersons(q) {
+    try {
+      const res = await fetch(`/loads/api/person/search?q=${encodeURIComponent(q || "")}`);
+      if (!res.ok) return [];
+      const data = await res.json();
+      return Array.isArray(data) ? data : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function syncPersonSelection(id, name) {
+    const sid = id ? String(id) : "";
+    if (personIdInput) personIdInput.value = sid;
+    if (personInput && name !== undefined) personInput.value = name;
+    if (personSelect) {
+      const exists = Array.from(personSelect.options).some((o) => o.value === sid);
+      personSelect.value = exists ? sid : "";
+    }
+  }
+
+  function renderPersonList(persons) {
+    personList.innerHTML = "";
+    if (!persons.length) {
+      personList.style.display = "none";
+      return;
+    }
+    persons.slice(0, 12).forEach((p) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "list-group-item list-group-item-action";
+      btn.textContent = p.name || "";
+      btn.addEventListener("click", () => {
+        syncPersonSelection(p.id, p.name || "");
+        personList.style.display = "none";
+      });
+      personList.appendChild(btn);
+    });
+    personList.style.display = "block";
+  }
+
+  if (personInput) {
+    personInput.addEventListener("input", () => {
+      syncPersonSelection("");
+      const q = personInput.value.trim();
+      if (searchTimer) clearTimeout(searchTimer);
+      if (!q) {
+        personList.style.display = "none";
+        personList.innerHTML = "";
+        return;
+      }
+      searchTimer = setTimeout(async () => {
+        renderPersonList(await searchPersons(q));
+      }, 120);
+    });
+    document.addEventListener("click", (ev) => {
+      if (ev.target === personInput) return;
+      if (personList.contains(ev.target)) return;
+      personList.style.display = "none";
+    });
+  }
+
+  if (personSelect) {
+    personSelect.addEventListener("change", () => {
+      const id = personSelect.value;
+      if (!id) {
+        syncPersonSelection("", "");
+        return;
+      }
+      const opt = personSelect.options[personSelect.selectedIndex];
+      syncPersonSelection(id, opt ? opt.textContent.trim() : "");
+    });
+  }
+
+  function syncCourseUi() {
+    const opt = courseSelect.options[courseSelect.selectedIndex];
+    const kind = courseSelect.value ? (opt && opt.dataset.kind) : "";
+    const isDeposit = kind === "deposit";
+    if (depositRow) depositRow.style.display = isDeposit ? "" : "none";
+    if (depositInput) {
+      depositInput.required = isDeposit;
+      if (!isDeposit) depositInput.value = "";
+    }
+    if (!summary) return;
+    if (!kind) {
+      summary.textContent = "Bitte einen Kurs auswählen.";
+      return;
+    }
+    if (isDeposit) {
+      summary.textContent =
+        "Anzahlungsrechnung für " + (opt.dataset.name || "") +
+        " (MwSt. " + (opt.dataset.vat || "0,00") + " %). Der Betrag wird oben erfasst.";
+    } else {
+      summary.textContent =
+        opt.dataset.name + ": Preis " + (opt.dataset.price || "-") +
+        " € (MwSt. " + (opt.dataset.vat || "0,00") + " %), aus der aktuellen Preismatrix.";
+    }
+  }
+
+  courseSelect.addEventListener("change", syncCourseUi);
+  syncCourseUi();
+
+  form.addEventListener("submit", (ev) => {
+    if (!personIdInput || !personIdInput.value) {
+      ev.preventDefault();
+      alert("Bitte zuerst eine Person aus der Liste auswählen.");
+      return;
+    }
+    const opt = courseSelect.options[courseSelect.selectedIndex];
+    const kind = opt && opt.dataset ? opt.dataset.kind : "";
+    if (kind === "deposit" && depositInput && !depositInput.value.trim()) {
+      ev.preventDefault();
+      alert("Bitte einen Anzahlungsbetrag eingeben.");
+    }
+  });
+})();
+</script>
+{% endblock %}

@@ -158,12 +158,14 @@ DEPOSIT_COURSE_CODES = frozenset({
     "course_aff_deposit",
 })
 
-# Statuscodes, die als verbrauchte klassische Ausbildungssprünge zählen.
-# Basisstatus "Schüler" ist bewusst NICHT enthalten; AFF-Status werden separat
-# (getrennt nach Lehreranzahl) behandelt.
-TRAINING_STATUSES = frozenset({
+TRAINING_STATUSES_ORDERED = (
     "Schüler Ek 1",
     "Schüler Ek 2",
     "Schüler Ergänz 4",
     "Schüler GK 6",
-})
+)
+
+# Statuscodes, die als verbrauchte klassische Ausbildungssprünge zählen.
+# Basisstatus "Schüler" ist bewusst NICHT enthalten; AFF-Status werden separat
+# (getrennt nach Lehreranzahl) behandelt.
+TRAINING_STATUSES = frozenset(TRAINING_STATUSES_ORDERED)

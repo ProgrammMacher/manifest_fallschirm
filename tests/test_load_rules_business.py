@@ -972,7 +972,7 @@ def test_extra_seat_filler_is_saved_and_completed(load_app):
     saved, status, flashes, _ = save_and_complete(load_app, load, [
         (1, teacher, "Lehrer", 3000), (2, student, "Schüler", 3000),
         (3, filler, "Auffüller Gast", 3000),
-    ])
+    ], student_confirm=(2,))
     assert len(saved) == 3 and status == "completed", flashes
 
 

@@ -6,12 +6,14 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Dict, Optional, Set, Tuple
 
 from sqlalchemy import text
 
 from app import db
-from app.helpers.status_code import normalize_status_code
+from app.constants import TRAINING_STATUSES_ORDERED
+from app.helpers.status_code import normalize_status_code, status_display_label
 from app.models.billing_config import BillingPrice, BillingPricePeriod
 from app.models.flugplatz import Flugplatz
 from app.models.invoice import Invoice
@@ -30,6 +32,7 @@ def _active_status_defs_canonical() -> Dict[str, StatusDefinition]:
     Liefert aktive StatusDefinition ohne Dopplungen:
     - kanonisiert code
     - pro canonical code erste Definition (sort_order asc) behalten
+    - fehlende offizielle Ausbildungsstatus als pflegbare Fallback-Zeilen ergänzen
     """
     rows = (
         StatusDefinition.query
@@ -42,6 +45,22 @@ def _active_status_defs_canonical() -> Dict[str, StatusDefinition]:
         c = normalize_status_code(sd.code)
         if c not in out:
             out[c] = sd
+
+    existing_any = {
+        normalize_status_code(sd.code) for sd in StatusDefinition.query.all()
+    }
+    for offset, status_code in enumerate(TRAINING_STATUSES_ORDERED, start=1):
+        canon = normalize_status_code(status_code)
+        if not canon or canon in out or canon in existing_any:
+            continue
+        out[canon] = SimpleNamespace(
+            code=canon,
+            label=status_display_label(canon),
+            vat_rate=Decimal("0.00"),
+            sort_order=200 + offset,
+            valid_from=None,
+            is_active=True,
+        )
     return out
 
 

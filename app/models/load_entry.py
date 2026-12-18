@@ -66,6 +66,11 @@ class LoadEntry(db.Model):
         db.Boolean, nullable=False, default=False, server_default="0"
     )
 
+    # Einzelner kostenpflichtiger AFF-Sprung ohne AFF-Kursrechnung.
+    # NULL/False = kein Einzelsprung; True = kostenpflichtiger Einzelsprung
+    # (niemals gleichzeitig mit is_aff_repeat=True).
+    is_aff_single = db.Column(db.Boolean, nullable=True, default=None)
+
     payload_kg = db.Column(db.Float, nullable=True)
 
     billed = db.Column(db.Boolean, nullable=False, default=False, server_default="0", index=True)

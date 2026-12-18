@@ -12,7 +12,7 @@ from flask import Blueprint, request, render_template, redirect, url_for, flash,
 from sqlalchemy import or_, text
 
 from app import db, now_local
-from app.constants import get_valid_heights
+from app.constants import get_valid_heights, TRAINING_STATUSES_ORDERED
 from app.models.flugplatz import Flugplatz
 from app.models.billing_config import (
     BillingConfig,
@@ -776,6 +776,12 @@ def pricing_matrix():
 
     # 1. AFF-Lehrer unter Fallschirmsprunglehrer ("Lehrer")
     move_after(codes_for_matrix, "Aff-Lehrer", "Lehrer")
+    # Klassische Ausbildungskurse in fachlicher Reihenfolge halten,
+    # unabhängig vom gespeicherten sort_order (auch Alt-Datenbanken).
+    move_after(codes_for_matrix, "Schüler Ek 1", "Schüler")
+    move_after(codes_for_matrix, "Schüler Ek 2", "Schüler Ek 1")
+    move_after(codes_for_matrix, "Schüler Ergänz 4", "Schüler Ek 2")
+    move_after(codes_for_matrix, "Schüler GK 6", "Schüler Ergänz 4")
     # 2. Schüler-AFF-2-Lehrer unter Schüler GK 6
     move_after(codes_for_matrix, "Schueler-Aff-2", "Schüler GK 6")
     # 3. Schüler-AFF-1-Lehrer unter Schüler-AFF-2-Lehrer
@@ -1136,6 +1142,10 @@ def price_list_pdf():
             code_list.insert(idx, move_code)
 
     move_after(codes_for_matrix, "Aff-Lehrer", "Lehrer")
+    move_after(codes_for_matrix, "Schüler Ek 1", "Schüler")
+    move_after(codes_for_matrix, "Schüler Ek 2", "Schüler Ek 1")
+    move_after(codes_for_matrix, "Schüler Ergänz 4", "Schüler Ek 2")
+    move_after(codes_for_matrix, "Schüler GK 6", "Schüler Ergänz 4")
     move_after(codes_for_matrix, "Schueler-Aff-2", "Schüler GK 6")
     move_after(codes_for_matrix, "Schueler-Aff-1", "Schueler-Aff-2")
 
@@ -1503,6 +1513,21 @@ def save_prices():
                     .order_by(StatusDefinition.valid_from.desc())
                     .first()
                 )
+                if (
+                    sd is None
+                    and code in TRAINING_STATUSES_ORDERED
+                    and StatusDefinition.query.filter_by(code=code).first() is None
+                ):
+                    sd = StatusDefinition(
+                        code=code,
+                        label=status_display_label(code),
+                        sort_order=300 + TRAINING_STATUSES_ORDERED.index(code),
+                        vat_rate=vat_val,
+                        is_active=True,
+                        valid_from=now_local(),
+                    )
+                    db.session.add(sd)
+                    db.session.flush()
                 old_vat = (
                     Decimal(str(sd.vat_rate))
                     if sd is not None and sd.vat_rate is not None

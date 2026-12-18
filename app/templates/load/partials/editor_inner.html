@@ -233,6 +233,7 @@
     </div>
 
     <!-- ================= SITZTABELLE ================= -->
+    {% set aff_repeat_allowed = aff_repeat_allowed|default({}, true) %}
     {% set entries_map = {} %}
     {% for e in load.entries %}
       {% if e.seat is not none %}
@@ -314,6 +315,7 @@
                 <input type="hidden"
                        id="seat_{{ seat }}_person"
                        name="seat_{{ seat }}_person"
+                       data-initial="{{ entry.person_id if entry else '' }}"
                        value="{{ entry.person_id if entry else '' }}">
                 <div class="autocomplete-arrow" {% if load_locked %}style="display:none"{% endif %}>▼</div>
               </div>
@@ -329,6 +331,7 @@
                       name="seat_{{ seat }}_status_code"
                       class="form-select status-select"
                       data-initial="{{ entry.status_code if entry else '' }}"
+                      data-saved-status="{{ entry.status_code if entry else '' }}"
                       data-gear-rental-initial="{{ 1 if (entry and entry.gear_rental) else 0 }}"
                       {% if load_locked %}disabled{% endif %}>
               </select>
@@ -336,12 +339,44 @@
                      id="seat_{{ seat }}_pricing_special_status_id"
                      name="seat_{{ seat }}_pricing_special_status_id"
                      value="{{ entry.pricing_special_status_id if entry and entry.pricing_special_status_id else '' }}">
+              <input type="hidden"
+                     id="seat_{{ seat }}_student_confirm"
+                     name="seat_{{ seat }}_student_confirm"
+                     value="">
+              <div id="seat_{{ seat }}_status_hints"
+                   class="form-text text-warning small"
+                   role="status"></div>
+              <div class="form-check mt-1 aff-repeat-wrapper"
+                   id="seat_{{ seat }}_aff_repeat_wrapper"
+                   style="{% if not (entry and entry.status_code in ['Schueler-Aff-1', 'Schueler-Aff-2'] and aff_repeat_allowed.get(seat)) %}display:none;{% endif %}">
+                <input class="form-check-input"
+                       type="checkbox"
+                       id="seat_{{ seat }}_is_aff_repeat"
+                       name="seat_{{ seat }}_is_aff_repeat"
+                       value="1"
+                       data-initial="{{ 1 if (entry and entry.is_aff_repeat) else 0 }}"
+                       data-aff-single="{{ 1 if (entry and entry.is_aff_single) else 0 }}"
+                       {% if entry and entry.is_aff_repeat %}checked{% endif %}
+                       {% if load_locked %}disabled{% endif %}>
+                <input type="hidden"
+                       id="seat_{{ seat }}_aff_confirm"
+                       name="seat_{{ seat }}_aff_confirm"
+                       value="">
+                <label class="form-check-label small" for="seat_{{ seat }}_is_aff_repeat">
+                  AFF-Wiederholung (kostenpflichtig)
+                </label>
+              </div>
             </td>
 
             <td>
+              <input type="hidden"
+                     id="seat_{{ seat }}_height_attempted"
+                     name="seat_{{ seat }}_height_attempted"
+                     value="">
               <select id="seat_{{ seat }}_height_m"
                       name="seat_{{ seat }}_height_m"
                       class="form-select seat-height"
+                      data-server-height="{{ entry.height_m if entry and entry.person_id else '' }}"
                       {% if load_locked %}disabled{% endif %}>
                 {% for h in heights %}
                   <option value="{{ h }}" {% if entry and entry.height_m == h %}selected{% endif %}>

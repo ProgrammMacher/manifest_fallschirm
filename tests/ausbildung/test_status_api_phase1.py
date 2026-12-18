@@ -39,7 +39,7 @@ def test_ergaenz_offered_for_student_slot(client):
     assert "Schüler Ergänz 4" in codes
 
 
-def test_ergaenz_offered_for_student_person(app, client):
+def test_ergaenz_hidden_for_student_person_without_course(app, client):
     from app import db
     from app.models.person import Person
 
@@ -53,4 +53,5 @@ def test_ergaenz_offered_for_student_person(app, client):
         person_id = person.id
 
     codes = _codes(client, slot="student", person_id=person_id)
-    assert "Schüler Ergänz 4" in codes
+    assert "Schüler" in codes
+    assert "Schüler Ergänz 4" not in codes

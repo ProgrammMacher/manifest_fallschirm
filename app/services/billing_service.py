@@ -600,6 +600,14 @@ class BillingService:
         # ✅ Statuscode kanonisieren (Preismatrix speichert canonical codes)
         code = normalize_status_code(getattr(entry, "status_code", "") or "")
 
+        # Phase 7: Reguläre AFF-Kurssprünge sind mit der AFF-Kurspauschale
+        # abgegolten (0 €). Wiederholungen mit Kurs und einzelne AFF-Sprünge
+        # ohne Kurs werden zum bestehenden Matrixpreis berechnet.
+        if code in ("Schueler-Aff-1", "Schueler-Aff-2") and not bool(
+            getattr(entry, "is_aff_repeat", False)
+        ) and not bool(getattr(entry, "is_aff_single", False)):
+            return Decimal("0.00")
+
         price = BillingService.get_price_for_jump(
             period=period,
             status_code=code,

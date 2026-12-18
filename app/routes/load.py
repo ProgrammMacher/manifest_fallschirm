@@ -78,9 +78,14 @@ from app.services.load_service import (
     _money,
 )
 from app.helpers.network_utils import get_wifi_qr_string
-from app.helpers.status_code import normalize_status_code, status_display_label
+from app.helpers.status_code import (
+    OFFICIAL_STATUS_CODES,
+    normalize_status_code,
+    status_display_label,
+)
 from app.utils import parse_int, parse_bool
 from app.constants import VALID_HEIGHTS, STUDENT_STATUSES, TANDEM_GUEST_STATUSES
+from app.constants import TRAINING_STATUSES_ORDERED
 from app.constants import get_valid_heights, get_valid_heights_desc
 from app.constants import (
     INVOICE_PAYMENT_STATE_OPEN,
@@ -138,6 +143,35 @@ def _editor_heights_for_load(load) -> list[int]:
 
     result = sorted((h for h in base if h in valid), reverse=True)
     return result or get_valid_heights_desc()
+
+
+def _aff_repeat_allowed_by_seat(load) -> dict[int, bool]:
+    """Initiale Sichtbarkeit der AFF-Wiederholungs-Checkbox je Sitz.
+
+    Regel: gültige AFF-Kursrechnung und mindestens ein gespeicherter regulärer
+    AFF-Kurssprung. Eine bereits gespeicherte Wiederholung bleibt als Wert
+    erhalten (Checkbox checked), wird aber ohne diese Voraussetzung nicht
+    angeboten.
+    """
+    if load is None:
+        return {}
+    from app.services.jump_balance import get_aff_quota
+
+    allowed: dict[int, bool] = {}
+    quota_by_person: dict[int, object] = {}
+    for entry in (getattr(load, "entries", None) or []):
+        seat = getattr(entry, "seat", None)
+        if seat is None:
+            continue
+        status = normalize_status_code(getattr(entry, "status_code", "") or "")
+        if status not in ("Schueler-Aff-1", "Schueler-Aff-2"):
+            allowed[int(seat)] = False
+            continue
+        person_id = int(getattr(entry, "person_id", 0) or 0)
+        if person_id not in quota_by_person:
+            quota_by_person[person_id] = get_aff_quota(person_id)
+        allowed[int(seat)] = bool(quota_by_person[person_id].repeat_available)
+    return allowed
 
 
 
@@ -607,6 +641,7 @@ def split_view():
         archive_to=archive_period["to"],
         edit=edit_id,  # ✅ wichtig für Editor
         is_split_view=True,
+        aff_repeat_allowed=_aff_repeat_allowed_by_seat(load),
     )
 
 
@@ -1273,7 +1308,11 @@ def _status_allowed_for_person_and_slot(code: str, label: str, person: Optional[
     is_teacher_specific = _is_teacher_specific_status(code, label)
     is_general = not is_student_specific and not is_teacher_specific
 
-    if _is_cost_status(code, label):
+    # AFF-Status zählen zu den Kostenstatus, sind aber für die passende AFF-Rolle
+    # zulässig (Phase 7). Ohne Person bleibt die bisherige Slot-Filterung erhalten.
+    if _is_cost_status(code, label) and not (
+        _is_aff_student_status(code) or _is_aff_teacher_status(code)
+    ):
         return False
 
     if not person:
@@ -1293,6 +1332,12 @@ def _status_allowed_for_person_and_slot(code: str, label: str, person: Optional[
 
     if _is_aff_student_status(code) and not is_aff_student:
         return False
+
+    # AFF-Status sind für die passende Rolle ohne weitere Slot-Filterung zulässig.
+    if _is_aff_student_status(code):
+        return is_aff_student
+    if _is_aff_teacher_status(code):
+        return is_aff_teacher
 
     if slot_norm == "teacher" and is_student_specific:
         return False
@@ -1317,6 +1362,99 @@ def _status_allowed_for_person_and_slot(code: str, label: str, person: Optional[
     return is_general
 
 
+def _entry_height_matrix_check(
+    load, status_code: str, height_m: int, special_status_id=None
+) -> tuple[bool, str]:
+    """Prüft die Absprunghöhe gegen die dem Load zugeordnete Preismatrix.
+
+    Liefert (zulässig, Begründung). ``nz`` (keine Zeile für die Höhe) ist
+    unzulässig; ein Preis von 0 € ist zulässig. Fehlt die Konfiguration für den
+    Status vollständig, wird dies ausdrücklich gemeldet statt still erlaubt.
+    """
+    dt = (
+        getattr(load, "actual_time", None)
+        or getattr(load, "scheduled_time", None)
+        or getattr(load, "created_at", None)
+    )
+    if dt is None:
+        return True, ""
+    day = dt.date() if hasattr(dt, "date") else dt
+    period = None
+    model_id = getattr(load, "pricing_model_id", None)
+    if model_id:
+        period = db.session.get(BillingPricePeriod, int(model_id))
+    if period is None:
+        period = BillingService.get_active_price_period(day=day)
+    if period is None:
+        return True, ""
+    if special_status_id is not None:
+        rows = PricingSpecialStatusPrice.query.filter_by(
+            period_id=period.id, special_status_id=int(special_status_id)
+        ).all()
+        if not rows:
+            # Legacy-Sonderstatus ohne Periodenpreise bleibt wie bisher zulässig.
+            return True, ""
+        if not any(int(row.height_m) == int(height_m) for row in rows):
+            return (
+                False,
+                f"Sonderstatus: Absprunghöhe {int(height_m)} m ist laut "
+                "Preismatrix nicht zulässig.",
+            )
+        return True, ""
+
+    code = normalize_status_code(status_code)
+    label = status_display_label(code) or code
+    rows = BillingPrice.query.filter_by(period_id=period.id).all()
+    matching_rows = [
+        row for row in rows if normalize_status_code(row.status_code) == code
+    ]
+    if not matching_rows:
+        if code not in OFFICIAL_STATUS_CODES:
+            # Unbekannter historischer Status ohne Matrixzeilen bleibt zulässig.
+            return True, ""
+        return (
+            False,
+            f"Für {label} fehlt in der zugeordneten Preismatrix die "
+            "Höhenkonfiguration.",
+        )
+    if not any(int(row.height_m) == int(height_m) for row in matching_rows):
+        return (
+            False,
+            f"{label}: Absprunghöhe {int(height_m)} m ist laut Preismatrix "
+            "nicht zulässig.",
+        )
+    return True, ""
+
+
+def _matrix_status_height_allowed(
+    period_id: int | None, status_code: str, height_m: int | None
+) -> bool | None:
+    """Höhenzulässigkeit eines Status in einer konkreten Preisperiode.
+
+    ``None`` = keine Höhe/Periode oder keine Matrixzeilen für den Status.
+    """
+    if not period_id or height_m is None:
+        return None
+    period = db.session.get(BillingPricePeriod, int(period_id))
+    if period is None:
+        return None
+    code = normalize_status_code(status_code)
+    rows = BillingPrice.query.filter_by(period_id=period.id).all()
+    matching = [row for row in rows if normalize_status_code(row.status_code) == code]
+    if not matching:
+        return None
+    return any(int(row.height_m) == int(height_m) for row in matching)
+
+
+def _entry_height_allowed_by_matrix(
+    load, status_code: str, height_m: int, special_status_id=None
+) -> bool:
+    allowed, _reason = _entry_height_matrix_check(
+        load, status_code, height_m, special_status_id
+    )
+    return allowed
+
+
 # ============================================================
 # BLOCK 3 — API: STATUS-LISTE
 # ============================================================
@@ -1330,10 +1468,14 @@ def api_status_list():
     Query-Parameter:
       - slot=teacher|student (Pflicht für Block-Kontext)
       - person_id (optional, aber empfohlen)
+      - saved_status (optional: bereits gespeicherter Sitzstatus, bleibt wählbar)
     """
     slot = request.args.get("slot", "").strip().lower()
     person_id = request.args.get("person_id", type=int)
     height_m = request.args.get("height_m", type=int)
+    saved_status = normalize_status_code(
+        (request.args.get("saved_status") or "").strip()
+    )
 
     # Höhenabhängiger Filter: Nur Status, für die in der Preismatrix eine
     # BillingPrice-Zeile für diese Höhe existiert ("zulässig").
@@ -1369,20 +1511,58 @@ def api_status_list():
     q = StatusDefinition.query.filter(StatusDefinition.is_active.is_(True))
     statuses = q.order_by(StatusDefinition.sort_order.asc(), StatusDefinition.code.asc()).all()
 
+    # Fehlende offizielle Ausbildungsstatus (z. B. in Alt-Datenbanken nicht
+    # angelegtes "Schüler Ergänz 4") für Auswahl und Pflege anbieten.
+    existing_status_codes = {
+        normalize_status_code(row.code) for row in StatusDefinition.query.all()
+    }
+    for offset, status_code in enumerate(TRAINING_STATUSES_ORDERED, start=1):
+        canon_status = normalize_status_code(status_code)
+        if not canon_status or canon_status in existing_status_codes:
+            continue
+        statuses.append(type("FakeStatus", (), {
+            "code": canon_status,
+            "label": status_display_label(canon_status),
+            "sort_order": 200 + offset,
+        })())
+
     # Person laden (wenn vorhanden)
     p = None
     if person_id:
         p = Person.query.get(person_id)
 
+    # Klassische Kurskontingente einmal pro Request (Phase-6-Logik).
+    classic_quotas = None
+    classic_course_map = None
+    if p is not None:
+        from app.services.jump_balance import (
+            classic_status_course_map,
+            classic_status_is_available,
+            get_course_quotas,
+        )
+
+        classic_quotas = get_course_quotas(p.id)
+        classic_course_map = classic_status_course_map()
+
     filtered = []
     for s in statuses:
         code = (s.code or "").strip()
         label = (s.label or "").strip()
+        canon_code = normalize_status_code(code)
         if not _status_allowed_for_person_and_slot(code, label, p, slot):
             continue
-        if allowed_codes_for_height is not None:
-            if normalize_status_code(code) not in allowed_codes_for_height:
+        saved_bypass = bool(saved_status) and canon_code == saved_status
+        if not saved_bypass and allowed_codes_for_height is not None:
+            if canon_code not in allowed_codes_for_height:
                 continue
+        if (
+            classic_quotas is not None
+            and not saved_bypass
+            and not classic_status_is_available(
+                classic_quotas, canon_code, classic_course_map
+            )
+        ):
+            continue
         filtered.append(s)
 
     def _height_allows(code: str) -> bool:
@@ -1416,6 +1596,92 @@ def api_status_list():
         }
         for s in filtered
     ])
+
+
+@bp_load.route("/api/aff/quota")
+def api_aff_quota():
+    """Lesezugriff auf das AFF-Kontingent einer Person (für Editor-Warnhinweise)."""
+    from app.services.jump_balance import (
+        AFF_WARNING_COMPLETED,
+        AFF_WARNING_NO_COURSE,
+        get_aff_quota,
+    )
+
+    person_id = request.args.get("person_id", type=int)
+    if not person_id:
+        return jsonify({
+            "has_invoice": False,
+            "regular_completed": False,
+            "warning_no_course": AFF_WARNING_NO_COURSE,
+            "warning_completed": AFF_WARNING_COMPLETED,
+        })
+    quota = get_aff_quota(person_id)
+    return jsonify({
+        "has_invoice": quota.has_invoice,
+        "entitlement": quota.entitlement,
+        "regular_2": quota.regular_2,
+        "regular_1": quota.regular_1,
+        "repeat_2": quota.repeat_2,
+        "repeat_1": quota.repeat_1,
+        "single_2": quota.single_2,
+        "single_1": quota.single_1,
+        "total_remaining": quota.total_remaining,
+        "regular_completed": quota.regular_completed,
+        "repeat_allowed": quota.repeat_available,
+        "warning_no_course": AFF_WARNING_NO_COURSE,
+        "warning_completed": AFF_WARNING_COMPLETED,
+    })
+
+
+@bp_load.route("/api/course/quota")
+def api_course_quota():
+    """Lesezugriff auf klassische Ausbildungskurs-Kontingente einer Person."""
+    from app.services.jump_balance import (
+        CLASSIC_WARNING_NO_COURSE,
+        classic_status_course_map,
+        get_course_quotas,
+    )
+
+    person_id = request.args.get("person_id", type=int)
+    height_m = request.args.get("height_m", type=int)
+    pricing_model_id = request.args.get("pricing_model_id", type=int)
+    quotas = get_course_quotas(person_id) if person_id else {}
+    status_by_course = {
+        course_code: status_code
+        for status_code, course_code in classic_status_course_map().items()
+    }
+    items = []
+    for quota in quotas.values():
+        status_code = status_by_course.get(quota.course_code)
+        items.append({
+            "code": quota.course_code,
+            "name": quota.course_name,
+            "entitlement": quota.entitlement,
+            "consumed": quota.consumed,
+            "remaining": quota.remaining,
+            "has_invoice": int(quota.entitlement) > 0,
+            "status_code": status_code,
+            "status_label": status_display_label(status_code) if status_code else "",
+            "height_allowed": (
+                _matrix_status_height_allowed(
+                    pricing_model_id, status_code, height_m
+                )
+                if status_code
+                else None
+            ),
+        })
+    booked = [quota for quota in quotas.values() if int(quota.entitlement) > 0]
+    return jsonify({
+        "has_any_course": bool(booked),
+        "all_exhausted": bool(booked) and all(
+            int(quota.remaining) <= 0 for quota in booked
+        ),
+        "open_codes": [
+            quota.course_code for quota in quotas.values() if int(quota.remaining) > 0
+        ],
+        "quotas": items,
+        "warning_no_course": CLASSIC_WARNING_NO_COURSE,
+    })
 
 
 @bp_load.route("/api/height/list")
@@ -1895,6 +2161,7 @@ def edit_load(id):
         aircrafts=aircrafts,
         heights=_editor_heights_for_load(load),
         aircraft_heights=_offered_heights_for_aircraft(load.aircraft),
+        aff_repeat_allowed=_aff_repeat_allowed_by_seat(load),
     )
 
 # ============================================================
@@ -2508,6 +2775,9 @@ def save_load(id):
             type=int,
         )
         height_raw = (request.form.get(f"seat_{seat}_height_m") or "").strip()
+        height_attempted_raw = (
+            request.form.get(f"seat_{seat}_height_attempted") or ""
+        ).strip()
 
         gear_rental = parse_bool(
             request.form.get(f"seat_{seat}_gear_rental")
@@ -2575,6 +2845,21 @@ def save_load(id):
                 return fail(f"Sitz {seat}: Status passt nicht zur Person.", "danger")
 
         if not height_raw:
+            if height_attempted_raw:
+                try:
+                    attempted_height = int(height_attempted_raw)
+                except Exception:
+                    attempted_height = None
+                if attempted_height is not None:
+                    status_label = status_display_label(
+                        normalize_status_code(status_code)
+                    ) or status_code
+                    return fail(
+                        f"Sitz {seat}: {status_label}: Absprunghöhe "
+                        f"{attempted_height} m ist laut Preismatrix nicht zulässig.",
+                        "danger",
+                    )
+                return fail(f"Sitz {seat}: Absprunghöhe nicht zulässig.", "danger")
             return fail(f"Sitz {seat}: Absprunghöhe fehlt.", "danger")
         try:
             height_m = int(height_raw)
@@ -2583,15 +2868,134 @@ def save_load(id):
         if height_m not in VALID_HEIGHTS:
             return fail(f"Sitz {seat}: Unbekannte Absprunghöhe {height_m}.", "danger")
 
+        existing_entry_for_height = existing_by_seat.get(seat)
+        height_or_status_changed = (
+            existing_entry_for_height is None
+            or int(existing_entry_for_height.height_m) != height_m
+            or normalize_status_code(existing_entry_for_height.status_code)
+            != normalize_status_code(status_code)
+            or existing_entry_for_height.pricing_special_status_id
+            != (special_status.id if special_status else None)
+        )
+        if height_or_status_changed:
+            height_ok, height_reason = _entry_height_matrix_check(
+                load, status_code, height_m, special_status_id
+            )
+            if not height_ok:
+                return fail(f"Sitz {seat}: {height_reason}", "danger")
+
+        is_aff_status = normalize_status_code(status_code) in (
+            "Schueler-Aff-1",
+            "Schueler-Aff-2",
+        )
+        aff_repeat = (
+            bool(parse_bool(request.form.get(f"seat_{seat}_is_aff_repeat")))
+            if is_aff_status
+            else False
+        )
+        old_entry_for_aff = existing_by_seat.get(seat)
+        # Gespeicherte Sprungart erhalten: ein bestehender Einzelsprung bleibt
+        # Einzelsprung, auch wenn inzwischen eine AFF-Kursrechnung existiert.
+        aff_single = None
+        if is_aff_status:
+            aff_single = bool(
+                old_entry_for_aff is not None
+                and int(old_entry_for_aff.person_id) == int(person.id)
+                and normalize_status_code(old_entry_for_aff.status_code)
+                == normalize_status_code(status_code)
+                and bool(old_entry_for_aff.is_aff_single)
+                and not aff_repeat
+            )
         desired[seat] = {
             "person": person,
             "status": status_code,
+            "is_aff_repeat": aff_repeat,
+            "is_aff_single": aff_single,
             "is_pricing_special_status_selection": is_special_status_selection,
             "pricing_special_status": special_status,
             "pricing_special_status_name_snapshot": special_status_name_snapshot,
             "height": height_m,
             "gear_rental": gear_rental,
         }
+
+    # --------------------------------------------------------
+    # AFF ohne Kursrechnung: nach bewusster Bestätigung als einzelnen
+    # kostenpflichtigen Sprung (is_aff_single=True, keine Wiederholung)
+    # übernehmen. Bestehende Sprungarten bleiben erhalten.
+    # --------------------------------------------------------
+    from app.services.jump_balance import (
+        AFF_WARNING_NO_COURSE,
+        get_aff_entitlement,
+    )
+
+    aff_status_codes = ("Schueler-Aff-1", "Schueler-Aff-2")
+    for aff_seat, aff_data in list(desired.items()):
+        if aff_data is None:
+            continue
+        if normalize_status_code(aff_data["status"]) not in aff_status_codes:
+            continue
+        old_aff = existing_by_seat.get(aff_seat)
+        unchanged_aff = bool(
+            old_aff
+            and int(old_aff.person_id) == int(aff_data["person"].id)
+            and normalize_status_code(old_aff.status_code)
+            == normalize_status_code(aff_data["status"])
+            and bool(old_aff.is_aff_repeat) == bool(aff_data["is_aff_repeat"])
+            and bool(old_aff.is_aff_single) == bool(aff_data["is_aff_single"])
+        )
+        if unchanged_aff:
+            continue
+        if get_aff_entitlement(aff_data["person"].id) > 0:
+            # Mit Kurs: regulärer Kurssprung oder Wiederholung (nie Einzelsprung).
+            aff_data["is_aff_single"] = False
+            continue
+        # Ohne Kurs: Wiederholung ist nicht möglich, nur einzelner Sprung.
+        aff_data["is_aff_repeat"] = False
+        if parse_bool(request.form.get(f"seat_{aff_seat}_aff_confirm")):
+            aff_data["is_aff_single"] = True
+        else:
+            return fail(AFF_WARNING_NO_COURSE, "warning")
+
+    # Niemals beide Kennzeichnungen gleichzeitig setzen.
+    for aff_data in desired.values():
+        if aff_data is not None and aff_data["is_aff_repeat"]:
+            aff_data["is_aff_single"] = False
+
+    # --------------------------------------------------------
+    # Normaler Schülersprung ohne vollständige klassische Kursrechnung:
+    # bewusste Bestätigung erforderlich (bestehendes Warnmuster).
+    # --------------------------------------------------------
+    from app.services.jump_balance import (
+        CLASSIC_STUDENT_STATUS,
+        CLASSIC_WARNING_NO_COURSE,
+        get_course_quotas,
+    )
+
+    classic_quotas_cache: dict[int, dict] = {}
+    for student_seat, student_data in desired.items():
+        if student_data is None:
+            continue
+        if normalize_status_code(student_data["status"]) != CLASSIC_STUDENT_STATUS:
+            continue
+        old_student = existing_by_seat.get(student_seat)
+        unchanged_student = bool(
+            old_student
+            and int(old_student.person_id) == int(student_data["person"].id)
+            and normalize_status_code(old_student.status_code)
+            == CLASSIC_STUDENT_STATUS
+        )
+        if unchanged_student:
+            continue
+        if parse_bool(request.form.get(f"seat_{student_seat}_student_confirm")):
+            continue
+        person_id = int(student_data["person"].id)
+        quotas = classic_quotas_cache.get(person_id)
+        if quotas is None:
+            quotas = get_course_quotas(person_id)
+            classic_quotas_cache[person_id] = quotas
+        if any(int(quota.entitlement) > 0 for quota in quotas.values()):
+            continue
+        return fail(CLASSIC_WARNING_NO_COURSE, "warning")
 
     # --------------------------------------------------------
     # Geschäftsregeln vor dem Speichern prüfen
@@ -2611,12 +3015,14 @@ def save_load(id):
     existing_state = {
         int(entry.seat): (int(entry.person_id), normalize_status_code(entry.status_code),
                           int(entry.height_m), bool(entry.gear_rental),
+                          bool(entry.is_aff_repeat), bool(entry.is_aff_single),
                           entry.pricing_special_status_id)
         for entry in load.entries if entry.seat is not None and entry.person_id
     }
     desired_state = {
         seat: (int(data["person"].id), normalize_status_code(data["status"]),
                int(data["height"]), bool(data["gear_rental"]),
+               bool(data["is_aff_repeat"]), bool(data["is_aff_single"]),
                data["pricing_special_status"].id
                if data["pricing_special_status"] else None)
         for seat, data in desired.items() if data is not None
@@ -2726,6 +3132,49 @@ def save_load(id):
     if quota_error:
         return fail(quota_error)
 
+    # AFF-Kontingent (Phase 7): reguläre Sprünge + Wiederholungen (phasengebunden).
+    from app.services.jump_balance import validate_aff_quota_for_save
+
+    aff_existing = [
+        (
+            seat,
+            entry.person_id,
+            entry.status_code,
+            bool(entry.is_aff_repeat),
+            bool(entry.is_aff_single),
+        )
+        for seat, entry in existing_by_seat.items()
+        if seat not in paid_seats
+    ]
+    aff_desired = [
+        (
+            seat,
+            data["person"].id,
+            data["status"],
+            bool(data["is_aff_repeat"]),
+            bool(data["is_aff_single"]),
+        )
+        for seat, data in desired.items()
+        if data is not None and seat not in paid_seats
+    ]
+    aff_error = validate_aff_quota_for_save(aff_existing, aff_desired)
+    if aff_error:
+        return fail(aff_error)
+
+    # Warnhinweise für kostenpflichtige AFF-Sprünge (bewusste Bestätigung nötig).
+    from app.services.jump_balance import get_aff_repeat_warning_for_save
+
+    aff_confirmed_seats = {
+        int(seat)
+        for seat, *_rest in aff_desired
+        if parse_bool(request.form.get(f"seat_{seat}_aff_confirm"))
+    }
+    aff_warning = get_aff_repeat_warning_for_save(
+        aff_existing, aff_desired, aff_confirmed_seats
+    )
+    if aff_warning:
+        return fail(aff_warning, "warning")
+
     # --------------------------------------------------------
     # Jetzt schreiben wir wirklich
     # --------------------------------------------------------
@@ -2754,6 +3203,8 @@ def save_load(id):
                 old.height_m = new["height"]
                 if hasattr(old, "gear_rental"):
                     old.gear_rental = new["gear_rental"]
+                old.is_aff_repeat = bool(new["is_aff_repeat"])
+                old.is_aff_single = new["is_aff_single"]
                 previous_special_status_id = old.pricing_special_status_id
                 old.pricing_special_status = new["pricing_special_status"]
                 old.pricing_special_status_name_snapshot = (
@@ -2776,6 +3227,8 @@ def save_load(id):
                     pricing_special_status_name_snapshot=(
                         new["pricing_special_status_name_snapshot"]
                     ),
+                    is_aff_repeat=bool(new["is_aff_repeat"]),
+                    is_aff_single=new["is_aff_single"],
                 )
                 if hasattr(entry, "gear_rental"):
                     entry.gear_rental = new["gear_rental"]

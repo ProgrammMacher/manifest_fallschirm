@@ -145,7 +145,7 @@ def new_load(load_app, seats=4, **attributes):
     return load
 
 
-def save_and_complete(load_app, load, entries, load_height=3000):
+def save_and_complete(load_app, load, entries, load_height=3000, student_confirm=()):
     from app import db
     from app.models.load import Load
 
@@ -160,6 +160,8 @@ def save_and_complete(load_app, load, entries, load_height=3000):
             f"seat_{seat}_status_code": status,
             f"seat_{seat}_height_m": str(height),
         })
+    for seat in student_confirm:
+        form[f"seat_{seat}_student_confirm"] = "1"
     load_id = load.id
     response = client.post(f"/loads/{load_id}/save", data=form)
     assert response.status_code == 302
@@ -350,7 +352,9 @@ def test_instruction_secondary_assignment_is_consistent(load_app, browser_result
     entries = [(seat, person(is_teacher=status == "Lehrer", is_student=status == "Schüler"),
                 status, 3000) for seat, status in definitions]
     load = new_load(load_app, seats=10)
-    saved, status, _, _ = save_and_complete(load_app, load, entries)
+    saved, status, _, _ = save_and_complete(
+        load_app, load, entries, student_confirm=(1, 10)
+    )
     blocks = build_tandem_blocks(load)
     assert [4, 10] in browser_results["instruction"]
     assert len(saved) == 6 and status == "completed"
@@ -380,7 +384,7 @@ def test_expired_teacher_license(load_app, browser_results):
     load = new_load(load_app)
     saved, status, _, _ = save_and_complete(load_app, load, [
         (1, teacher, "Lehrer", 3000), (2, student, "Schüler", 3000)
-    ])
+    ], student_confirm=(2,))
     assert browser_results["licenseMissing"]["dropdown"] == ["Lehrer"]
     assert browser_results["licenseMissing"]["paste"] is False
     assert browser_results["licenseExpired"] == []
@@ -471,12 +475,41 @@ def test_historical_tandem_status_is_preserved(load_app, browser_results):
 
 
 def test_aff_variants(load_app, browser_results):
+    from decimal import Decimal
+
+    from app import db
+    from app.models.invoice import Invoice
+    from app.models.invoice_item import InvoiceItem
+    from app.models.load import Load
+    from app.models.load_entry import LoadEntry
     from app.services.load_service import _aff_student_level
 
     assert browser_results["aff"] == [True, False]
     assert _aff_student_level("Schueler_AFF_1") == 1
     teacher = person(is_aff_teacher=True)
     student = person(is_aff_student=True)
+
+    # Phase 7: AFF-Kurssprung erfordert eine gültige AFF-Kursrechnung und die
+    # abgeschlossene AFF-2-Phase (drei reguläre AFF-2-Sprünge).
+    invoice = Invoice(person_id=student.id, stage="final", total_amount=Decimal("1600.00"))
+    db.session.add(invoice)
+    db.session.flush()
+    db.session.add(InvoiceItem(
+        invoice_id=invoice.id, amount=Decimal("1600.00"), vat_rate=Decimal("0.00"),
+        net_amount=Decimal("1600.00"), vat_amount=Decimal("0.00"),
+        description="AFF-Kurs", item_source="manual", quantity=Decimal("1"),
+        unit_price_gross=Decimal("1600.00"), manual_position_code="course_aff",
+    ))
+    _, field_id, aircraft_id = load_app
+    history = Load(load_number=2, status="open", height_m=3000,
+                   airfield_id=field_id, aircraft_id=aircraft_id)
+    db.session.add(history)
+    db.session.flush()
+    for seat in (1, 2, 3):
+        db.session.add(LoadEntry(load_id=history.id, person_id=student.id, seat=seat,
+                                 status_code="Schueler-Aff-2", height_m=3000))
+    db.session.commit()
+
     load = new_load(load_app)
     saved, status, _, _ = save_and_complete(load_app, load, [
         (1, teacher, "AFF-LEHRER", 3000), (2, student, "Schueler_AFF_1", 3000)

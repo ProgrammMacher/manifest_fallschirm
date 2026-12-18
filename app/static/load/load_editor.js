@@ -74,6 +74,7 @@
 
   // Draft state
   let __draftSaveTimer = null;
+  let __serverDraftBaseline = null;
   let __pageLoadedAt = Date.now();
 
   // Guard: doppelte Bindings vermeiden
@@ -265,7 +266,137 @@ function elPersonId(seat) { return qs(`#seat_${seat}_person`); }
 function elStatus(seat) { return qs(`#seat_${seat}_status_code`); }
 function elPricingSpecialStatusId(seat) { return qs(`#seat_${seat}_pricing_special_status_id`); }
 function elHeight(seat) { return qs(`#seat_${seat}_height_m`); }
+function elHeightAttempted(seat) { return qs(`#seat_${seat}_height_attempted`); }
+function elAffRepeat(seat) { return qs(`#seat_${seat}_is_aff_repeat`); }
+function elAffConfirm(seat) { return qs(`#seat_${seat}_aff_confirm`); }
+function elStudentConfirm(seat) { return qs(`#seat_${seat}_student_confirm`); }
+function elStatusHints(seat) { return qs(`#seat_${seat}_status_hints`); }
+function elAffRepeatWrapper(seat) { return qs(`#seat_${seat}_aff_repeat_wrapper`); }
+const affQuotaCache = new Map();
+const courseQuotaDetailCache = new Map();
+async function fetchCourseQuotaDetail(personId, heightM, pricingModelId) {
+  const pid = safeStr(personId);
+  if (!pid) return null;
+  const key = `${pid}|${safeStr(heightM) || "none"}|${safeStr(pricingModelId) || "none"}`;
+  if (courseQuotaDetailCache.has(key)) return courseQuotaDetailCache.get(key);
+  const params = new URLSearchParams({ person_id: pid });
+  if (safeStr(heightM)) params.set("height_m", safeStr(heightM));
+  if (safeStr(pricingModelId)) params.set("pricing_model_id", safeStr(pricingModelId));
+  try {
+    const res = await fetch(`/loads/api/course/quota?${params.toString()}`);
+    if (!res.ok) return null;
+    const data = await res.json();
+    courseQuotaDetailCache.set(key, data);
+    return data;
+  } catch (_) {
+    return null;
+  }
+}
+async function fetchAffQuota(personId) {
+  const pid = safeStr(personId);
+  if (!pid) return null;
+  if (affQuotaCache.has(pid)) return affQuotaCache.get(pid);
+  try {
+    const res = await fetch(`/loads/api/aff/quota?person_id=${encodeURIComponent(pid)}`);
+    if (!res.ok) return null;
+    const data = await res.json();
+    affQuotaCache.set(pid, data);
+    return data;
+  } catch (_) {
+    return null;
+  }
+}
+async function syncAffRepeatUi(seat, keepChecked = true) {
+  const select = elStatus(seat);
+  const checkbox = elAffRepeat(seat);
+  const wrapper = elAffRepeatWrapper(seat);
+  if (!select || !checkbox) return;
+  const isAff = AFF_STUDENT_STATUSES.includes(safeStr(select.value));
+  const pid = safeStr(elPersonId(seat)?.value);
+  const pidInitial = safeStr(elPersonId(seat)?.dataset.initial);
+  const savedRepeat =
+    safeStr(checkbox.dataset.initial) === "1" &&
+    (!pidInitial || pidInitial === pid);
+  // Personenwechsel: gespeicherte Wiederholung nicht auf neue Person übertragen.
+  if (pidInitial && pid !== pidInitial && safeStr(checkbox.dataset.initial) === "1") {
+    if (safeStr(checkbox.dataset.affInitialConsumed) !== "1") {
+      checkbox.checked = false;
+      checkbox.dataset.affInitialConsumed = "1";
+      checkbox.dataset.initialApplied = "1";
+    }
+  }
+  let available = false;
+  if (isAff && pid) {
+    const quota = await fetchAffQuota(pid);
+    available = !!(quota && quota.repeat_allowed);
+  }
+  if (savedRepeat && !available) {
+    // Ohne Kurs/vorherigen regulären Sprung nicht anbieten, aber gespeicherte
+    // Sprungart als Wert erhalten (keine automatische Umklassifizierung).
+    if (wrapper) wrapper.style.display = "none";
+    checkbox.checked = true;
+    return;
+  }
+  if (wrapper) wrapper.style.display = isAff && available ? "" : "none";
+  if (!isAff || !available) {
+    checkbox.checked = false;
+    return;
+  }
+  if (!keepChecked) {
+    checkbox.checked = false;
+    return;
+  }
+  if (checkbox.dataset.initialApplied !== "1" && safeStr(checkbox.dataset.initial) === "1") {
+    checkbox.checked = true;
+    checkbox.dataset.initialApplied = "1";
+  }
+}
+const CLASSIC_UI_STATUSES = [
+  "Schüler",
+  "Schüler Ek 1",
+  "Schüler Ek 2",
+  "Schüler Ergänz 4",
+  "Schüler GK 6",
+];
+async function updateClassicStatusHints(seat) {
+  const container = elStatusHints(seat);
+  if (!container) return;
+  const select = elStatus(seat);
+  const pid = safeStr(elPersonId(seat)?.value);
+  const heightM = safeStr(elHeight(seat)?.value);
+  const status = safeStr(select?.value);
+  if (!select || !pid || !heightM || (status && !CLASSIC_UI_STATUSES.includes(status))) {
+    container.textContent = "";
+    return;
+  }
+  let pricingModelId = "";
+  try {
+    const cfg = document.getElementById("load-editor-config");
+    pricingModelId = cfg ? safeStr(cfg.getAttribute("data-pricing-model-id")) : "";
+  } catch (_) { pricingModelId = ""; }
+  const quota = await fetchCourseQuotaDetail(pid, heightM, pricingModelId);
+  if (!quota) return;
+  const messages = [];
+  for (const item of (quota.quotas || [])) {
+    if (!item.has_invoice) continue;
+    const label = item.status_label || item.name || item.code;
+    if (Number(item.remaining || 0) <= 0) {
+      messages.push(`Das Sprungkontingent für ${item.name} ist bereits verbraucht.`);
+    } else if (item.height_allowed === false) {
+      messages.push(
+        `${label}: Absprunghöhe ${heightM} m ist laut Preismatrix nicht zulässig.`
+      );
+    } else if (item.height_allowed === null && pricingModelId) {
+      messages.push(
+        `Für ${item.name} fehlt in der zugeordneten Preismatrix die Höhenkonfiguration.`
+      );
+    }
+  }
+  container.textContent = messages.join(" • ");
+}
+
 function elLoadHeight() { return qs("#load_height_m"); }
+
 
 // ✅ Schritt 4 (UI/UX): Placeholder für Ampel/Hint unter dem Personfeld
 // (wird in editor_inner.html als <div id="seat_{{seat}}_validity_hints"> gerendert)
@@ -762,7 +893,14 @@ function elValidityHints(seat) { return qs(`#seat_${seat}_validity_hints`); }
       pricingModelId = cfg ? safeStr(cfg.getAttribute("data-pricing-model-id")) : "";
     } catch (_) { pricingModelId = ""; }
 
-    const cacheKey = `${slot || "any"}|${pid || "none"}|${seatHeight || "none"}`;
+    const statusSelect = elStatus(seat);
+    const pidInitial = safeStr(elPersonId(seat)?.dataset.initial);
+    const savedStatus =
+      statusSelect && (!pidInitial || pidInitial === pid)
+        ? safeStr(statusSelect.dataset.savedStatus)
+        : "";
+
+    const cacheKey = `${slot || "any"}|${pid || "none"}|${seatHeight || "none"}|${savedStatus || "none"}`;
     if (seatStatusListCache[cacheKey]) {
       return seatStatusListCache[cacheKey].slice();
     }
@@ -772,6 +910,7 @@ function elValidityHints(seat) { return qs(`#seat_${seat}_validity_hints`); }
     if (pid) params.set("person_id", pid);
     if (seatHeight) params.set("height_m", seatHeight);
     if (pricingModelId) params.set("pricing_model_id", pricingModelId);
+    if (savedStatus) params.set("saved_status", savedStatus);
     const url = params.toString() ? `/loads/api/status/list?${params.toString()}` : "/loads/api/status/list";
 
     try {
@@ -1345,6 +1484,8 @@ async function applyHeightFilterForSeat(seat) {
   hSel.innerHTML = "";
   if (!heightsSorted.length) {
     // Keine zulässige Höhe für diesen Status: leeres Dropdown (kein unzulässiger Fallback).
+    const attempted = elHeightAttempted(seat);
+    if (attempted) attempted.value = current || "";
     hSel.value = "";
     hSel.dataset.userModified = "1";
     return;
@@ -1431,6 +1572,8 @@ async function applyStatusFilterForSeat(seat) {
   if (selectedSpecialStatus) {
     sel.value = pricingSpecialStatusValue(selectedSpecialStatus.id);
     sel.dataset.prevValue = safeStr(sel.value);
+    await syncAffRepeatUi(seat, true);
+    await updateClassicStatusHints(seat);
     return;
   }
 
@@ -1456,6 +1599,8 @@ async function applyStatusFilterForSeat(seat) {
       sel.dataset.prevValue = "";
     }
   }
+  await syncAffRepeatUi(seat, true);
+  await updateClassicStatusHints(seat);
 }
 
 // ============================================================
@@ -1583,6 +1728,7 @@ async function afterSeatChange({ refreshStatuses = true, immediateStatusRefresh 
 
   function applyLoadHeightToSeatDefaults(oldLoadHeight, newLoadHeight, { fromAuto = false } = {}) {
     let clampedAny = false;
+    const adjustedSeats = [];
     const newH = normalizeHeightValue(newLoadHeight);
     if (!newH) return;
 
@@ -1593,18 +1739,29 @@ async function afterSeatChange({ refreshStatuses = true, immediateStatusRefresh 
       const pid = safeStr(elPersonId(seat)?.value);
       const cur = normalizeHeightValue(sel.value);
       const userTouched = sel.dataset.userModified === "1";
+      const serverHeight = safeInt(sel.dataset.serverHeight, 0);
 
+      // Zwingende Reduktion: Niemand springt oberhalb der Load-Höhe.
       if (cur && cur > newH) {
         sel.value = String(newH);
         clampedAny = true;
+        adjustedSeats.push({ seat, oldHeight: cur, newHeight: newH });
         continue;
       }
 
+      // Leerer Sitz folgt weiterhin der Load-Höhe.
       if (!pid) {
         if (cur !== newH) sel.value = String(newH);
         continue;
       }
 
+      // Gespeicherter belegter Sitz: Höhe bei Load-Höhenänderung nicht
+      // automatisch erhöhen/überschreiben.
+      if (serverHeight > 0) {
+        continue;
+      }
+
+      // Neuer belegter Sitz ohne gespeicherte Höhe: bisheriges Verhalten.
       if (!userTouched) {
         if (!cur || (oldLoadHeight && cur === oldLoadHeight)) {
           if (cur !== newH) sel.value = String(newH);
@@ -1613,7 +1770,13 @@ async function afterSeatChange({ refreshStatuses = true, immediateStatusRefresh 
     }
 
     if (clampedAny && !fromAuto) {
-      alert("Absprunghöhe höher als Load! Werte wurden automatisch angepasst.");
+      const details = adjustedSeats
+        .map((item) => `Sitz ${item.seat}: ${item.oldHeight} m → ${item.newHeight} m`)
+        .join("\n");
+      alert(
+        "Absprunghöhe höher als Load! Folgende Sitzhöhen wurden automatisch " +
+        "auf die neue Load-Höhe reduziert:\n" + details
+      );
     }
     updateLiveLogic();
   }
@@ -2444,6 +2607,234 @@ if (typeof window.bindSubmitGuard !== "function") {
         ev.preventDefault();
         alert(getInvalidInputAlertMessage(videoRuleBlocked));
       }
+    }, { capture: true });
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 19b) AFF-Wiederholung: bewusste Bestätigung bei fehlender Rechnung /
+//      abgeschlossenem AFF-Kurs (serverseitig weiterhin verbindlich geprüft).
+// ---------------------------------------------------------------------------
+if (typeof window.bindAffRepeatConfirm !== "function") {
+  window.bindAffRepeatConfirm = function bindAffRepeatConfirm() {
+    if (window.__affRepeatConfirmBound) return;
+    const form = getSaveForm();
+    if (!form) return;
+    window.__affRepeatConfirmBound = true;
+
+    const quotaCache = new Map();
+    const courseQuotaCache = new Map();
+
+    async function fetchQuota(personId) {
+      const pid = safeStr(personId);
+      if (!pid) return null;
+      if (quotaCache.has(pid)) return quotaCache.get(pid);
+      try {
+        const res = await fetch(`/loads/api/aff/quota?person_id=${encodeURIComponent(pid)}`);
+        if (!res.ok) return null;
+        const data = await res.json();
+        quotaCache.set(pid, data);
+        return data;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    async function fetchCourseQuota(personId) {
+      const pid = safeStr(personId);
+      if (!pid) return null;
+      if (courseQuotaCache.has(pid)) return courseQuotaCache.get(pid);
+      try {
+        const res = await fetch(`/loads/api/course/quota?person_id=${encodeURIComponent(pid)}`);
+        if (!res.ok) return null;
+        const data = await res.json();
+        courseQuotaCache.set(pid, data);
+        return data;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    function affRepeatSeats() {
+      const rows = [];
+      for (const row of qsa(".seat-row")) {
+        const seat = safeInt(row.dataset.seat, 0);
+        if (!seat) continue;
+        const select = elStatus(seat);
+        const checkbox = elAffRepeat(seat);
+        const pid = safeStr(elPersonId(seat)?.value);
+        if (!select || !checkbox || !pid) continue;
+        if (!AFF_STUDENT_STATUSES.includes(safeStr(select.value))) continue;
+        const pidInitial = safeStr(elPersonId(seat)?.dataset.initial);
+        const preservedSingle =
+          safeStr(checkbox.dataset.affSingle) === "1" &&
+          safeStr(select.dataset.userSelected) !== "1" &&
+          (!pidInitial || pidInitial === pid);
+        const savedRepeat =
+          safeStr(checkbox.dataset.initial) === "1" &&
+          safeStr(select.dataset.userSelected) !== "1" &&
+          (!pidInitial || pidInitial === pid) &&
+          !!(checkbox && checkbox.checked);
+        rows.push({
+          seat,
+          pid,
+          repeat: !!(checkbox && checkbox.checked),
+          single: preservedSingle,
+          savedRepeat,
+        });
+      }
+      return rows;
+    }
+
+    function desiredRegularCounts() {
+      const counts = new Map();
+      for (const row of qsa(".seat-row")) {
+        const seat = safeInt(row.dataset.seat, 0);
+        if (!seat) continue;
+        const select = elStatus(seat);
+        const checkbox = elAffRepeat(seat);
+        const pid = safeStr(elPersonId(seat)?.value);
+        if (!select || !pid) continue;
+        const status = safeStr(select.value);
+        if (!AFF_STUDENT_STATUSES.includes(status)) continue;
+        const pidInitial = safeStr(elPersonId(seat)?.dataset.initial);
+        const preservedSingle =
+          safeStr(checkbox?.dataset.affSingle) === "1" &&
+          safeStr(select.dataset.userSelected) !== "1" &&
+          (!pidInitial || pidInitial === pid);
+        if ((checkbox && checkbox.checked) || preservedSingle) continue;
+        const entry = counts.get(pid) || { reg2: 0, reg1: 0 };
+        if (status === "Schueler-Aff-2") entry.reg2 += 1;
+        if (status === "Schueler-Aff-1") entry.reg1 += 1;
+        counts.set(pid, entry);
+      }
+      return counts;
+    }
+
+    function classicStudentSeats() {
+      const rows = [];
+      for (const row of qsa(".seat-row")) {
+        const seat = safeInt(row.dataset.seat, 0);
+        if (!seat) continue;
+        const select = elStatus(seat);
+        const pid = safeStr(elPersonId(seat)?.value);
+        if (!select || !pid) continue;
+        const currentStatus = safeStr(select.value);
+        if (currentStatus !== "Schüler") continue;
+        const pidInitial = safeStr(elPersonId(seat)?.dataset.initial);
+        const savedStatus = safeStr(select.dataset.savedStatus);
+        const unchanged =
+          !!pidInitial && pidInitial === pid && !!savedStatus &&
+          savedStatus === currentStatus;
+        rows.push({ seat, pid, unchanged });
+      }
+      return rows;
+    }
+
+    form.addEventListener("submit", (ev) => {
+      if (window.__affConfirmDone) {
+        window.__affConfirmDone = false;
+        return;
+      }
+      const seats = affRepeatSeats();
+      const classicSeats = classicStudentSeats();
+
+      // Nur abbrechen, wenn tatsächlich eine unbestätigte Warnung geprüft
+      // werden muss. Reine Höhenänderungen unveränderter Schüler-Sitze und
+      // unveränderte bestätigte AFF-Sitze laufen normal durch.
+      const affCandidates = seats.filter(({ seat, single, savedRepeat }) =>
+        !single && !savedRepeat && safeStr(elAffConfirm(seat)?.value) !== "1"
+      );
+      const classicCandidates = classicSeats.filter(({ seat, unchanged }) =>
+        !unchanged && safeStr(elStudentConfirm(seat)?.value) !== "1"
+      );
+      if (!affCandidates.length && !classicCandidates.length) return;
+
+      ev.preventDefault();
+      (async () => {
+        try {
+          const counts = desiredRegularCounts();
+          const messages = [];
+          const warnedSeats = [];
+          const warnedClassicSeats = [];
+          let apiFailed = false;
+
+          for (const { seat, pid } of affCandidates) {
+            const quota = await fetchQuota(pid);
+            if (!quota) {
+              apiFailed = true;
+              continue;
+            }
+            const regular = counts.get(pid) || { reg2: 0, reg1: 0 };
+            const usedAfter = regular.reg2 + regular.reg1;
+            const entitlement = Number(quota.entitlement || 0);
+            const isRepeat = !!(elAffRepeat(seat) && elAffRepeat(seat).checked);
+            let message = "";
+            if (!quota.has_invoice) {
+              message = safeStr(quota.warning_no_course);
+            } else if (isRepeat ? usedAfter >= entitlement : usedAfter > entitlement) {
+              message = safeStr(quota.warning_completed);
+            }
+            if (message) {
+              if (!messages.includes(message)) messages.push(message);
+              warnedSeats.push({ seat, noInvoice: !quota.has_invoice });
+            }
+          }
+
+          for (const { seat, pid } of classicCandidates) {
+            const quota = await fetchCourseQuota(pid);
+            if (!quota) {
+              apiFailed = true;
+              continue;
+            }
+            if (quota.has_any_course) continue;
+            const message = safeStr(quota.warning_no_course);
+            if (message) {
+              if (!messages.includes(message)) messages.push(message);
+              warnedClassicSeats.push(seat);
+            }
+          }
+
+          if (apiFailed) {
+            alert(
+              "Die Warnprüfung konnte nicht abgeschlossen werden. Bitte erneut " +
+              "speichern. Die serverseitige Prüfung bleibt aktiv."
+            );
+            return;
+          }
+
+          if (!messages.length) {
+            window.__affConfirmDone = true;
+            form.requestSubmit();
+            setTimeout(() => { window.__affConfirmDone = false; }, 0);
+            return;
+          }
+          if (!window.confirm(messages.join("\n"))) {
+            alert("Speicherung abgebrochen. Es wurden keine Änderungen gespeichert.");
+            return;
+          }
+          for (const { seat, noInvoice } of warnedSeats) {
+            const checkbox = elAffRepeat(seat);
+            // Ohne Kurs: einzelner kostenpflichtiger Sprung, keine Wiederholung.
+            // Mit Kurs und erschöpftem Kontingent: kostenpflichtige Wiederholung.
+            if (checkbox) checkbox.checked = !noInvoice;
+            const input = elAffConfirm(seat);
+            if (input) input.value = "1";
+          }
+          for (const seat of warnedClassicSeats) {
+            const input = elStudentConfirm(seat);
+            if (input) input.value = "1";
+          }
+          window.__affConfirmDone = true;
+          form.requestSubmit();
+          setTimeout(() => { window.__affConfirmDone = false; }, 0);
+        } catch (_err) {
+          alert(
+            "Die Warnprüfung ist fehlgeschlagen. Bitte erneut speichern. " +
+            "Die serverseitige Prüfung bleibt aktiv."
+          );
+        }
+      })();
     }, { capture: true });
   };
 }
@@ -3460,6 +3851,36 @@ function loadDraft(loadId) {
   }
 }
 
+function draftComparable(obj) {
+  if (!obj) return null;
+  const seats = (Array.isArray(obj.seats) ? obj.seats : [])
+    .map((entry) => ({
+      seat: safeInt(entry.seat, 0),
+      personId: safeStr(entry.personId),
+      status: safeStr(entry.status),
+      height: safeStr(entry.height),
+      pricingSpecialStatusId: safeStr(entry.pricingSpecialStatusId),
+      gearRental: safeStr(entry.gearRental),
+    }))
+    .sort((a, b) => a.seat - b.seat);
+  return {
+    airfieldId: safeStr(obj.airfieldId),
+    aircraftId: safeStr(obj.aircraftId),
+    actualDate: safeStr(obj.actualDate),
+    actualTime: safeStr(obj.actualTime),
+    loadHeight: safeStr(obj.loadHeight),
+    extraSeatsUi: safeStr(obj.extraSeatsUi),
+    seats,
+  };
+}
+
+function draftsEquivalent(a, b) {
+  const ca = draftComparable(a);
+  const cb = draftComparable(b);
+  if (!ca || !cb) return false;
+  return JSON.stringify(ca) === JSON.stringify(cb);
+}
+
 function discardDraft(loadId) {
   try { localStorage.removeItem(draftKey(loadId)); } catch (_) {}
   clearLastSubmit(loadId);
@@ -3534,9 +3955,14 @@ async function restoreDraft(loadId, draftObj) {
     setExtraSeatsUiCount(draftObj.extraSeatsUi);
   }
 
-  // Load-Höhe zuerst setzen (damit clamp funktioniert)
-  if (draftObj.loadHeight) {
-    setLoadHeightValue(draftObj.loadHeight, { fromAuto: true });
+  // Load-Höhe vorbereiten, aber noch keine Auto-Anpassung auslösen:
+  // Zuerst werden die Sitzhöhen aus dem Entwurf gesetzt, danach wird
+  // einmalig geklammert (mit Warnung bei notwendiger Reduktion).
+  const draftLoadHeight = normalizeHeightValue(draftObj.loadHeight);
+  const loadHeightSelect = elLoadHeight();
+  if (draftLoadHeight && loadHeightSelect) {
+    loadHeightSelect.value = String(draftLoadHeight);
+    currentLoadHeight = draftLoadHeight;
   }
 
   // Sitze anwenden
@@ -3577,14 +4003,17 @@ async function restoreDraft(loadId, draftObj) {
       stSel.dataset.prevValue = safeStr(stSel.value);
     }
 
-    if (hSel && !hSel.disabled) {
-      enforceSeatHeightNotAboveLoad(hSel);
-    }
-
     // gear_rental erst nach Status setzen
     hardResetSeatOnStatusChange(seat);
     const wantGear = parseDraftGearRental(e.gearRental);
     renderGearRentalUi(seat, { checked: wantGear });
+  }
+
+  // Nach allen Sitzwerten einmalig die zwingende Höhenreduktion anwenden.
+  if (currentLoadHeight) {
+    applyLoadHeightToSeatDefaults(currentLoadHeight, currentLoadHeight, {
+      fromAuto: false,
+    });
   }
 
   // Sichtbarkeit & Recalc
@@ -3606,15 +4035,38 @@ async function maybeAutoRestoreDraft() {
   const loadId = getLoadIdFromFormAction();
   if (!loadId) return;
 
+  // Nach erfolgreichem Speichern ist der Serverzustand maßgeblich; vorhandene
+  // ältere Autosave-Daten dürfen ihn nicht überschreiben.
+  const savedFlash = qsa(".alert-success").some(
+    (el) => safeStr(el.textContent).includes("Load gespeichert")
+  );
+  if (savedFlash) {
+    discardDraft(loadId);
+    return;
+  }
+
   const draftObj = loadDraft(loadId);
   if (!draftObj) return;
 
+  // Entwurf entspricht exakt dem zuletzt vom Server gelieferten Zustand:
+  // keine ungespeicherten Änderungen -> verwerfen, keine Bar nötig.
+  if (__serverDraftBaseline && draftsEquivalent(draftObj, __serverDraftBaseline)) {
+    discardDraft(loadId);
+    return;
+  }
+
   ensureDraftBar(loadId, draftObj);
 
-  // Auto-restore nur, wenn kurz zuvor ein Submit war (z.B. Serverfehler)
-  const lastSubmit = getLastSubmitMs(loadId);
-  const age = lastSubmit ? (nowMs() - lastSubmit) : Number.POSITIVE_INFINITY;
+  // Nach einem Submit nie automatisch wiederherstellen: Der Serverzustand
+  // (gespeichert oder abgelehnt) ist maßgeblich. Der Entwurf bleibt über die
+  // Leiste manuell wiederherstellbar.
+  if (getLastSubmitMs(loadId)) {
+    return;
+  }
 
+  // Nur junge, tatsächlich ungespeicherte Entwürfe automatisch anwenden.
+  const savedAt = Number(draftObj.savedAt || 0);
+  const age = savedAt ? (nowMs() - savedAt) : Number.POSITIVE_INFINITY;
   if (age <= AUTO_RESTORE_WINDOW_MS) {
     await restoreDraft(loadId, draftObj);
   }
@@ -3669,6 +4121,7 @@ async function initEditor() {
       // Umkehrrichtung beim Laden: Höhen-Dropdown auf den gespeicherten Status beschränken.
       applyHeightFilterForSeat(seat).catch(() => {});
       renderGearRentalUi(seat);
+      syncAffRepeatUi(seat, true).catch(() => {});
     }
 
     select.addEventListener("change", async () => {
@@ -3684,6 +4137,7 @@ async function initEditor() {
       const pid = safeStr(elPersonId(seat2)?.value);
       const newVal = safeStr(select.value);
       const previousValue = safeStr(select.dataset.prevValue);
+      await syncAffRepeatUi(seat2, previousValue === newVal);
       const specialStatusIdInput = elPricingSpecialStatusId(seat2);
       const previousSpecialStatusId = safeStr(specialStatusIdInput?.value);
       const selectedOption = select.options[select.selectedIndex];
@@ -3801,6 +4255,7 @@ async function initEditor() {
 
   // Guards & Styles
   window.bindSubmitGuard();
+  window.bindAffRepeatConfirm();
   window.ensureAutocompleteScrollbarStyles();
   bindPayloadRefresh();
 
@@ -3830,6 +4285,9 @@ async function initEditor() {
 
   // Draft Auto-Restore (vor Initial-Recalc!)
   __ruleValidationBaseline = getRuleValidationSnapshot();
+  if (__serverDraftBaseline === null) {
+    __serverDraftBaseline = collectDraftSnapshot();
+  }
   await maybeAutoRestoreDraft();
 
   // Initial clamp + Recalc

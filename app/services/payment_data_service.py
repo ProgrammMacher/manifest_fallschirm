@@ -115,19 +115,61 @@ def invoice_is_manual_only(invoice: Any) -> bool:
     return has_manual_items and not has_load_items
 
 
+_COURSE_NAMES_BY_CODE: dict[str, str] | None = None
+
+
+def _course_names_by_code() -> dict[str, str]:
+    """Kurskennung -> Anzeigename aus der bestehenden Kursdefinition."""
+    global _COURSE_NAMES_BY_CODE
+    if _COURSE_NAMES_BY_CODE is None:
+        from app.services.neutral_install_seed import _COURSES
+
+        _COURSE_NAMES_BY_CODE = {
+            str(code): str(name) for code, name, *_rest in _COURSES
+        }
+    return _COURSE_NAMES_BY_CODE
+
+
+def _manual_invoice_course_topic(invoice: Any) -> str | None:
+    """Kursbezeichnung aus ``InvoiceItem.manual_position_code``.
+
+    Liefert ``None`` für normale manuelle Rechnungen ohne Kurskennung.
+    Anzahlungen werden als ``Anzahlung <Kurs>`` bezeichnet.
+    """
+    names = _course_names_by_code()
+    for item in list(getattr(invoice, "items", []) or []):
+        code = (getattr(item, "manual_position_code", "") or "").strip()
+        if not code:
+            continue
+        if code.endswith("_deposit"):
+            base_code = code[: -len("_deposit")]
+            name = names.get(base_code)
+            if name:
+                return f"Anzahlung {name}"
+            continue
+        name = names.get(code)
+        if name:
+            return name
+    return None
+
+
 def compose_invoice_label(
     year: int,
     number: int | str,
     document_type: str | None = None,
     membership_year: int | None = None,
     is_manual: bool = False,
+    course_topic: str | None = None,
 ) -> str:
     """Einheitliche sichtbare Rechnungsnummer.
 
-    ``2026-Sprünge #193``, ``2026-Beitragsrechnung 2027 #223``, ``2026-manuell #62``.
+    ``2026-Sprünge #193``, ``2026-Beitragsrechnung 2027 #223``,
+    ``2026-Grundkurs 6 #140``, ``2026-manuell #62``.
     """
     if document_type == "membership":
         topic = f"Beitragsrechnung {membership_year}" if membership_year else "Beitragsrechnung"
+    elif course_topic:
+        topic = course_topic
     elif is_manual:
         topic = "manuell"
     else:
@@ -152,6 +194,7 @@ def format_invoice_label(invoice: Any, number: int | str | None = None) -> str:
         getattr(invoice, "document_type", None),
         getattr(invoice, "membership_year", None),
         invoice_is_manual_only(invoice),
+        course_topic=_manual_invoice_course_topic(invoice),
     )
 
 

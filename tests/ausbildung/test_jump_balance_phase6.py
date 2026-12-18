@@ -292,7 +292,7 @@ def test_validation_blocks_exceeding(app):
     _entry(app, pid, "Schüler Ek 2")
     _entry(app, pid, "Schüler Ek 2")
     msg = _validate(app, [], [(1, pid, "Schüler Ek 2")])
-    assert msg and "erschöpft" in msg
+    assert msg and "bereits verbraucht" in msg
 
 
 def test_validation_allows_already_over_without_increase(app):
@@ -400,14 +400,15 @@ def test_route_allows_course_status_with_invoice(app):
         assert entries[0].status_code == "Schüler Ek 2"
 
 
-def test_route_normal_student_status_still_allowed(app):
+def test_route_normal_student_status_allowed_after_confirmation(app):
     from app import db
     from app.models.load_entry import LoadEntry
 
     load_id, teacher_id, student_id = _route_fixture(app)
     client = _client(app)
-    resp = client.post(f"/loads/{load_id}/save",
-                       data=_save_data(teacher_id, student_id, "Schüler"))
+    data = _save_data(teacher_id, student_id, "Schüler")
+    data["seat_2_student_confirm"] = "1"
+    resp = client.post(f"/loads/{load_id}/save", data=data)
     assert resp.status_code == 302
     msgs = _flashes(client)
     assert any("Load gespeichert" in m for m in msgs), msgs
@@ -428,7 +429,7 @@ def test_route_blocks_exceeding_quota(app):
                        data=_save_data(teacher_id, student_id, "Schüler Ek 1"))
     assert resp.status_code == 302
     msgs = _flashes(client)
-    assert any("erschöpft" in m for m in msgs), msgs
+    assert any("bereits verbraucht" in m for m in msgs), msgs
     with app.app_context():
         entries = LoadEntry.query.filter_by(person_id=student_id).all()
         assert len(entries) == 1  # keine neue Teiländerung im bearbeiteten Load

@@ -141,6 +141,8 @@ def _invoices(app, person_id=None):
             "items": [{
                 "code": item.manual_position_code,
                 "description": item.description,
+                "quantity": Decimal(str(item.quantity or 0)),
+                "manual_unit": item.manual_unit,
                 "unit_price_gross": Decimal(str(item.unit_price_gross or 0)),
                 "vat_rate": Decimal(str(item.vat_rate or 0)),
                 "vat_amount": Decimal(str(item.vat_amount or 0)),
@@ -199,6 +201,7 @@ def test_course_selection_takes_price_and_code_from_matrix(app):
     item = inv["items"][0]
     assert item["code"] == "course_ek2"
     assert item["description"] == "Einweisungskurs 2"
+    assert item["manual_unit"] == "Stück"
     assert item["unit_price_gross"] == Decimal("290.00")
     assert item["vat_rate"] == Decimal("0.00")
     assert inv["total"] == Decimal("290.00")
@@ -258,6 +261,7 @@ def test_deposit_invoice_uses_deposit_code_and_no_jump_entry(app):
     item = inv["items"][0]
     assert item["code"] == "course_ek2_deposit"
     assert item["description"] == "Anzahlung Einweisungskurs 2"
+    assert item["manual_unit"] == "Stück"
     assert item["unit_price_gross"] == Decimal("100.00")
     assert item["load_entry_id"] is None
     assert inv["total"] == Decimal("100.00")
@@ -884,4 +888,78 @@ def test_deposit_and_full_course_service_dates_are_independent(app):
     assert deposit_after["items"][0]["load_entry_id"] is None
 
     # Bereits angerechnete Anzahlung wird nicht erneut vorgeschlagen.
+
+# ---------------------------------------------------------------------------
+# Einheit "Stück" für Kurs-/Anzahlungsrechnungen (nur Neuerstellung)
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("course_code", [course[0] for course in _COURSES])
+def test_all_course_types_create_unit_stueck(app, course_code):
+    client = _client(app)
+    _post_manual(client, app, [_line(code=course_code, unit="")])
+    item = _latest_invoice(app)["items"][0]
+    assert item["code"] == course_code
+    assert item["manual_unit"] == "Stück"
+
+
+@pytest.mark.parametrize("course_code", [course[0] for course in _COURSES])
+def test_all_deposit_types_create_unit_stueck(app, course_code):
+    client = _client(app)
+    _post_manual(client, app, [
+        _line(price="50,00", vat="0,00", code=f"{course_code}_deposit", unit=""),
+    ])
+    item = _latest_invoice(app)["items"][0]
+    assert item["code"] == f"{course_code}_deposit"
+    assert item["manual_unit"] == "Stück"
+
+
+def test_course_prefill_shows_unit_stueck(app):
+    client = _client(app)
+    html = client.get(
+        f"/billing/manual/new?person_id={app.config['TEST_PERSON_ID']}"
+        "&course_code=course_ek2&fresh=1"
+    ).get_data(as_text=True)
+    assert 'name="line_unit[]" value="Stück"' in html
+
+
+def test_deposit_prefill_shows_unit_stueck(app):
+    client = _client(app)
+    html = client.get(
+        f"/billing/manual/new?person_id={app.config['TEST_PERSON_ID']}"
+        "&course_code=course_ek2_deposit&deposit_amount=100,00&fresh=1"
+    ).get_data(as_text=True)
+    assert 'name="line_unit[]" value="Stück"' in html
+
+
+def test_course_draft_update_keeps_unit_stueck(app):
+    client = _client(app)
+    _post_manual(client, app, [_line(code="course_ek2", unit="")])
+    draft = _latest_invoice(app)
+    _post_manual(
+        client, app,
+        [_line(code="course_ek2", unit="")],
+        draft_invoice_id=draft["id"],
+    )
+    inv = _latest_invoice(app)
+    assert len(inv["items"]) == 1
+    assert inv["items"][0]["manual_unit"] == "Stück"
+
+
+def test_normal_manual_invoice_and_issued_invoice_keep_empty_unit(app):
+    from app import db
+    from app.models.invoice import Invoice
+
+    client = _client(app)
+    _post_manual(client, app, [
+        _line(desc="Freie Position", qty="1,00", unit="", price="10,00"),
+    ])
+    draft = _latest_invoice(app)
+    assert draft["items"][0]["manual_unit"] is None
+    _finalize(client, draft["id"])
+    final = _latest_invoice(app)
+    assert final["stage"] == "final"
+    client.get(f"/billing/invoice/{final['invoice_year']}-{final['seq_number']}")
+    with app.app_context():
+        item = db.session.get(Invoice, final["id"]).items[0]
+        assert item.manual_unit is None
+
     assert _suggestion(client, app) == Decimal("0.00")
