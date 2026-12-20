@@ -421,7 +421,7 @@ def test_invoice_numbers_continue_without_gaps(app):
     assert finals[0]["invoice_year"] == finals[1]["invoice_year"]
 
 
-def test_existing_historical_manual_invoice_unchanged(app):
+def test_existing_manual_invoice_unchanged(app):
     """Bestehende manuelle Rechnungen werden durch die Kursfunktion nicht verändert."""
     from app import db
     from app.models.invoice import Invoice, InvoiceItem
@@ -429,7 +429,7 @@ def test_existing_historical_manual_invoice_unchanged(app):
     with app.app_context():
         inv = Invoice(
             person_id=app.config["TEST_PERSON_ID"], stage="final",
-            seq_number=224, invoice_year=2026, total_amount=Decimal("100.00"),
+            seq_number=900224, invoice_year=2026, total_amount=Decimal("100.00"),
             prepaid_voucher_amount=Decimal("0.00"), payment_state="open",
         )
         db.session.add(inv)
@@ -437,25 +437,25 @@ def test_existing_historical_manual_invoice_unchanged(app):
         db.session.add(InvoiceItem(
             invoice_id=inv.id, amount=Decimal("100.00"), vat_rate=Decimal("0.00"),
             net_amount=Decimal("100.00"), vat_amount=Decimal("0.00"),
-            description="Anzahlung EK2 (Altbestand)", item_source="manual",
+            description="Anzahlung EK2 (Testbestand)", item_source="manual",
             quantity=Decimal("1"), unit_price_gross=Decimal("100.00"),
             manual_position_code="manual",
         ))
         inv.calculate_total()
         db.session.commit()
-        historical_id = inv.id
+        existing_id = inv.id
 
     client = _client(app)
     _post_manual(client, app, [_line(code="course_ek2")])
 
     with app.app_context():
-        hist = db.session.get(Invoice, historical_id)
+        hist = db.session.get(Invoice, existing_id)
         assert hist.stage == "final"
-        assert hist.seq_number == 224
+        assert hist.seq_number == 900224
         assert Decimal(str(hist.total_amount)) == Decimal("100.00")
         assert hist.pricing_period_id is None
         assert hist.items[0].manual_position_code == "manual"
-        assert hist.items[0].description == "Anzahlung EK2 (Altbestand)"
+        assert hist.items[0].description == "Anzahlung EK2 (Testbestand)"
 
 
 def test_suggestion_endpoint_rejects_unknown_course(app):
@@ -648,7 +648,7 @@ def test_deleted_invoice_does_not_lock_course_price(app):
     assert "course_ek2" not in _used_codes(app, period_a)
 
 
-def test_historical_invoice_without_period_does_not_lock(app):
+def test_invoice_without_period_does_not_lock(app):
     from app import db
     from app.models.invoice import Invoice, InvoiceItem
 
@@ -656,23 +656,23 @@ def test_historical_invoice_without_period_does_not_lock(app):
     with app.app_context():
         inv = Invoice(
             person_id=app.config["TEST_PERSON_ID"], stage="final",
-            seq_number=140, invoice_year=2026, total_amount=Decimal("600.00"),
+            seq_number=900140, invoice_year=2026, total_amount=Decimal("600.00"),
             prepaid_voucher_amount=Decimal("0.00"), payment_state="open",
-            pricing_period_id=None,  # historische Rechnungen: NULL
+            pricing_period_id=None,  # Rechnungen ohne Periodenzuordnung: NULL
         )
         db.session.add(inv)
         db.session.flush()
         db.session.add(InvoiceItem(
             invoice_id=inv.id, amount=Decimal("600.00"), vat_rate=Decimal("0.00"),
             net_amount=Decimal("600.00"), vat_amount=Decimal("0.00"),
-            description="Grundkurs 6 (Altbestand)", item_source="manual",
+            description="Grundkurs 6 (Testbestand)", item_source="manual",
             quantity=Decimal("1"), unit_price_gross=Decimal("600.00"),
             manual_position_code="course_gk",
         ))
         inv.calculate_total()
         db.session.commit()
 
-    # Keine willkürliche Zuordnung: historische Rechnung sperrt nichts.
+    # Rechnung ohne Periodenzuordnung sperrt nichts.
     assert "course_gk" not in _used_codes(app, period_a)
 
 
@@ -963,3 +963,114 @@ def test_normal_manual_invoice_and_issued_invoice_keep_empty_unit(app):
         assert item.manual_unit is None
 
     assert _suggestion(client, app) == Decimal("0.00")
+
+
+@pytest.mark.parametrize("course_code", [course[0] for course in _COURSES])
+def test_acceptance_course_full_deposit_period_vat_and_duplicate_submit(app, course_code):
+    """Abnahme Abschnitt 2: jede Kursvariante über den echten Formularweg."""
+    from app import db, now_local
+    from app.models.course import Course, CoursePrice
+    from app.models.person import Person
+    from app.services.billing_service import BillingService
+
+    course_name = next(row[1] for row in _COURSES if row[0] == course_code)
+    expected_price = Decimal(dict((row[0], row[1]) for row in _COURSE_PRICES)[course_code])
+    period_id = app.config["TEST_PERIOD_ID"]
+    with app.app_context():
+        course = Course.query.filter_by(code=course_code).one()
+        course_price = CoursePrice.query.filter_by(
+            period_id=period_id, course_id=course.id
+        ).one()
+        # Ein Nicht-Null-Satz verhindert, dass ein hart codierter 0%-Fallback besteht.
+        course_price.vat_rate = Decimal("7.00")
+        second_person = Person(
+            first_name="Zweite", last_name="Kursperson", phone="999", weight_kg=75
+        )
+        db.session.add(second_person)
+        db.session.commit()
+        second_person_id = second_person.id
+
+    client = _client(app)
+    full_line = _line(code=course_code)
+
+    # Ein Browser-Submit mit versteckter Draft-ID aktualisiert denselben Datensatz.
+    _post_manual(client, app, [full_line])
+    first_draft_id = _latest_invoice(app)["id"]
+    _post_manual(client, app, [full_line], draft_invoice_id=first_draft_id)
+    assert [row["id"] for row in _invoices(app)] == [first_draft_id]
+    assert len(_latest_invoice(app)["items"]) == 1
+
+    # Ein weiterer Roh-Submit ersetzt ungespeicherte Drafts gemäß Bestandslogik.
+    # Es darf trotzdem nur ein aktiver Datensatz mit einer Kursposition bleiben.
+    _post_manual(client, app, [full_line])
+    rows = _invoices(app)
+    assert len(rows) == 1
+    assert len(rows[0]["items"]) == 1
+    full_draft_id = rows[0]["id"]
+
+    _finalize(client, full_draft_id)
+    _finalize(client, full_draft_id)  # wiederholte Finalisierung bleibt idempotent
+    full = _latest_invoice(app)
+    assert full["stage"] == "final"
+    assert full["seq_number"] is not None
+    assert full["invoice_year"] == now_local().year
+    assert full["pricing_period_id"] == period_id
+    assert full["total"] == expected_price
+    assert len(full["items"]) == 1
+    full_item = full["items"][0]
+    assert full_item["code"] == course_code
+    assert full_item["description"] == course_name
+    assert full_item["quantity"] == Decimal("1")
+    assert full_item["manual_unit"] == "Stück"
+    assert full_item["unit_price_gross"] == expected_price
+    assert full_item["vat_rate"] == Decimal("7.00")
+    assert full_item["vat_amount"] == BillingService.split_gross_into_net_and_vat(
+        gross=expected_price, vat_rate=Decimal("7.00")
+    )[1]
+    full_seq = full["seq_number"]
+
+    # Anzahlung für eine zweite künstliche Person: zunächst unbezahlt.
+    deposit_line = _line(price="37,25", code=f"{course_code}_deposit")
+    _post_manual(client, app, [deposit_line], person_id=second_person_id)
+    deposit_draft = _latest_invoice(app, second_person_id)
+    _post_manual(
+        client, app, [deposit_line], person_id=second_person_id,
+        draft_invoice_id=deposit_draft["id"],
+    )
+    assert len(_invoices(app, second_person_id)) == 1
+    assert len(_latest_invoice(app, second_person_id)["items"]) == 1
+    _finalize(client, deposit_draft["id"])
+    deposit = _latest_invoice(app, second_person_id)
+    assert deposit["stage"] == "final"
+    assert deposit["seq_number"] is not None
+    assert deposit["seq_number"] != full_seq
+    assert deposit["invoice_year"] == now_local().year
+    assert deposit["pricing_period_id"] == period_id
+    assert deposit["total"] == Decimal("37.25")
+    deposit_item = deposit["items"][0]
+    assert deposit_item["code"] == f"{course_code}_deposit"
+    assert deposit_item["description"] == f"Anzahlung {course_name}"
+    assert deposit_item["quantity"] == Decimal("1")
+    assert deposit_item["manual_unit"] == "Stück"
+    assert deposit_item["unit_price_gross"] == Decimal("37.25")
+    assert deposit_item["vat_rate"] == Decimal("7.00")
+    assert _suggestion(client, app, course_code, second_person_id) == Decimal("0.00")
+
+    # Erst die Bezahlung macht die Anzahlung anrechenbar; zweite Anrechnung bleibt 0.
+    _mark_paid(app, deposit["id"])
+    assert _suggestion(client, app, course_code, second_person_id) == Decimal("37.25")
+    _post_manual(
+        client, app, [full_line], person_id=second_person_id, prepaid="37,25"
+    )
+    credit_draft = _latest_invoice(app, second_person_id)
+    _finalize(client, credit_draft["id"], prepaid="37,25")
+    credited = _latest_invoice(app, second_person_id)
+    assert credited["total"] == expected_price
+    assert credited["prepaid"] == Decimal("37.25")
+    assert credited["total"] - credited["prepaid"] == expected_price - Decimal("37.25")
+    assert credited["pricing_period_id"] == period_id
+    assert len(credited["items"]) == 1
+    assert _suggestion(client, app, course_code, second_person_id) == Decimal("0.00")
+    assert _suggestion(client, app, course_code, second_person_id) == Decimal("0.00")
+    assert len(_invoices(app, second_person_id)) == 2
+    assert len({full_seq, deposit["seq_number"], credited["seq_number"]}) == 3

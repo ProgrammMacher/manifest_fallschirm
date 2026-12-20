@@ -974,3 +974,300 @@ def test_route_allows_repeat_after_one_regular_jump(app):
     with app.app_context():
         e = LoadEntry.query.filter_by(load_id=load_id, person_id=student).one()
         assert bool(e.is_aff_repeat) is True
+
+
+def test_phase8_aff_quota_api_exposes_next_regular_status(app):
+    pid = _person(app, aff_student=True)
+    _aff_invoice(app, pid)
+    client = _client(app)
+    url = f"/loads/api/aff/quota?person_id={pid}"
+
+    data = client.get(url).get_json()
+    assert data["next_regular_status"] == "Schueler-Aff-2"
+    assert data["phase2_remaining"] == 3
+    assert data["phase2_capacity"] == 3
+    assert data["phase1_capacity"] == 4
+    assert data["regular_2"] == 0
+    assert data["regular_1"] == 0
+
+    for _ in range(3):
+        _entry(app, pid, "Schueler-Aff-2")
+    data = client.get(url).get_json()
+    assert data["next_regular_status"] == "Schueler-Aff-1"
+    assert data["phase2_remaining"] == 0
+    assert data["phase1_remaining"] == 4
+    assert data["phase2_capacity"] == 3
+    assert data["phase1_capacity"] == 4
+    assert data["regular_2"] == 3
+
+    for _ in range(4):
+        _entry(app, pid, "Schueler-Aff-1")
+    data = client.get(url).get_json()
+    assert data["regular_completed"] is True
+    assert data["next_regular_status"] is None
+    assert data["regular_1"] == 4
+    assert data["phase2_capacity"] == 3
+    assert data["phase1_capacity"] == 4
+
+
+def test_phase8_aff_quota_api_ignores_paid_entries_for_next_regular_status(app):
+    pid = _person(app, aff_student=True)
+    _aff_invoice(app, pid)
+    _entry(app, pid, "Schueler-Aff-2", is_aff_repeat=True)
+    _entry(app, pid, "Schueler-Aff-2", is_aff_single=True)
+    data = _client(app).get(f"/loads/api/aff/quota?person_id={pid}").get_json()
+    assert data["regular_2"] == 0
+    assert data["repeat_2"] == 1
+    assert data["single_2"] == 1
+    assert data["next_regular_status"] == "Schueler-Aff-2"
+
+
+def _acceptance_aff_course_invoice(app, client, person_id):
+    """Volle AFF-Kursrechnung über Manual-Service und echte Save-Route."""
+    from app import db
+    from app.models.course import Course, CoursePrice
+    from app.models.invoice import Invoice
+    from app.services.billing_service import BillingService
+
+    with app.app_context():
+        course = Course.query.filter_by(code="course_aff").one()
+        if CoursePrice.query.filter_by(period_id=7, course_id=course.id).first() is None:
+            db.session.add(CoursePrice(
+                period_id=7, course_id=course.id,
+                price_eur=Decimal("1600.00"), vat_rate=Decimal("0.00"),
+            ))
+        invoice = BillingService.create_manual_invoice(
+            person_id=person_id,
+            service_date=date(2026, 1, 1),
+            manual_title="AFF-Kurs",
+            manual_lines=[{
+                "description": "AFF-Kurs",
+                "quantity": Decimal("1"),
+                "manual_unit": "Stück",
+                "unit_price_gross": Decimal("1600.00"),
+                "vat_rate": Decimal("0.00"),
+                "manual_position_code": "course_aff",
+            }],
+        )
+        assert invoice is not None
+        invoice.pricing_period_id = 7
+        db.session.commit()
+        invoice_id = invoice.id
+    response = client.post(
+        f"/billing/invoice/{invoice_id}/save",
+        data={"payment_method": "cash"}, follow_redirects=False,
+    )
+    assert response.status_code == 302
+    with app.app_context():
+        invoice = db.session.get(Invoice, invoice_id)
+        assert invoice.stage == "final"
+        assert invoice.seq_number is not None
+        assert Decimal(str(invoice.total_amount)) == Decimal("1600.00")
+        assert len(invoice.items) == 1
+    return invoice_id
+
+
+def _acceptance_aff_completed_load(app, specs):
+    """Abgeschlossener künstlicher Load für den echten Open-Entries-Pfad."""
+    from app import db
+    from app.models.aircraft import Aircraft
+    from app.models.flugplatz import Flugplatz
+    from app.models.load import Load
+    from app.models.load_entry import LoadEntry
+
+    with app.app_context():
+        field = Flugplatz(name="AFF-Abnahmeplatz", color="#123456", active=True)
+        aircraft = Aircraft(
+            type="AFF-Test", registration="D-AFF-ACCEPT", seats=max(1, len(specs)),
+            active=True,
+        )
+        db.session.add_all([field, aircraft])
+        db.session.flush()
+        load = Load(
+            load_number=1, status="completed", height_m=3000,
+            airfield=field, aircraft=aircraft, pricing_model_id=7,
+            actual_time=datetime(2026, 1, 1, 10, 0),
+        )
+        db.session.add(load)
+        db.session.flush()
+        entry_ids = []
+        for seat, spec in enumerate(specs, start=1):
+            entry = LoadEntry(
+                load_id=load.id, person_id=spec["person_id"], seat=seat,
+                status_code=spec["status"], height_m=3000,
+                is_aff_repeat=spec.get("repeat", False),
+                is_aff_single=spec.get("single", False),
+                gear_rental=False,
+            )
+            db.session.add(entry)
+            db.session.flush()
+            entry_ids.append(entry.id)
+        db.session.commit()
+        return entry_ids
+
+
+def _acceptance_aff_finalize(client, invoice_id):
+    response = client.post(
+        f"/billing/invoice/{invoice_id}/save",
+        data={"payment_method": "cash"}, follow_redirects=False,
+    )
+    assert response.status_code == 302
+
+
+
+def test_acceptance_aff_complete_course_and_jump_billing(app):
+    from app import db
+    from app.models.invoice import Invoice
+    from app.models.invoice_item import InvoiceItem
+    from app.models.load_entry import LoadEntry
+    from app.services.billing_service import BillingService
+
+    student_id = _person(app, "AFF", "Gesamtstudent", aff_student=True)
+    teacher_id = _person(app, "AFF", "Gesamtlehrer", aff_teacher=True)
+    client = _client(app)
+    course_invoice_id = _acceptance_aff_course_invoice(app, client, student_id)
+
+    specs = [
+        *({"person_id": student_id, "status": "Schueler-Aff-2"} for _ in range(3)),
+        *({"person_id": student_id, "status": "Schueler-Aff-1"} for _ in range(4)),
+        {"person_id": student_id, "status": "Schueler-Aff-2", "repeat": True},
+        {"person_id": teacher_id, "status": "Aff-Lehrer"},
+    ]
+    entry_ids = _acceptance_aff_completed_load(app, specs)
+    student_entry_ids = entry_ids[:8]
+    teacher_entry_id = entry_ids[8]
+
+    quota = _quota(app, student_id)
+    assert quota["entitlement"] == 7
+    assert quota["regular_2"] == 3
+    assert quota["regular_1"] == 4
+    assert quota["repeat_2"] == 1
+    assert quota["total_remaining"] == 0
+    assert quota["completed"] is True
+
+    with app.app_context():
+        invoice = BillingService.create_invoice_for_person(student_id)
+        assert invoice is not None
+        db.session.commit()
+        jump_invoice_id = invoice.id
+        draft = db.session.get(Invoice, jump_invoice_id)
+        assert draft.stage == "draft"
+        assert Decimal(str(draft.total_amount)) == Decimal("180.00")
+        assert len(draft.items) == 8
+        amounts = [Decimal(str(item.amount)) for item in draft.items]
+        assert amounts.count(Decimal("0.00")) == 7
+        assert amounts.count(Decimal("180.00")) == 1
+        entries = LoadEntry.query.filter(LoadEntry.id.in_(student_entry_ids)).all()
+        assert all(entry.billed is False and entry.billed_at is None for entry in entries)
+
+    _acceptance_aff_finalize(client, jump_invoice_id)
+    with app.app_context():
+        final = db.session.get(Invoice, jump_invoice_id)
+        first_seq = final.seq_number
+        assert final.stage == "final"
+        assert first_seq is not None
+        assert Decimal(str(final.total_amount)) == Decimal("180.00")
+        assert len(final.items) == 8
+        entries = LoadEntry.query.filter(LoadEntry.id.in_(student_entry_ids)).all()
+        assert all(entry.billed is True and entry.billed_at is not None for entry in entries)
+        first_billed_at = {entry.id: entry.billed_at for entry in entries}
+
+    # Weder erneutes Save noch ein weiterer Rechnungsversuch darf duplizieren.
+    _acceptance_aff_finalize(client, jump_invoice_id)
+    with app.app_context():
+        final = db.session.get(Invoice, jump_invoice_id)
+        assert final.seq_number == first_seq
+        assert len(final.items) == 8
+        entries = LoadEntry.query.filter(LoadEntry.id.in_(student_entry_ids)).all()
+        assert {entry.id: entry.billed_at for entry in entries} == first_billed_at
+        assert BillingService.create_invoice_for_person(student_id) is None
+
+        teacher_invoice = BillingService.create_invoice_for_person(teacher_id)
+        assert teacher_invoice is not None
+        db.session.commit()
+        teacher_invoice_id = teacher_invoice.id
+        assert Decimal(str(teacher_invoice.total_amount)) == Decimal("180.00")
+        assert len(teacher_invoice.items) == 1
+
+    _acceptance_aff_finalize(client, teacher_invoice_id)
+    with app.app_context():
+        course_invoice = db.session.get(Invoice, course_invoice_id)
+        jump_invoice = db.session.get(Invoice, jump_invoice_id)
+        teacher_invoice = db.session.get(Invoice, teacher_invoice_id)
+        assert Decimal(str(course_invoice.total_amount)) == Decimal("1600.00")
+        assert Decimal(str(jump_invoice.total_amount)) == Decimal("180.00")
+        assert Decimal(str(teacher_invoice.total_amount)) == Decimal("180.00")
+        assert Decimal(str(course_invoice.total_amount)) + Decimal(str(jump_invoice.total_amount)) == Decimal("1780.00")
+        assert len({course_invoice.seq_number, jump_invoice.seq_number, teacher_invoice.seq_number}) == 3
+        course_item_count = (
+            InvoiceItem.query.join(Invoice)
+            .filter(
+                Invoice.person_id == student_id,
+                InvoiceItem.manual_position_code == "course_aff",
+            )
+            .count()
+        )
+        assert course_item_count == 1
+        teacher_entry = db.session.get(LoadEntry, teacher_entry_id)
+        assert teacher_entry.billed is True
+        assert teacher_entry.billed_at is not None
+
+    quota = _quota(app, student_id)
+    assert quota["regular_2"] == 3
+    assert quota["regular_1"] == 4
+    assert quota["repeat_2"] == 1
+    assert quota["single_2"] == 0
+    assert quota["total_remaining"] == 0
+
+
+
+def test_acceptance_aff_single_without_course_uses_matrix_and_finalizes(app):
+    from app import db
+    from app.models.invoice import Invoice
+    from app.models.load_entry import LoadEntry
+    from app.services.billing_service import BillingService
+
+    # Bewusst keine AFF-Kursrechnung in diesem separaten Szenario.
+    student_id = _person(app, "AFF", "Einzelstudent", aff_student=True)
+    entry_id = _acceptance_aff_completed_load(app, [{
+        "person_id": student_id, "status": "Schueler-Aff-2", "single": True,
+    }])[0]
+    client = _client(app)
+
+    quota = _quota(app, student_id)
+    assert quota["entitlement"] == 0
+    assert quota["regular_2"] == 0
+    assert quota["single_2"] == 1
+
+    with app.app_context():
+        invoice = BillingService.create_invoice_for_person(student_id)
+        assert invoice is not None
+        db.session.commit()
+        invoice_id = invoice.id
+        draft = db.session.get(Invoice, invoice_id)
+        assert draft.stage == "draft"
+        assert Decimal(str(draft.total_amount)) == Decimal("180.00")
+        assert len(draft.items) == 1
+        assert Decimal(str(draft.items[0].amount)) == Decimal("180.00")
+        entry = db.session.get(LoadEntry, entry_id)
+        assert entry.billed is False
+
+    _acceptance_aff_finalize(client, invoice_id)
+    _acceptance_aff_finalize(client, invoice_id)
+    with app.app_context():
+        final = db.session.get(Invoice, invoice_id)
+        assert final.stage == "final"
+        assert final.seq_number is not None
+        assert Decimal(str(final.total_amount)) == Decimal("180.00")
+        assert len(final.items) == 1
+        entry = db.session.get(LoadEntry, entry_id)
+        assert entry.billed is True
+        assert entry.billed_at is not None
+        assert BillingService.create_invoice_for_person(student_id) is None
+
+    quota = _quota(app, student_id)
+    assert quota["entitlement"] == 0
+    assert quota["regular_2"] == 0
+    assert quota["regular_1"] == 0
+    assert quota["single_2"] == 1
+    assert quota["repeat_2"] == 0

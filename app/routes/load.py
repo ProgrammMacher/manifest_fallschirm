@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime, date, time as dtime, timedelta
 from io import BytesIO
 from typing import Optional
+from types import SimpleNamespace
 import base64
 import os
 import socket
@@ -28,7 +29,7 @@ from flask import (
     current_app,
 )
 
-from sqlalchemy import or_
+from sqlalchemy import and_, or_
 
 from app import db, now_local
 now_berlin = now_local  # Alias für Abwärtskompatibilität
@@ -47,6 +48,13 @@ from app.services.display_service import generate_qr_png_buffer, build_display_q
 from app.services.pdf_service import generate_pdf_from_html
 from app.services.payment_data_service import compose_invoice_label, invoice_sort_value_from
 from app.services.block_color_palette import BLOCK_COLOR_PALETTES
+from app.services.jump_balance import (
+    AFF_STATUS_CODES,
+    AFF_COURSE_CODE,
+    _course_statuses,
+    classic_status_course_map,
+)
+from app.services.pricing_service import _active_status_defs_canonical
 from app.services.load_rules import (
     CompleteLoadValidationResult,
     LoadValidationState,
@@ -79,13 +87,15 @@ from app.services.load_service import (
 )
 from app.helpers.network_utils import get_wifi_qr_string
 from app.helpers.status_code import (
+    CANONICAL,
     OFFICIAL_STATUS_CODES,
     normalize_status_code,
     status_display_label,
 )
 from app.utils import parse_int, parse_bool
 from app.constants import VALID_HEIGHTS, STUDENT_STATUSES, TANDEM_GUEST_STATUSES
-from app.constants import TRAINING_STATUSES_ORDERED
+from app.constants import TRAINING_STATUSES, TRAINING_STATUSES_ORDERED
+from app.constants import FULL_COURSE_CODES, DEPOSIT_COURSE_CODES
 from app.constants import get_valid_heights, get_valid_heights_desc
 from app.constants import (
     INVOICE_PAYMENT_STATE_OPEN,
@@ -1124,6 +1134,9 @@ def display_quer_view():
 @bp_load.route("/api/person/search")
 def api_person_search():
     q = request.args.get("q", "").strip()
+    requested_status = normalize_status_code(request.args.get("status_code"))
+    height_m = request.args.get("height_m", type=int)
+    pricing_model_id = request.args.get("pricing_model_id", type=int)
     base_query = Person.query.filter(Person.deleted_at.is_(None))
 
     if q:
@@ -1134,12 +1147,57 @@ def api_person_search():
             Person.email.ilike(f"%{q}%"),
         ))
 
-    persons = (
-        base_query
-        .order_by(Person.last_name.asc(), Person.first_name.asc())
-        .limit(200)
-        .all()
-    )
+    classic_statuses = {
+        normalize_status_code(status) for status in TRAINING_STATUSES_ORDERED
+    }
+    filter_classic_course = requested_status in classic_statuses
+    if not filter_classic_course:
+        # Normaler Schüler, AFF, Lehrer und die bisherige Suche ohne Status
+        # behalten ausdrücklich ihr bisheriges Verhalten.
+        persons = (
+            base_query
+            .order_by(Person.last_name.asc(), Person.first_name.asc())
+            .limit(200)
+            .all()
+        )
+    else:
+        from app.services.jump_balance import (
+            classic_status_course_map,
+            classic_status_is_available,
+            get_course_quotas,
+        )
+
+        status_course_map = classic_status_course_map()
+        course_code = status_course_map.get(requested_status)
+        filtered_persons = []
+        if course_code is not None:
+            period_id = pricing_model_id
+            if height_m is not None and period_id is None:
+                period_id = session.get("active_pricing_model_id")
+
+            # Die Höhenfreigabe ist für alle Personen identisch und wird daher
+            # nur einmal pro Anfrage ausgewertet. Erst danach wird begrenzt.
+            height_allowed = True
+            if height_m is not None:
+                # Ohne auflösbare Preisperiode keine ungeprüfte Höhenfreigabe.
+                height_allowed = period_id is not None and _matrix_status_height_allowed(
+                    period_id, requested_status, height_m
+                ) is True
+
+            # Erst Kursberechtigung und Höhe prüfen, danach begrenzen. Die
+            # bisherigen Rollen-/Enthaftungsfilter bleiben im Editor aktiv.
+            for person in base_query.order_by(
+                Person.last_name.asc(), Person.first_name.asc()
+            ).all():
+                quotas = get_course_quotas(person.id)
+                if not classic_status_is_available(
+                    quotas, requested_status, status_course_map
+                ):
+                    continue
+                if not height_allowed:
+                    continue
+                filtered_persons.append(person)
+        persons = filtered_persons[:200]
 
     # ✅ NEU: teacher_license_* und liability_waiver_year für Editor/Filter
     return jsonify([
@@ -1612,6 +1670,9 @@ def api_aff_quota():
         return jsonify({
             "has_invoice": False,
             "regular_completed": False,
+            "next_regular_status": None,
+            "phase2_remaining": 0,
+            "phase1_remaining": 0,
             "warning_no_course": AFF_WARNING_NO_COURSE,
             "warning_completed": AFF_WARNING_COMPLETED,
         })
@@ -1627,6 +1688,11 @@ def api_aff_quota():
         "single_1": quota.single_1,
         "total_remaining": quota.total_remaining,
         "regular_completed": quota.regular_completed,
+        "next_regular_status": quota.next_regular_status,
+        "phase2_remaining": quota.phase2_remaining,
+        "phase1_remaining": quota.phase1_remaining,
+        "phase2_capacity": quota.phase2_capacity,
+        "phase1_capacity": quota.phase1_capacity,
         "repeat_allowed": quota.repeat_available,
         "warning_no_course": AFF_WARNING_NO_COURSE,
         "warning_completed": AFF_WARNING_COMPLETED,
@@ -1638,6 +1704,7 @@ def api_course_quota():
     """Lesezugriff auf klassische Ausbildungskurs-Kontingente einer Person."""
     from app.services.jump_balance import (
         CLASSIC_WARNING_NO_COURSE,
+        classic_preselection_candidates,
         classic_status_course_map,
         get_course_quotas,
     )
@@ -1646,9 +1713,10 @@ def api_course_quota():
     height_m = request.args.get("height_m", type=int)
     pricing_model_id = request.args.get("pricing_model_id", type=int)
     quotas = get_course_quotas(person_id) if person_id else {}
+    status_course_map = classic_status_course_map()
     status_by_course = {
         course_code: status_code
-        for status_code, course_code in classic_status_course_map().items()
+        for status_code, course_code in status_course_map.items()
     }
     items = []
     for quota in quotas.values():
@@ -1679,6 +1747,11 @@ def api_course_quota():
         "open_codes": [
             quota.course_code for quota in quotas.values() if int(quota.remaining) > 0
         ],
+        "preselection_candidates": (
+            classic_preselection_candidates(quotas, status_course_map)
+            if person_id
+            else []
+        ),
         "quotas": items,
         "warning_no_course": CLASSIC_WARNING_NO_COURSE,
     })
@@ -3282,6 +3355,128 @@ from typing import Optional
 from sqlalchemy.orm import joinedload, selectinload
 
 
+STATISTICS_TRAINING_GROUPS = {
+    "__training_classic__": {
+        "label": "Klassische Ausbildung Kurs gesamt",
+        "codes": TRAINING_STATUSES,
+        "aff_kind": None,
+        "visible": True,
+    },
+    "__training_aff__": {
+        "label": "AFF-Ausbildung gesamt",
+        "codes": frozenset(AFF_STATUS_CODES),
+        "aff_kind": None,
+        "visible": True,
+    },
+    "__training_student_plain__": {
+        "label": "Normale Schülersprünge ohne Kurs",
+        "codes": frozenset({"Schüler"}),
+        "aff_kind": None,
+        "visible": True,
+    },
+    "__training_all__": {
+        "label": "Alle Ausbildungssprünge",
+        "codes": frozenset(STUDENT_STATUSES),
+        "aff_kind": None,
+        "visible": True,
+    },
+    # Legacy-Parameter bleiben auswertbar, werden aber nicht mehr angeboten.
+    "__training_aff_repeat__": {
+        "label": "AFF-Wiederholungen",
+        "codes": frozenset(AFF_STATUS_CODES),
+        "aff_kind": "repeat",
+        "visible": False,
+    },
+    "__training_aff_single__": {
+        "label": "AFF-Einzelsprünge",
+        "codes": frozenset(AFF_STATUS_CODES),
+        "aff_kind": "single",
+        "visible": False,
+    },
+}
+
+STATISTICS_TRAINING_STATUS_LABELS = {
+    "Schüler": "Normale Schülersprünge ohne Kurs",
+    "Schüler Ek 1": "EK1",
+    "Schüler Ek 2": "EK2",
+    "Schüler Ergänz 4": "Ergänz4",
+    "Schüler GK 6": "GK6",
+    "Schueler-Aff-1": "AFF-1",
+    "Schueler-Aff-2": "AFF-2",
+}
+
+
+def _statistics_status_selections(args) -> list[tuple[frozenset[str], str | None]]:
+    """Zentrale, von SQL und Python-Matcher gemeinsam genutzte Statusauswahl."""
+    if hasattr(args, "getlist"):
+        raw_values = args.getlist("status_code")
+    else:
+        single = args.get("status_code")
+        raw_values = [single] if single else []
+
+    selections: list[tuple[frozenset[str], str | None]] = []
+    seen = set()
+    for raw in raw_values:
+        token = (raw or "").strip()
+        if not token:
+            continue
+        group = STATISTICS_TRAINING_GROUPS.get(token)
+        if group is None:
+            selection = (frozenset({normalize_status_code(token)}), None)
+        else:
+            selection = (group["codes"], group["aff_kind"])
+        if selection not in seen:
+            seen.add(selection)
+            selections.append(selection)
+    return selections
+
+
+def _training_statistics_filter_active(args) -> bool:
+    """True für Gruppen- und Einzelstatus des Ausbildungsstatistikmodus."""
+    if hasattr(args, "getlist"):
+        raw_values = args.getlist("status_code")
+    else:
+        single = args.get("status_code")
+        raw_values = [single] if single else []
+    for raw in raw_values:
+        token = (raw or "").strip()
+        if not token:
+            continue
+        if token in STATISTICS_TRAINING_GROUPS:
+            return True
+        if normalize_status_code(token) in STUDENT_STATUSES:
+            return True
+    return False
+
+
+def _statistics_status_code_variants(codes: frozenset[str]) -> set[str]:
+    """Kanonische Codes und bereits vorhandene Aliasse für die SQL-Vorfilterung."""
+    variants = set(codes)
+    for alias, canonical in CANONICAL.items():
+        if canonical in codes:
+            variants.add(alias)
+    return variants
+
+
+def _statistics_status_sql_condition(selections):
+    conditions = []
+    for codes, aff_kind in selections:
+        condition = LoadEntry.status_code.in_(_statistics_status_code_variants(codes))
+        if aff_kind == "repeat":
+            condition = and_(condition, LoadEntry.is_aff_repeat.is_(True))
+        elif aff_kind == "single":
+            condition = and_(
+                condition,
+                or_(
+                    LoadEntry.is_aff_repeat.is_(False),
+                    LoadEntry.is_aff_repeat.is_(None),
+                ),
+                LoadEntry.is_aff_single.is_(True),
+            )
+        conditions.append(condition)
+    return or_(*conditions) if conditions else None
+
+
 def _build_stats_query(args):
     """
     Query für completed Loads + optionale Filter.
@@ -3331,22 +3526,18 @@ def _build_stats_query(args):
     # Entry-basierte Filter (join nur wenn gebraucht)
     person_id = parse_int(args.get("person_id"))
 
-    if hasattr(args, "getlist"):
-        status_codes = [(s or "").strip() for s in args.getlist("status_code") if (s or "").strip()]
-    else:
-        single = (args.get("status_code") or "").strip()
-        status_codes = [single] if single else []
+    status_selections = _statistics_status_selections(args)
 
     gear_raw = (args.get("gear_rental") or "").strip().lower()
     gear_filter_active = bool(gear_raw)
     want_gear = gear_raw in ("1", "true", "on", "ja", "yes")
 
-    if person_id or status_codes or gear_filter_active:
+    if person_id or status_selections or gear_filter_active:
         q = q.join(LoadEntry, LoadEntry.load_id == Load.id)
         if person_id:
             q = q.filter(LoadEntry.person_id == person_id)
-        if status_codes:
-            q = q.filter(LoadEntry.status_code.in_(status_codes))
+        if status_selections:
+            q = q.filter(_statistics_status_sql_condition(status_selections))
         if gear_filter_active:
             q = q.filter(LoadEntry.gear_rental.is_(True if want_gear else False))
 
@@ -3361,11 +3552,7 @@ def _make_entry_matcher(args):
     """Predicate: nur Entries, die den aktuellen Entry-Filtern entsprechen."""
     person_id = parse_int(args.get("person_id"))
 
-    if hasattr(args, "getlist"):
-        status_codes = [(s or "").strip() for s in args.getlist("status_code") if (s or "").strip()]
-    else:
-        single = (args.get("status_code") or "").strip()
-        status_codes = [single] if single else []
+    status_selections = _statistics_status_selections(args)
 
     gear_raw = (args.get("gear_rental") or "").strip().lower()
     gear_filter_active = bool(gear_raw)
@@ -3374,9 +3561,19 @@ def _make_entry_matcher(args):
     def entry_matches(e: LoadEntry) -> bool:
         if person_id and int(getattr(e, "person_id", 0) or 0) != int(person_id):
             return False
-        if status_codes:
-            sc = (getattr(e, "status_code", "") or "").strip()
-            if sc not in status_codes:
+        if status_selections:
+            status_code = normalize_status_code(getattr(e, "status_code", ""))
+            is_repeat = bool(getattr(e, "is_aff_repeat", False))
+            is_single = bool(getattr(e, "is_aff_single", False)) and not is_repeat
+            if not any(
+                status_code in codes
+                and (
+                    aff_kind is None
+                    or (aff_kind == "repeat" and is_repeat)
+                    or (aff_kind == "single" and is_single)
+                )
+                for codes, aff_kind in status_selections
+            ):
                 return False
         if gear_filter_active:
             if bool(getattr(e, "gear_rental", False)) != bool(want_gear):
@@ -3625,6 +3822,14 @@ def _build_manual_invoice_item_rows(args) -> list[dict]:
     else:
         single_status = (args.get("status_code") or "").strip()
         status_filters = {single_status} if single_status else set()
+
+    # Neue Ausbildungsgruppen betreffen ausschließlich LoadEntries. Für manuelle
+    # Finanzpositionen bleiben die bisherige Personen-/Datumslogik und Finanzzeilen
+    # erhalten; die Gruppen-Tokens sind keine manuellen Statuscodes.
+    status_filters = {
+        code for code in status_filters
+        if code not in STATISTICS_TRAINING_GROUPS
+    }
 
     # Statistik bleibt load-zentriert bei Flugplatz/Flugzeug/Tanken/Schirmmiete/Orga.
     # Manuelle Rechnungspositionen ignorieren diese filterfremden Parameter bewusst.
@@ -3946,7 +4151,96 @@ def _build_invoice_info_by_person(person_ids: list[int]) -> dict[int, dict[str, 
     return invoice_info
 
 
-def _iter_export_rows(loads: list[Load], args):
+def _training_entry_export_row(row, entry_models):
+    entry_id = int(row.get("entry_id") or 0)
+    load, entry = entry_models.get(entry_id, (None, None))
+    eff_dt = row.get("date")
+    return {
+        "row_type": "entry",
+        "item_type": "Sprung",
+        "item_desc": "Sprung",
+        "load_id": row.get("load_id", ""),
+        "load_number": row.get("load_number", ""),
+        "load_date": eff_dt.strftime("%d.%m.%Y") if eff_dt else "",
+        "load_time": row.get("time", ""),
+        "airfield": row.get("airfield", ""),
+        "aircraft": row.get("aircraft", ""),
+        "height_m": getattr(load, "height_m", row.get("height_m", "")),
+        "fuel_required": 1 if bool(getattr(load, "fuel_required", False)) else 0,
+        "entry_id": entry_id,
+        "person_id": row.get("person_id", ""),
+        "person_name": row.get("person", ""),
+        "status_code": row.get("status", ""),
+        "entry_height_m": row.get("height_m", ""),
+        "gear_rental": 1 if bool(getattr(entry, "gear_rental", False)) else 0,
+        "invoice_status": row.get("invoice_status", "offen"),
+        "payment_method": row.get("payment_method", ""),
+        "invoice_number": row.get("invoice_number", ""),
+        "invoice_year": row.get("invoice_year", ""),
+        "invoice_seq": row.get("invoice_seq", ""),
+        "gross": str(row.get("price_gross", Decimal("0.00"))),
+        "net": str(row.get("price_net", Decimal("0.00"))),
+        "vat": str(row.get("price_vat", Decimal("0.00"))),
+        "vat_rate": str(row.get("vat_rate", Decimal("0.00"))),
+        "status_css_class": row.get("status_css_class", ""),
+        "status_bg": row.get("status_bg", ""),
+        "status_border": row.get("status_border", ""),
+    }
+
+
+def _training_extra_export_row(item):
+    eff_dt = item.get("date")
+    return {
+        "row_type": "extra",
+        "item_type": item.get("item_type", ""),
+        "item_desc": item.get("desc", ""),
+        "load_id": item.get("load_id", ""),
+        "load_number": item.get("load_number", ""),
+        "load_date": eff_dt.strftime("%d.%m.%Y") if eff_dt else "",
+        "load_time": item.get("time", ""),
+        "airfield": item.get("airfield", ""),
+        "aircraft": "",
+        "height_m": "",
+        "fuel_required": "",
+        "entry_id": "",
+        "person_id": item.get("person_id", ""),
+        "person_name": item.get("person_name", ""),
+        "status_code": "",
+        "entry_height_m": "",
+        "gear_rental": "",
+        "invoice_status": "",
+        "payment_method": "",
+        "invoice_number": "",
+        "invoice_year": "",
+        "invoice_seq": "",
+        "gross": str(item.get("gross", Decimal("0.00"))),
+        "net": str(item.get("net", Decimal("0.00"))),
+        "vat": str(item.get("vat", Decimal("0.00"))),
+        "vat_rate": str(item.get("vat_rate", Decimal("0.00"))),
+    }
+
+
+def _iter_training_export_rows(context):
+    entry_models = {
+        int(getattr(e, "id", 0) or 0): (load, e)
+        for load in context.get("loads", [])
+        for e in (getattr(load, "entries", None) or [])
+        if int(getattr(e, "id", 0) or 0) > 0
+    }
+    for row in context.get("matched_entries", []):
+        yield _training_entry_export_row(row, entry_models)
+    for row in context.get("related_invoice_rows", []):
+        yield row
+    for row in context.get("ambiguous_invoice_rows", []):
+        yield row
+    for item in list(context.get("extra_rental_items", [])) + list(context.get("extra_orga_items", [])):
+        yield _training_extra_export_row(item)
+
+
+def _iter_export_rows(loads: list[Load], args, context=None):
+    if context and context.get("training_mode"):
+        yield from _iter_training_export_rows(context)
+        return
     """
     Pivot-fähige Flat-Table:
     - 1 Zeile pro MATCHING Entry (item_type="Sprung", row_type="entry")
@@ -4153,13 +4447,14 @@ STATISTICS_STATUS_ORDER = (
     "Gast",
     "Auffüller Gast",
     "Lehrer",
-    "AFF-LEHRER",
+    "Aff-Lehrer",
     "Schüler",
     "Schüler Ek 1",
     "Schüler Ek 2",
+    "Schüler Ergänz 4",
     "Schüler GK 6",
-    "SCHUELER-AFF-1",
-    "SCHUELER-AFF-2",
+    "Schueler-Aff-1",
+    "Schueler-Aff-2",
     "G-TD",
     "G-TD-Video",
     "TD",
@@ -4316,7 +4611,377 @@ def _extra_position_filter_person_and_load_ids(
     return qualifying_person_ids, keep_load_ids
 
 
+def _new_training_invoice_relation():
+    return {
+        "entry_ids": set(), "direct_entry_ids": set(),
+        "direct_item_ids": set(), "course_item_ids": set(),
+        "kinds": set(), "notes": set(), "course_codes": set(),
+    }
+
+
+def _training_direct_invoice_relations(entries_by_id):
+    relations = defaultdict(_new_training_invoice_relation)
+    direct_invoice_ids = set()
+    direct_invoices_by_entry = defaultdict(set)
+    if not entries_by_id:
+        return relations, direct_invoice_ids, direct_invoices_by_entry
+
+    direct_items = (
+        db.session.query(InvoiceItem)
+        .join(Invoice, Invoice.id == InvoiceItem.invoice_id)
+        .filter(
+            InvoiceItem.load_entry_id.in_(sorted(entries_by_id)),
+            Invoice.stage == "final",
+            Invoice.is_deleted.is_(False),
+        )
+        .all()
+    )
+    for item in direct_items:
+        entry_id = int(getattr(item, "load_entry_id", 0) or 0)
+        invoice_id = int(getattr(item, "invoice_id", 0) or 0)
+        if entry_id not in entries_by_id or not invoice_id:
+            continue
+        rel = relations[invoice_id]
+        rel["entry_ids"].add(entry_id)
+        rel["direct_entry_ids"].add(entry_id)
+        rel["direct_item_ids"].add(int(getattr(item, "id", 0) or 0))
+        rel["kinds"].add("direct")
+        rel["notes"].add("Direkte LoadEntry-Verknüpfung")
+        direct_invoice_ids.add(invoice_id)
+        direct_invoices_by_entry[entry_id].add(invoice_id)
+    return relations, direct_invoice_ids, direct_invoices_by_entry
+
+
+def _training_course_invoice_relations(entries_by_id, relations, direct_invoice_ids):
+    ambiguous_ids = set()
+    coverage_outside = defaultdict(set)
+    classic_map = classic_status_course_map()
+    entry_course = {}
+    for entry_id, (_load, entry) in entries_by_id.items():
+        status = normalize_status_code(getattr(entry, "status_code", "") or "")
+        code = classic_map.get(status)
+        if status in AFF_STATUS_CODES:
+            code = AFF_COURSE_CODE
+        if code:
+            entry_course[entry_id] = code
+    allowed_codes = set(entry_course.values()).intersection(FULL_COURSE_CODES)
+    person_ids = {int(getattr(e, "person_id", 0) or 0) for _l, e in entries_by_id.values()}
+    person_ids.discard(0)
+    if not allowed_codes or not person_ids:
+        return ambiguous_ids, coverage_outside
+
+    manual_codes = set(allowed_codes)
+    manual_codes.update(
+        f"{code}_deposit" for code in allowed_codes
+        if f"{code}_deposit" in DEPOSIT_COURSE_CODES
+    )
+    course_rows = (
+        db.session.query(InvoiceItem, Invoice.person_id)
+        .join(Invoice, Invoice.id == InvoiceItem.invoice_id)
+        .filter(
+            Invoice.person_id.in_(sorted(person_ids)),
+            Invoice.stage == "final",
+            Invoice.is_deleted.is_(False),
+            InvoiceItem.item_source == "manual",
+            InvoiceItem.manual_position_code.in_(sorted(manual_codes)),
+        )
+        .all()
+    )
+    person_entries = (
+        LoadEntry.query
+        .join(Load, Load.id == LoadEntry.load_id)
+        .filter(Load.status == "completed", LoadEntry.person_id.in_(sorted(person_ids)))
+        .all()
+    )
+    bookings = defaultdict(lambda: defaultdict(list))
+    for item, invoice_person_id in course_rows:
+        raw_code = (getattr(item, "manual_position_code", "") or "").strip()
+        is_deposit = raw_code in DEPOSIT_COURSE_CODES
+        base_code = raw_code[:-len("_deposit")] if is_deposit else raw_code
+        if base_code in allowed_codes:
+            kind = "deposit" if is_deposit else "full"
+            bookings[(int(invoice_person_id), base_code)][kind].append(item)
+
+    filtered_groups = defaultdict(list)
+    for entry_id, code in entry_course.items():
+        person_id = int(getattr(entries_by_id[entry_id][1], "person_id", 0) or 0)
+        filtered_groups[(person_id, code)].append(entry_id)
+
+    status_cache = {}
+    for (person_id, code), entry_ids in filtered_groups.items():
+        booking = bookings.get((person_id, code), {})
+        full_items = list(booking.get("full", []))
+        deposit_items = list(booking.get("deposit", []))
+        full_ids = sorted({int(getattr(i, "invoice_id", 0) or 0) for i in full_items} - {0})
+        deposit_ids = sorted({int(getattr(i, "invoice_id", 0) or 0) for i in deposit_items} - {0})
+        if code not in status_cache:
+            status_cache[code] = _course_statuses(code)
+        course_statuses = status_cache[code]
+        all_course_entry_ids = {
+            int(getattr(e, "id", 0) or 0) for e in person_entries
+            if int(getattr(e, "person_id", 0) or 0) == person_id
+            and normalize_status_code(getattr(e, "status_code", "") or "") in course_statuses
+        }
+        outside_ids = all_course_entry_ids - set(entry_ids)
+
+        if len(full_ids) == 1:
+            invoice_id = full_ids[0]
+            rel = relations[invoice_id]
+            rel["entry_ids"].update(entry_ids)
+            rel["course_item_ids"].update(int(getattr(i, "id", 0) or 0) for i in full_items)
+            rel["kinds"].add("course_full")
+            rel["notes"].add("Eindeutige Kurszuordnung (Person + Kurscode)")
+            rel["course_codes"].add(code)
+            coverage_outside[invoice_id].update(outside_ids)
+        elif len(full_ids) > 1:
+            for invoice_id in full_ids:
+                if invoice_id in direct_invoice_ids:
+                    continue
+                rel = relations[invoice_id]
+                rel["entry_ids"].update(entry_ids)
+                rel["course_item_ids"].update(
+                    int(getattr(i, "id", 0) or 0) for i in full_items
+                    if int(getattr(i, "invoice_id", 0) or 0) == invoice_id
+                )
+                rel["kinds"].add("course_full")
+                rel["notes"].add("Mehrere Kursbuchungen: Zuordnung mehrdeutig")
+                rel["course_codes"].add(code)
+                coverage_outside[invoice_id].update(outside_ids)
+                ambiguous_ids.add(invoice_id)
+
+        # Nicht eindeutige Anzahlungen werden nicht angezeigt.
+        if len(full_ids) == 1 and len(deposit_ids) == 1:
+            invoice_id = deposit_ids[0]
+            rel = relations[invoice_id]
+            rel["entry_ids"].update(entry_ids)
+            rel["course_item_ids"].update(int(getattr(i, "id", 0) or 0) for i in deposit_items)
+            rel["kinds"].add("course_deposit")
+            rel["notes"].add("Eindeutige Anzahlungszuordnung (Person + Kurscode)")
+            rel["course_codes"].add(code)
+            coverage_outside[invoice_id].update(outside_ids)
+
+    return ambiguous_ids, coverage_outside
+
+
+def _training_invoice_relation_map(matched_load_entries):
+    entries_by_id = {
+        int(getattr(e, "id", 0)): (load, e)
+        for load, e in matched_load_entries
+        if int(getattr(e, "id", 0) or 0) > 0
+    }
+    relations, direct_ids, direct_by_entry = _training_direct_invoice_relations(entries_by_id)
+    ambiguous_ids, coverage_outside = _training_course_invoice_relations(
+        entries_by_id, relations, direct_ids,
+    )
+    return (
+        relations, ambiguous_ids, entries_by_id, direct_ids,
+        direct_by_entry, coverage_outside,
+    )
+
+
+def _training_invoice_kind_label(invoice, rel, entries_by_id, category, has_deposit):
+    labels = []
+    kinds = rel["kinds"]
+    if "course_deposit" in kinds or (has_deposit and "course_full" not in kinds):
+        labels.append("Anzahlung")
+    if "course_full" in kinds:
+        labels.append("Vollständige Kursrechnung")
+
+    direct_entry_ids = sorted(rel["direct_entry_ids"])
+    if direct_entry_ids:
+        entries = [entries_by_id[eid][1] for eid in direct_entry_ids if eid in entries_by_id]
+        statuses = {
+            normalize_status_code(getattr(e, "status_code", "") or "")
+            for e in entries
+        }
+        if statuses and statuses.issubset(set(AFF_STATUS_CODES)):
+            if all(bool(getattr(e, "is_aff_repeat", False)) for e in entries):
+                labels.append("Kostenpflichtige AFF-Wiederholung")
+            elif all(
+                bool(getattr(e, "is_aff_single", False))
+                and not bool(getattr(e, "is_aff_repeat", False))
+                for e in entries
+            ):
+                labels.append("Kostenpflichtiger AFF-Einzelsprung")
+            elif all(
+                not bool(getattr(e, "is_aff_repeat", False))
+                and not bool(getattr(e, "is_aff_single", False))
+                for e in entries
+            ):
+                labels.append("AFF-Kurssprung (Load-Rechnung)")
+            else:
+                labels.append("Gemischte Sprungrechnung")
+        elif statuses == {"Schüler"}:
+            labels.append("Normale Sprungrechnung")
+        elif statuses and statuses.issubset(set(classic_status_course_map())):
+            labels.append("Load-Rechnung zu Kurssprung")
+        else:
+            labels.append("Gemischte Sprungrechnung")
+
+    if not labels:
+        labels.append("Rechnung")
+    if category is None:
+        labels.append("Unklare Rechnungsart")
+    return " + ".join(dict.fromkeys(labels))
+
+
+def _training_invoice_row(
+    invoice, rel, entries_by_id, ambiguous_ids, direct_invoice_ids,
+    direct_invoices_by_entry, coverage_outside,
+):
+    from app.routes.billing import (
+        _invoice_category,
+        _invoice_has_deposit_items,
+        _invoice_totals,
+    )
+
+    invoice_id = int(getattr(invoice, "id", 0) or 0)
+    items = list(getattr(invoice, "items", []) or [])
+    expected_item_ids = rel["direct_item_ids"] | rel["course_item_ids"]
+    items_per_entry = defaultdict(int)
+    for item in items:
+        entry_id = int(getattr(item, "load_entry_id", 0) or 0)
+        if entry_id:
+            items_per_entry[entry_id] += 1
+    mixed = any(int(getattr(item, "id", 0) or 0) not in expected_item_ids for item in items)
+    mixed = mixed or any(
+        count > 1 and entry_id in rel["entry_ids"]
+        for entry_id, count in items_per_entry.items()
+    )
+
+    notes = set(rel["notes"])
+    for entry_id in rel["direct_entry_ids"]:
+        if len(direct_invoices_by_entry.get(entry_id, set())) > 1:
+            notes.add(f"Mehrere direkte finale Rechnungen zu Entry {entry_id}")
+    category = _invoice_category(invoice)
+    if category is None:
+        notes.add("Rechnungsart nicht eindeutig")
+    has_deposit = _invoice_has_deposit_items(invoice)
+    kind_label = _training_invoice_kind_label(
+        invoice, rel, entries_by_id, category, has_deposit,
+    )
+    net, vat, gross = _invoice_totals(invoice)
+    created_at = getattr(invoice, "created_at", None)
+    service_date = getattr(invoice, "service_date", None)
+    is_ambiguous = invoice_id in ambiguous_ids and invoice_id not in direct_invoice_ids
+    coverage_note = ""
+    if coverage_outside.get(invoice_id):
+        coverage_note = "Kursrechnung kann auch Sprünge außerhalb des Filters abdecken."
+    mixed_note = "Enthält weitere Rechnungspositionen." if mixed else ""
+    person = getattr(invoice, "person", None)
+    person_name = getattr(person, "full_name", "") if person else ""
+    invoice_number = _invoice_number_label(
+        getattr(invoice, "invoice_year", None),
+        getattr(invoice, "seq_number", None),
+        created_at,
+        getattr(invoice, "document_type", None),
+        getattr(invoice, "membership_year", None),
+        is_manual=bool(rel["course_item_ids"]),
+    )
+    invoice_sort = invoice_sort_value_from(
+        getattr(invoice, "invoice_year", None), getattr(invoice, "seq_number", None),
+    )
+    entry_ids = sorted(rel["entry_ids"])
+    course_codes = sorted(rel["course_codes"])
+    all_notes = sorted(notes)
+    if coverage_note:
+        all_notes.append(coverage_note)
+    if mixed_note:
+        all_notes.append(mixed_note)
+
+    return {
+        "invoice_id": invoice_id,
+        "row_type": "ambiguous_invoice" if is_ambiguous else "related_invoice",
+        "item_type": kind_label,
+        "invoice_kind": kind_label,
+        "status_code": kind_label,
+        "item_desc": "; ".join(all_notes),
+        "invoice_number": invoice_number,
+        "load_number": invoice_number,
+        "invoice_date": created_at,
+        "invoice_date_label": created_at.strftime("%d.%m.%Y") if created_at else "",
+        "load_date": created_at.strftime("%d.%m.%Y") if created_at else "",
+        "load_time": created_at.strftime("%H:%M") if created_at else "",
+        "service_date": service_date,
+        "service_date_label": service_date.strftime("%d.%m.%Y") if service_date else "",
+        "person": person_name,
+        "person_name": person_name,
+        "person_id": getattr(invoice, "person_id", None),
+        "net": net,
+        "vat": vat,
+        "gross": gross,
+        "price_net": net,
+        "price_vat": vat,
+        "price_gross": gross,
+        "vat_rate": "",
+        "invoice_status": _invoice_status_label(
+            getattr(invoice, "is_paid", False),
+            getattr(invoice, "payment_method", None),
+            getattr(invoice, "payment_state", None),
+        ),
+        "payment_method": _invoice_payment_split_label(
+            getattr(invoice, "payment_method", None),
+            getattr(invoice, "prepaid_voucher_amount", None),
+        ),
+        "invoice_year": getattr(invoice, "invoice_year", None) or "",
+        "invoice_seq": getattr(invoice, "seq_number", None) or "",
+        "invoice_sort": invoice_sort,
+        "assignment_status": "ambiguous" if is_ambiguous else "unique",
+        "assignment_note": "; ".join(sorted(notes)),
+        "mixed_note": mixed_note,
+        "coverage_note": coverage_note,
+        "entry_ids": entry_ids,
+        "entry_ids_csv": ",".join(str(eid) for eid in entry_ids),
+        "course_codes": course_codes,
+        "course_codes_csv": ",".join(course_codes),
+        "entry_id": "",
+        "load_id": "",
+    }
+
+
+def _build_training_invoice_rows(matched_load_entries):
+    (
+        relations, ambiguous_ids, entries_by_id, direct_invoice_ids,
+        direct_invoices_by_entry, coverage_outside,
+    ) = _training_invoice_relation_map(matched_load_entries)
+    if not relations:
+        return [], []
+
+    invoices = (
+        Invoice.query
+        .filter(
+            Invoice.id.in_(sorted(relations)),
+            Invoice.stage == "final",
+            Invoice.is_deleted.is_(False),
+        )
+        .options(
+            joinedload(Invoice.person),
+            selectinload(Invoice.items)
+            .selectinload(InvoiceItem.load_entry)
+            .selectinload(LoadEntry.load),
+        )
+        .all()
+    )
+    related_rows = []
+    ambiguous_rows = []
+    for invoice in invoices:
+        invoice_id = int(getattr(invoice, "id", 0) or 0)
+        row = _training_invoice_row(
+            invoice, relations[invoice_id], entries_by_id, ambiguous_ids,
+            direct_invoice_ids, direct_invoices_by_entry, coverage_outside,
+        )
+        if row["assignment_status"] == "ambiguous":
+            ambiguous_rows.append(row)
+        else:
+            related_rows.append(row)
+    sort_key = lambda row: (row["invoice_sort"] or 0, row["invoice_id"])
+    related_rows.sort(key=sort_key)
+    ambiguous_rows.sort(key=sort_key)
+    return related_rows, ambiguous_rows
+
+
 def _build_statistics_context(args):
+    training_mode = _training_statistics_filter_active(args)
     print_filter_summary: list[str] = []
 
     def _arg_checked(name: str, default: bool) -> bool:
@@ -4355,12 +5020,16 @@ def _build_statistics_context(args):
         .order_by(Person.last_name.asc(), Person.first_name.asc())
         .all()
     )
-    statuses = (
-        StatusDefinition.query
-        .filter(StatusDefinition.is_active.is_(True))
-        .order_by(StatusDefinition.sort_order.asc(), StatusDefinition.code.asc())
-        .all()
-    )
+    statuses = [
+        SimpleNamespace(
+            code=code,
+            label=STATISTICS_TRAINING_STATUS_LABELS.get(
+                code, status_display_label(code)
+            ),
+            sort_order=getattr(definition, "sort_order", 0),
+        )
+        for code, definition in _active_status_defs_canonical().items()
+    ]
     # Anzeigereihenfolge ausschließlich für /loads/statistics.
     # Die Datenbank und `sort_order` bleiben unverändert; nicht gelistete
     # Status behalten die bisherige DB-Reihenfolge (stabiler Sort) und landen
@@ -4378,6 +5047,7 @@ def _build_statistics_context(args):
     statuses = [
         s for s in statuses
         if (s.code or "").strip() not in STATISTICS_EXTRA_POSITION_STATUS_CODES
+        and s.code != "Schüler"  # Durch die eigene Gruppe ersetzt; Legacy-Parameter bleibt gültig.
     ]
 
     date_from = (args.get("from") or "").strip()
@@ -4417,7 +5087,12 @@ def _build_statistics_context(args):
         if selected_person:
             print_filter_summary.append(f"Person: {selected_person}")
 
-    selected_statuses = [s.code for s in statuses if s.code in args.getlist("status_code")]
+    selected_statuses = [s.label for s in statuses if s.code in args.getlist("status_code")]
+    selected_statuses.extend(
+        group["label"]
+        for token, group in STATISTICS_TRAINING_GROUPS.items()
+        if token in args.getlist("status_code")
+    )
     if selected_statuses:
         print_filter_summary.append(f"Status: {', '.join(selected_statuses)}")
 
@@ -4498,7 +5173,8 @@ def _build_statistics_context(args):
                 restrict_person_ids=qualifying_person_ids,
             )
 
-    manual_invoice_rows = _build_manual_invoice_item_rows(args)
+    # Im Ausbildungsmodus werden manuelle Finanzpositionen nicht als Sprünge gezählt.
+    manual_invoice_rows = [] if training_mode else _build_manual_invoice_item_rows(args)
     if selected_extra_types:
         # Bei aktivem Zusatzpositionsfilter (Orga/Schirmmiete) gehören manuelle
         # Rechnungen (Beiträge, Kurse, …) nicht zur Ergebnismenge – sie haben
@@ -4532,6 +5208,7 @@ def _build_statistics_context(args):
     status_counts: dict[str, int] = {}
     day_counts: dict[str, int] = {}
     per_load = {}
+    matched_load_entries = []
 
     for l in loads:
         if getattr(l, "fuel_required", False):
@@ -4549,6 +5226,7 @@ def _build_statistics_context(args):
             if not entry_matches(e):
                 continue
 
+            matched_load_entries.append((l, e))
             matched_count += 1
             total_entries += 1
 
@@ -4589,8 +5267,9 @@ def _build_statistics_context(args):
             "matched_payload": matched_payload,
         }
 
-    # Auch manuelle Rechnungspositionen als statistische Positionen zählen.
-    total_entries += manual_item_count
+    # Nur die allgemeine Statistik mischt weiterhin manuelle Finanzpositionen ein.
+    if not training_mode:
+        total_entries += manual_item_count
 
     # Gesamttotals (Sprünge + Schirmmiete + Orga) — nach der For-Schleife, wenn gross_sum_est befüllt ist
     gross_sum_jumps = gross_sum_est
@@ -4639,7 +5318,10 @@ def _build_statistics_context(args):
                 "status": (getattr(e, "status_code", "") or "").strip(),
                 "status_codes": [((getattr(e, "status_code", "") or "").strip())] if (getattr(e, "status_code", "") or "").strip() else [],
                 "payment_method": invoice_info_by_entry.get(int(getattr(e, "id", 0) or 0), {}).get("payment_method", ""),
+                "invoice_status": invoice_info_by_entry.get(int(getattr(e, "id", 0) or 0), {}).get("invoice_status", "offen"),
                 "invoice_number": invoice_info_by_entry.get(int(getattr(e, "id", 0) or 0), {}).get("invoice_number", _invoice_number_missing_label()),
+                "invoice_year": invoice_info_by_entry.get(int(getattr(e, "id", 0) or 0), {}).get("invoice_year", ""),
+                "invoice_seq": invoice_info_by_entry.get(int(getattr(e, "id", 0) or 0), {}).get("invoice_seq", ""),
                 "invoice_sort": invoice_info_by_entry.get(int(getattr(e, "id", 0) or 0), {}).get("invoice_sort", 0),
                 "height_m": getattr(e, "height_m", None),
                 "price_gross": gross,
@@ -4684,6 +5366,16 @@ def _build_statistics_context(args):
             if not sc_clean:
                 continue
             status_counts[sc_clean] = status_counts.get(sc_clean, 0) + 1
+
+    related_invoice_rows = []
+    ambiguous_invoice_rows = []
+    if training_mode:
+        # Bereich B verwendet exakt dieselbe Entry-Menge wie Bereich A.
+        related_invoice_rows, ambiguous_invoice_rows = _build_training_invoice_rows(
+            matched_load_entries,
+        )
+        # Verbindliche Identität zwischen Sprungliste und angezeigter Anzahl.
+        total_entries = len(matched_entries)
 
     day_series = sorted(day_counts.items(), key=lambda x: x[0])
     status_series = sorted(status_counts.items(), key=lambda x: (-x[1], x[0]))
@@ -4734,11 +5426,13 @@ def _build_statistics_context(args):
     report_period_is_filtered = period_value != "Alle Daten"
 
     return {
+        "training_mode": training_mode,
         "loads": loads,
         "airfields": airfields,
         "aircrafts": aircrafts,
         "persons": persons,
         "statuses": statuses,
+        "training_status_groups": STATISTICS_TRAINING_GROUPS,
         "selected_extra_types": selected_extra_types,
         "extra_position_no_results": extra_position_no_results,
         "extra_position_no_results_message": (
@@ -4764,6 +5458,8 @@ def _build_statistics_context(args):
         "max_status": max_status,
         "per_load": per_load,
         "matched_entries": matched_entries,
+        "related_invoice_rows": related_invoice_rows,
+        "ambiguous_invoice_rows": ambiguous_invoice_rows,
         "jumper_ranking": jumper_ranking,
         "extra_rental_items": extra_rental_items,
         "extra_rental_sum_net": extra_rental_sum_net,
@@ -4803,7 +5499,7 @@ def _build_statistics_context(args):
         ],
         "summary_tiles": [
             {"label": "Durchgeführte Loads", "value": total_loads},
-            {"label": "Positionen gesamt", "value": total_entries},
+            {"label": "Tatsächliche Sprünge" if training_mode else "Positionen gesamt", "value": total_entries},
             {"label": "Tank-Stops", "value": tank_loads},
             {"label": "Schirmmiete-Positionen", "value": gear_entries},
             {"label": "Brutto Sprünge", "value": _fmt_money_de(gross_sum_jumps)},
@@ -4829,9 +5525,7 @@ def statistics_report_pdf():
     compact_raw = (request.args.get("compact") or "").strip().lower()
     compact_mode = compact_raw in {"1", "true", "yes", "on", "kompakt"}
 
-    # Für finanzielle Kennzahlen exakt dieselbe Datenbasis wie Billing-Report verwenden.
-    from app.routes.billing import _build_invoice_list_context
-
+    training_mode = bool(context.get("training_mode"))
     billing_config = BillingConfig.query.first()
     static_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "static", "img"))
 
@@ -4848,11 +5542,15 @@ def statistics_report_pdf():
     if billing_period == "all" and (from_str or to_str):
         billing_period = "range"
 
-    billing_ctx = _build_invoice_list_context(
-        period=billing_period,
-        from_str=from_str,
-        to_str=to_str,
-    )
+    billing_ctx = {}
+    if not training_mode:
+        # Nur die allgemeine Statistik verwendet den bisherigen Billing-Zeitraum.
+        from app.routes.billing import _build_invoice_list_context
+        billing_ctx = _build_invoice_list_context(
+            period=billing_period,
+            from_str=from_str,
+            to_str=to_str,
+        )
 
     period_slug_map = {
         "all": "alle",
@@ -4878,9 +5576,8 @@ def statistics_report_pdf():
         f"{generated_at_local.strftime('%Y_%m_%d_%H_%M')}.pdf"
     )
 
-    # Rechnungs-Kennzahlen auf derselben Datenbasis wie die aktive Statistik
-    # (Zeitraum-/Status-/Personen-/Zusatzpositionsfilter).
-    billing_kpis = _statistics_filtered_invoice_kpis(context)
+    # Im Ausbildungsmodus gibt es bewusst keine gemeinsame Einnahmensumme.
+    billing_kpis = {} if training_mode else _statistics_filtered_invoice_kpis(context)
 
     context.update(
         billing_config=billing_config,
@@ -4943,6 +5640,14 @@ STATISTICS_EXPORT_HEADERS_DE = {
     "invoice_year": "Rechnungsjahr",
     "invoice_seq": "Rechnungsnummer",
     "invoice_number": "Rechnung (Anzeige)",
+    "invoice_id": "Rechnungs-ID",
+    "invoice_kind": "Rechnungsart",
+    "assignment_status": "Zuordnungsstatus",
+    "assignment_note": "Zuordnungshinweis",
+    "mixed_note": "Gemischhinweis",
+    "coverage_note": "Abdeckungshinweis",
+    "entry_ids_csv": "Sprung-Entry-IDs",
+    "course_codes_csv": "Kurscodes",
 
     "gross": "Brutto",
     "net": "Netto",
@@ -4954,7 +5659,12 @@ STATISTICS_EXPORT_HEADERS_DE = {
 @bp_load.route("/statistics/export.csv", endpoint="statistics_export_csv")
 def statistics_export_csv():
     args = request.args
-    loads = _build_stats_query(args).all()
+    statistics_context = (
+        _build_statistics_context(args)
+        if _training_statistics_filter_active(args) else None
+    )
+    training_mode = bool(statistics_context)
+    loads = statistics_context["loads"] if statistics_context else _build_stats_query(args).all()
 
     columns = [
         "row_type", "item_type", "item_desc",
@@ -4965,6 +5675,11 @@ def statistics_export_csv():
         "invoice_year", "invoice_seq", "invoice_number",
         "gross", "net", "vat", "vat_rate",
     ]
+    if training_mode:
+        columns.extend([
+            "invoice_id", "invoice_kind", "assignment_status", "assignment_note",
+            "mixed_note", "coverage_note", "entry_ids_csv", "course_codes_csv",
+        ])
 
     from io import StringIO, BytesIO
 
@@ -5000,7 +5715,7 @@ def statistics_export_csv():
     sum_vat = Decimal("0.00")
 
     # ✅ Datenzeilen
-    for row in _iter_export_rows(loads, args):
+    for row in _iter_export_rows(loads, args, context=statistics_context):
         out = dict(row)
 
         try:
@@ -5016,9 +5731,10 @@ def statistics_export_csv():
         except Exception:
             vat_d = Decimal("0.00")
 
-        sum_gross += gross_d
-        sum_net += net_d
-        sum_vat += vat_d
+        if not training_mode:
+            sum_gross += gross_d
+            sum_net += net_d
+            sum_vat += vat_d
 
         out["gross"] = _fmt_de_csv(gross_d)
         out["net"] = _fmt_de_csv(net_d)
@@ -5027,14 +5743,21 @@ def statistics_export_csv():
 
         writer.writerow(out)
 
-    writer.writerow({
-        "row_type": "summe",
-        "item_type": "Gesamtsumme",
-        "item_desc": "Summenzeile Export",
-        "gross": _fmt_de_csv(sum_gross),
-        "net": _fmt_de_csv(sum_net),
-        "vat": _fmt_de_csv(sum_vat),
-    })
+    if training_mode:
+        writer.writerow({
+            "row_type": "hint",
+            "item_type": "Hinweis",
+            "item_desc": "Keine gemeinsame Einnahmensumme im Ausbildungsmodus.",
+        })
+    else:
+        writer.writerow({
+            "row_type": "summe",
+            "item_type": "Gesamtsumme",
+            "item_desc": "Summenzeile Export",
+            "gross": _fmt_de_csv(sum_gross),
+            "net": _fmt_de_csv(sum_net),
+            "vat": _fmt_de_csv(sum_vat),
+        })
 
     # ✅ 2) Text → Bytes konvertieren
     output = BytesIO(text_buffer.getvalue().encode("utf-8"))
@@ -5052,7 +5775,12 @@ def statistics_export_csv():
 @bp_load.route("/statistics/export.xlsx", endpoint="statistics_export_xlsx")
 def statistics_export_xlsx():
     args = request.args
-    loads = _build_stats_query(args).all()
+    statistics_context = (
+        _build_statistics_context(args)
+        if _training_statistics_filter_active(args) else None
+    )
+    training_mode = bool(statistics_context)
+    loads = statistics_context["loads"] if statistics_context else _build_stats_query(args).all()
 
     try:
         from openpyxl import Workbook
@@ -5075,6 +5803,11 @@ def statistics_export_xlsx():
         "invoice_year", "invoice_seq", "invoice_number",
         "gross", "net", "vat", "vat_rate",
     ]
+    if training_mode:
+        columns.extend([
+            "entry_id", "invoice_id", "invoice_kind", "assignment_status", "assignment_note",
+            "mixed_note", "coverage_note", "entry_ids_csv", "course_codes_csv",
+        ])
 
     # Spaltenbreiten (in Excel-Einheiten ≈ Zeichenanzahl)
     COL_WIDTHS = {
@@ -5108,7 +5841,7 @@ def statistics_export_xlsx():
     # Spalten
     PRICE_COLS    = {"gross", "net", "vat"}
     VAT_RATE_COLS = {"vat_rate"}
-    INT_COLS      = {"load_id", "load_number", "person_id", "invoice_year", "invoice_seq"}
+    INT_COLS      = {"load_id", "load_number", "person_id", "entry_id", "invoice_id", "invoice_year", "invoice_seq"}
     # Höhenangaben: deutsche Tausendertrennung (z. B. "3.000 m") – nur Darstellung.
     HEIGHT_COLS   = {"height_m", "entry_height_m"}
     PERSON_NAME_COL_IDX = columns.index("person_name") + 1
@@ -5152,7 +5885,7 @@ def statistics_export_xlsx():
         cell.alignment = Alignment(horizontal="center", wrap_text=False)
 
     # Datenzeilen
-    for row in _iter_export_rows(loads, args):
+    for row in _iter_export_rows(loads, args, context=statistics_context):
         excel_row = []
         for c in columns:
             v = row.get(c, "")
@@ -5196,20 +5929,25 @@ def statistics_export_xlsx():
 
     if data_end_row >= data_start_row:
         total_row_idx = data_end_row + 1
-        ws.cell(row=total_row_idx, column=1, value="summe")
-        ws.cell(row=total_row_idx, column=2, value="Gesamtsumme")
+        if training_mode:
+            ws.cell(row=total_row_idx, column=1, value="hint")
+            ws.cell(row=total_row_idx, column=2, value="Hinweis")
+            ws.cell(row=total_row_idx, column=3, value="Keine gemeinsame Einnahmensumme im Ausbildungsmodus.")
+        else:
+            ws.cell(row=total_row_idx, column=1, value="summe")
+            ws.cell(row=total_row_idx, column=2, value="Gesamtsumme")
 
-        gross_col_idx = columns.index("gross") + 1
-        net_col_idx = columns.index("net") + 1
-        vat_col_idx = columns.index("vat") + 1
+            gross_col_idx = columns.index("gross") + 1
+            net_col_idx = columns.index("net") + 1
+            vat_col_idx = columns.index("vat") + 1
 
-        gross_col_letter = get_column_letter(gross_col_idx)
-        net_col_letter = get_column_letter(net_col_idx)
-        vat_col_letter = get_column_letter(vat_col_idx)
+            gross_col_letter = get_column_letter(gross_col_idx)
+            net_col_letter = get_column_letter(net_col_idx)
+            vat_col_letter = get_column_letter(vat_col_idx)
 
-        ws.cell(row=total_row_idx, column=gross_col_idx, value=f"=SUM({gross_col_letter}{data_start_row}:{gross_col_letter}{data_end_row})")
-        ws.cell(row=total_row_idx, column=net_col_idx, value=f"=SUM({net_col_letter}{data_start_row}:{net_col_letter}{data_end_row})")
-        ws.cell(row=total_row_idx, column=vat_col_idx, value=f"=SUM({vat_col_letter}{data_start_row}:{vat_col_letter}{data_end_row})")
+            ws.cell(row=total_row_idx, column=gross_col_idx, value=f"=SUM({gross_col_letter}{data_start_row}:{gross_col_letter}{data_end_row})")
+            ws.cell(row=total_row_idx, column=net_col_idx, value=f"=SUM({net_col_letter}{data_start_row}:{net_col_letter}{data_end_row})")
+            ws.cell(row=total_row_idx, column=vat_col_idx, value=f"=SUM({vat_col_letter}{data_start_row}:{vat_col_letter}{data_end_row})")
 
         total_fill = PatternFill("solid", fgColor="E2F0D9")
         for cell in ws[total_row_idx]:

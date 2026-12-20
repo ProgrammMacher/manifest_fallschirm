@@ -12,7 +12,8 @@ def app(tmp_path, monkeypatch):
     runtime_home = tmp_path / "runtime"
     runtime_home.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("MANIFEST_RUNTIME_HOME", str(runtime_home))
-    monkeypatch.delenv("MANIFEST_DB_PATH", raising=False)
+    monkeypatch.setenv("MANIFEST_DB_PATH", str(runtime_home / "manifest_test.db"))
+    monkeypatch.setenv("MANIFEST_AUTO_CREATE_DB", "1")
     monkeypatch.setenv("MANIFEST_ENV", "dev")
     from app import create_app
 

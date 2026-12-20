@@ -10,15 +10,17 @@ from types import SimpleNamespace
 
 import pytest
 
+import chrome_isolation
+
 
 ROOT = Path(__file__).resolve().parents[1]
-BROWSER = Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe")
+BROWSER = chrome_isolation.CHROME_EXECUTABLE
 
 
 @pytest.fixture(scope="module")
 def browser_results(tmp_path_factory):
-    if not BROWSER.is_file():
-        pytest.skip("Chrome is required for the browser characterization tests")
+    if BROWSER is None or not BROWSER.is_file():
+        pytest.skip("Chrome is required; configure MANIFEST_TEST_CHROME if needed")
     root = tmp_path_factory.mktemp("load_browser_reference")
     source = (ROOT / "app" / "static" / "load" / "load_editor.js").read_text(encoding="utf-8")
     marker = "  window.initLoadEditor = initEditorOnce;"

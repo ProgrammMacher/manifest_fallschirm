@@ -433,3 +433,56 @@ def test_route_blocks_exceeding_quota(app):
     with app.app_context():
         entries = LoadEntry.query.filter_by(person_id=student_id).all()
         assert len(entries) == 1  # keine neue Teiländerung im bearbeiteten Load
+
+
+def test_acceptance_course_soft_delete_below_consumed_quota(app):
+    """Dokumentiert den bestehenden Übergang bei Entitlement < Verbrauch."""
+    from app import db
+    from app.models.invoice import Invoice
+    from app.models.load_entry import LoadEntry
+    from app.routes.billing import _finalize_invoice_for_billing
+    from app.services.jump_balance import (
+        classic_status_course_map, classic_status_is_available, get_course_quotas,
+    )
+
+    person_id = _person(app, "Kurs", "Storno")
+    invoice_id = _course_invoice(app, person_id, "course_ek1")
+    with app.app_context():
+        invoice = db.session.get(Invoice, invoice_id)
+        _finalize_invoice_for_billing(invoice)
+        db.session.commit()
+        assert invoice.stage == "final"
+        assert invoice.seq_number is not None
+
+    first_entry_id = _entry(app, person_id, "Schüler Ek 1")
+    second_entry_id = _entry(app, person_id, "Schüler Ek 1")
+    assert _quota(app, person_id, "course_ek1") == (1, 2, 0, False, True)
+
+    response = _client(app).post(
+        f"/billing/invoice/{invoice_id}/soft_delete", data={}, follow_redirects=False,
+    )
+    assert response.status_code == 302
+    with app.app_context():
+        invoice = db.session.get(Invoice, invoice_id)
+        assert invoice.is_deleted is True
+        assert invoice.deleted_at is not None
+        assert LoadEntry.query.filter(
+            LoadEntry.id.in_([first_entry_id, second_entry_id])
+        ).count() == 2
+
+    # Entitlement 0, Verbrauch 2, Rest 0: kein negativer Restwert.
+    assert _quota(app, person_id, "course_ek1") == (0, 2, 0, False, True)
+    with app.app_context():
+        quotas = get_course_quotas(person_id)
+        status_map = classic_status_course_map()
+        assert classic_status_is_available(quotas, "Schüler Ek 1", status_map) is False
+        # Bestehende Normal-Schülerregel nach Entfall aller Kursentitlements dokumentieren.
+        assert classic_status_is_available(quotas, "Schüler", status_map) is True
+
+    status = "Schüler Ek 1"
+    existing = [(1, person_id, status), (2, person_id, status)]
+    # Unveränderte historische Einträge bleiben speicherbar.
+    assert _validate(app, existing, existing) is None
+    # Eine zusätzliche Erhöhung wird serverseitig blockiert.
+    message = _validate(app, existing, existing + [(3, person_id, status)])
+    assert message

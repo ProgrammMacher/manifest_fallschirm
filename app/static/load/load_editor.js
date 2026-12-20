@@ -272,12 +272,15 @@ function elAffConfirm(seat) { return qs(`#seat_${seat}_aff_confirm`); }
 function elStudentConfirm(seat) { return qs(`#seat_${seat}_student_confirm`); }
 function elStatusHints(seat) { return qs(`#seat_${seat}_status_hints`); }
 function elAffRepeatWrapper(seat) { return qs(`#seat_${seat}_aff_repeat_wrapper`); }
+function currentSubmitVersion() {
+  return safeStr(getLastSubmitMs(safeStr(getLoadIdFromFormAction())));
+}
 const affQuotaCache = new Map();
 const courseQuotaDetailCache = new Map();
 async function fetchCourseQuotaDetail(personId, heightM, pricingModelId) {
   const pid = safeStr(personId);
   if (!pid) return null;
-  const key = `${pid}|${safeStr(heightM) || "none"}|${safeStr(pricingModelId) || "none"}`;
+  const key = `${pid}|${safeStr(heightM) || "none"}|${safeStr(pricingModelId) || "none"}|${currentSubmitVersion() || "none"}`;
   if (courseQuotaDetailCache.has(key)) return courseQuotaDetailCache.get(key);
   const params = new URLSearchParams({ person_id: pid });
   if (safeStr(heightM)) params.set("height_m", safeStr(heightM));
@@ -295,18 +298,434 @@ async function fetchCourseQuotaDetail(personId, heightM, pricingModelId) {
 async function fetchAffQuota(personId) {
   const pid = safeStr(personId);
   if (!pid) return null;
-  if (affQuotaCache.has(pid)) return affQuotaCache.get(pid);
+  const key = `${pid}|${currentSubmitVersion() || "none"}`;
+  if (affQuotaCache.has(key)) return affQuotaCache.get(key);
   try {
     const res = await fetch(`/loads/api/aff/quota?person_id=${encodeURIComponent(pid)}`);
     if (!res.ok) return null;
     const data = await res.json();
-    affQuotaCache.set(pid, data);
+    affQuotaCache.set(key, data);
     return data;
   } catch (_) {
     return null;
   }
 }
-async function syncAffRepeatUi(seat, keepChecked = true) {
+const trainingPreselectionRequests = new Map();
+
+function trainingPricingModelId() {
+  try {
+    const cfg = document.getElementById("load-editor-config");
+    return cfg ? safeStr(cfg.getAttribute("data-pricing-model-id")) : "";
+  } catch (_) {
+    return "";
+  }
+}
+
+function trainingOtherEntriesSignature(seat) {
+  return JSON.stringify(
+    collectEntriesFromDom()
+      .filter((entry) => entry.seat !== safeInt(seat, 0))
+      .map((entry) => ({
+        seat: entry.seat,
+        personId: safeStr(entry.personId),
+        status: safeStr(entry.status),
+        height: safeInt(entry.height, 0),
+      }))
+  );
+}
+
+function trainingContextSnapshot(seat) {
+  const seatNo = safeInt(seat, 0);
+  const select = elStatus(seatNo);
+  const person = elPersonId(seatNo);
+  const height = elHeight(seatNo);
+  const form = getSaveForm();
+  return {
+    seat: seatNo,
+    loadId: safeStr(getLoadIdFromFormAction()),
+    formAction: safeStr(form?.getAttribute("action")),
+    personId: safeStr(person?.value),
+    heightM: safeStr(height?.value),
+    loadHeight: safeStr(elLoadHeight()?.value),
+    pricingModelId: trainingPricingModelId(),
+    submitMs: getLastSubmitMs(safeStr(getLoadIdFromFormAction())),
+    capturedAt: nowMs(),
+    savedStatus: safeStr(select?.dataset.savedStatus),
+    personInitial: safeStr(person?.dataset.initial),
+    serverHeight: safeStr(height?.dataset.serverHeight),
+    manualStatus: safeStr(select?.value),
+    manualSelected: select?.dataset.userSelected === "1",
+    autoSelected: select?.dataset.autoSelected === "1",
+    otherEntries: trainingOtherEntriesSignature(seatNo),
+  };
+}
+
+function captureTrainingPreselectionContext(seat) {
+  const context = trainingContextSnapshot(seat);
+  const requestId = (trainingPreselectionRequests.get(context.seat) || 0) + 1;
+  trainingPreselectionRequests.set(context.seat, requestId);
+  context.requestId = requestId;
+  return context;
+}
+
+function trainingContextIsCurrent(context) {
+  if (!context || trainingPreselectionRequests.get(context.seat) !== context.requestId) {
+    return false;
+  }
+  const row = qs(`tr.seat-row[data-seat="${context.seat}"]`);
+  if (!row || row.isConnected === false) return false;
+  const current = trainingContextSnapshot(context.seat);
+  if (current.submitMs !== context.submitMs) return false;
+  // Auch ein Submit in derselben Millisekunde wie die Kontext-Erfassung
+  // macht die ausstehende Empfehlung konservativ ungültig.
+  if (current.submitMs && current.submitMs >= context.capturedAt) return false;
+  return [
+    "loadId", "formAction", "personId", "heightM", "loadHeight",
+    "pricingModelId", "submitMs", "savedStatus", "personInitial", "serverHeight", "otherEntries",
+  ].every((key) => current[key] === context[key]);
+}
+
+function trainingSeatEligibleForPreference(context) {
+  if (!context || !context.loadId || !context.personId || !context.heightM || !context.pricingModelId) {
+    return false;
+  }
+  // Diese Marker identifizieren einen bereits serverseitig gespeicherten Sitz.
+  if (context.savedStatus || context.personInitial || context.serverHeight) return false;
+  const select = elStatus(context.seat);
+  const input = elPersonInput(context.seat);
+  const height = elHeight(context.seat);
+  return !!(
+    select && !select.disabled && input && !input.disabled && height && !height.disabled
+  );
+}
+
+function trainingManualStatusProtected(context) {
+  const select = elStatus(context.seat);
+  if (!select || select.disabled || select.dataset.userSelected === "1") return true;
+  if (context.manualSelected) return true;
+  if (context.manualStatus && !context.autoSelected) return true;
+  const current = safeStr(select.value);
+  return !!current && select.dataset.autoSelected !== "1";
+}
+
+function trainingRuleEntries(context, candidate = "") {
+  const entries = collectEntriesFromDom()
+    .filter((entry) => entry.seat !== context.seat)
+    .map((entry) => ({
+      seat: entry.seat,
+      person_id: safeInt(entry.personId, 0),
+      status: safeStr(entry.status),
+    }));
+  if (candidate) {
+    entries.push({
+      seat: context.seat,
+      person_id: safeInt(context.personId, 0),
+      status: candidate,
+    });
+  }
+  return entries;
+}
+
+async function requestTrainingRuleValidation(loadId, entries) {
+  try {
+    const response = await fetch(`/loads/api/${encodeURIComponent(loadId)}/rule-validation`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ entries, legacy: false }),
+    });
+    if (!response.ok) return null;
+    const data = await response.json();
+    return data && Array.isArray(data.violations) ? data : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function trainingViolationSignature(violation) {
+  return JSON.stringify({
+    code: safeStr(violation?.code),
+    message: safeStr(violation?.message),
+    severity: safeStr(violation?.severity),
+    seats: (violation?.seat_numbers || []).map((value) => safeInt(value, 0)).sort((a, b) => a - b),
+    people: (violation?.person_ids || []).map((value) => safeInt(value, 0)).sort((a, b) => a - b),
+    blocks: (violation?.block_ids || []).map(safeStr).sort(),
+  });
+}
+
+function trainingNewViolations(baseline, candidate) {
+  const existing = new Set((baseline || []).map(trainingViolationSignature));
+  return (candidate || []).filter((violation) => !existing.has(trainingViolationSignature(violation)));
+}
+
+async function checkTrainingCandidateLoadRules(context, candidate, baselinePromise) {
+  const baseline = await baselinePromise;
+  if (!trainingContextIsCurrent(context) || !baseline) return null;
+  const result = await requestTrainingRuleValidation(
+    context.loadId,
+    trainingRuleEntries(context, candidate)
+  );
+  if (!trainingContextIsCurrent(context) || !result) return null;
+  const violations = trainingNewViolations(baseline.violations, result.violations);
+  return { allowed: violations.length === 0, violations };
+}
+
+function trainingStatusLabel(code, rows) {
+  const found = (rows || []).find((row) => safeStr(row?.code) === safeStr(code));
+  return safeStr(found?.label) || safeStr(code);
+}
+
+function setTrainingPreselectionHint(seat, hint) {
+  const select = elStatus(seat);
+  const container = elStatusHints(seat);
+  if (!select) return;
+  const previous = safeStr(select.dataset.trainingPreselectionHint);
+  const next = safeStr(hint);
+  if (container) {
+    let base = safeStr(container.textContent);
+    if (previous && base === previous) base = "";
+    else if (previous && base.endsWith(previous)) {
+      base = base.slice(0, -previous.length).replace(/[ •]+$/, "");
+    }
+    container.textContent = [base, next].filter(Boolean).join(" • ");
+  }
+  select.dataset.trainingPreselectionHint = next;
+}
+
+function trainingPreferenceKey(context) {
+  return [context.loadId, context.personId, context.heightM, context.pricingModelId].join("|");
+}
+
+function applyTrainingPreferredOption(select) {
+  const code = safeStr(select?.dataset.trainingPreferredStatus);
+  const key = safeStr(select?.dataset.trainingPreferredKey);
+  if (!select || !code || !key) return;
+  const seat = seatFromId(select.id, "status_code");
+  if (!seat || key !== trainingPreferenceKey(trainingContextSnapshot(seat))) return;
+  const placeholder = select.options[0];
+  const preferred = Array.from(select.options).find((option) => safeStr(option.value) === code);
+  if (placeholder && preferred && preferred !== placeholder.nextSibling) {
+    const selectedValue = select.value;
+    select.insertBefore(preferred, placeholder.nextSibling);
+    select.value = selectedValue;
+  }
+}
+
+function finishTrainingPreselection(context, { candidate = "", preferred = "", hint = "", clearAuto = false } = {}) {
+  if (!trainingContextIsCurrent(context)) return;
+  const select = elStatus(context.seat);
+  if (!select) return;
+  const manualProtected = trainingManualStatusProtected(context);
+  const option = (code) => Array.from(select.options).find((item) => safeStr(item.value) === safeStr(code));
+  if (candidate && !option(candidate)) return;
+
+  // Bei manuellen Werten ist nur die Optionsreihenfolge erlaubt, niemals der Wert.
+  if (!manualProtected) {
+    if (candidate) {
+      select.value = candidate;
+      select.dataset.autoSelected = "1";
+      select.dataset.userSelected = "";
+    } else if (clearAuto && select.dataset.autoSelected === "1") {
+      select.value = "";
+      delete select.dataset.autoSelected;
+    }
+    select.dataset.prevValue = safeStr(select.value);
+  }
+
+  if (preferred) {
+    select.dataset.trainingPreferredStatus = preferred;
+    select.dataset.trainingPreferredKey = trainingPreferenceKey(context);
+  } else {
+    delete select.dataset.trainingPreferredStatus;
+    delete select.dataset.trainingPreferredKey;
+  }
+  applyTrainingPreferredOption(select);
+  setTrainingPreselectionHint(context.seat, hint);
+}
+
+async function applyTrainingStatusPreselection(seat, context, person) {
+  if (!trainingSeatEligibleForPreference(context)) return;
+  const p = person || await getPerson(context.personId);
+  if (!trainingContextIsCurrent(context) || !p || !(p.is_student || p.is_aff_student)) return;
+
+  const rows = await loadSeatStatusList(seat, context.personId, p, context.heightM);
+  if (!trainingContextIsCurrent(context)) return;
+  const courseQuota = await fetchCourseQuotaDetail(
+    context.personId,
+    context.heightM,
+    context.pricingModelId
+  );
+  const affQuota = p.is_aff_student ? await fetchAffQuota(context.personId) : null;
+  if (!trainingContextIsCurrent(context)) return;
+
+  const failureHint = "Automatische Vorauswahl nicht möglich: Kurs- oder Load-Regeldaten konnten nicht vollständig geprüft werden.";
+  if (
+    !Array.isArray(rows) || !courseQuota ||
+    !Array.isArray(courseQuota.preselection_candidates) ||
+    (p.is_aff_student && (
+      !affQuota || !Object.prototype.hasOwnProperty.call(affQuota, "next_regular_status")
+    ))
+  ) {
+    finishTrainingPreselection(context, { hint: failureHint });
+    return;
+  }
+
+  const rawClassicCandidates = courseQuota.preselection_candidates.map(safeStr).filter(Boolean);
+  const classicQuotaByStatus = new Map(
+    (courseQuota.quotas || [])
+      .map((item) => [safeStr(item.status_code), item])
+      .filter(([code]) => !!code)
+  );
+  const classicMetadataConsistent = (
+    rawClassicCandidates.every((code) => {
+      if (code === "Schüler") return true;
+      const item = classicQuotaByStatus.get(code);
+      return !!item && Number(item.remaining || 0) > 0;
+    }) &&
+    !(rawClassicCandidates.includes("Schüler") &&
+      courseQuota.has_any_course === true && courseQuota.all_exhausted === false) &&
+    !(Array.isArray(courseQuota.open_codes) && courseQuota.open_codes.length > 0 &&
+      rawClassicCandidates.length === 0)
+  );
+  const affCandidate = p.is_aff_student ? safeStr(affQuota.next_regular_status) : "";
+  const affCourseOpen = p.is_aff_student &&
+    affQuota?.has_invoice === true &&
+    Number(affQuota.total_remaining || 0) > 0;
+  const affMetadataConsistent = !p.is_aff_student || (
+    (!affCandidate || AFF_STUDENT_STATUSES.includes(affCandidate)) &&
+    (!affCandidate || affQuota.has_invoice === true) &&
+    (!affCandidate || Number(affQuota.total_remaining || 0) > 0) &&
+    (!(affQuota.regular_completed === true) || !affCandidate) &&
+    (!affCourseOpen || !!affCandidate)
+  );
+  if (!classicMetadataConsistent || !affMetadataConsistent) {
+    finishTrainingPreselection(context, { hint: failureHint });
+    return;
+  }
+
+  const select = elStatus(seat);
+  if (!select) return;
+  const optionCodes = new Set(
+    Array.from(select.options).map((option) => safeStr(option.value)).filter(Boolean)
+  );
+  const allowed = allowedStatusesForPerson(p, rows);
+  const eligible = new Set(allowed.filter((code) =>
+    optionCodes.has(code) &&
+    personAllowedForStatus(p, code) &&
+    isStatusAllowedInAuffuellerContext(seat, code)
+  ));
+  const classicCandidates = Array.from(new Set(
+    rawClassicCandidates.filter((code) => eligible.has(code))
+  ));
+  const affEligible = !!affCandidate && eligible.has(affCandidate);
+
+  let baselinePromise = null;
+  const checkLoadRules = (candidate) => {
+    if (!baselinePromise) {
+      baselinePromise = requestTrainingRuleValidation(
+        context.loadId,
+        trainingRuleEntries(context)
+      );
+    }
+    return checkTrainingCandidateLoadRules(context, candidate, baselinePromise);
+  };
+
+  let selected = "";
+  let preferred = "";
+  let rejection = "";
+  let teacherHint = "";
+  if (affEligible) {
+    const result = await checkLoadRules(affCandidate);
+    if (!trainingContextIsCurrent(context)) return;
+    if (!result) {
+      finishTrainingPreselection(context, { hint: failureHint });
+      return;
+    }
+    const violations = result.violations || [];
+    const hasTeacherShortage = violations.some((item) =>
+      item.code === "aff2_missing_teachers" || item.code === "aff_teachers_insufficient"
+    );
+    // Fehlende AFF-Lehrer sind ein Hinweis zur Vorauswahl, kein Grund für
+    // einen Fallback auf normalen Schüler. Die Save-Validierung bleibt hart.
+    // aff_assignment_invalid darf nur zusammen mit einem Lehrermangel als
+    // begleitender Hinweis behandelt werden; allein ist er ein harter Verstoß.
+    const hardViolations = violations.filter((item) => {
+      if (item.code === "aff2_missing_teachers" || item.code === "aff_teachers_insufficient") {
+        return false;
+      }
+      if (item.code === "aff_assignment_invalid" && hasTeacherShortage) return false;
+      return true;
+    });
+    const messages = violations.map((item) => safeStr(item.message)).filter(Boolean);
+    if (!hardViolations.length) {
+      selected = affCandidate;
+      preferred = affCandidate;
+      if (hasTeacherShortage) {
+        const requirement = affCandidate === "Schueler-Aff-2"
+          ? "Für diesen AFF-2-Sprung werden zwei AFF-Lehrer benötigt."
+          : "Für diesen AFF-1-Sprung wird ein AFF-Lehrer benötigt.";
+        teacherHint = [requirement, ...messages, "Bitte Lehrer ergänzen; die Speichervalidierung bleibt verbindlich."]
+          .filter(Boolean).join(" ");
+      }
+    } else {
+      rejection = messages.join(" ");
+    }
+  } else if (affCourseOpen) {
+    rejection = `Der nächste reguläre AFF-Status (${affCandidate}) ist für die aktuelle Person, Höhe oder Load-Konstellation nicht zulässig.`;
+  }
+
+  // Bei offenem AFF-Kontingent gibt es keinen automatischen klassischen
+  // Rückfall. Andere zulässige Kursstatus bleiben im Dropdown auswählbar.
+  // Ohne offenes AFF-Kontingent bleibt die bisherige klassische Logik gleich.
+  if (!selected && !affCourseOpen && classicCandidates.length === 1) {
+    const candidate = classicCandidates[0];
+    const result = await checkLoadRules(candidate);
+    if (!trainingContextIsCurrent(context)) return;
+    if (!result) {
+      finishTrainingPreselection(context, { hint: failureHint });
+      return;
+    }
+    if (result.allowed) selected = candidate;
+    else rejection = result.violations.map((item) => safeStr(item.message)).filter(Boolean).join(" ");
+  }
+
+  const classicLabels = classicCandidates.map((code) => {
+    const item = (courseQuota.quotas || []).find((quota) => safeStr(quota.status_code) === code);
+    const label = safeStr(item?.status_label) || trainingStatusLabel(code, rows);
+    return item ? `${label} (${safeInt(item.remaining, 0)} offen)` : label;
+  });
+  const allLabels = affEligible
+    ? [`${trainingStatusLabel(affCandidate, rows)} (AFF)`, ...classicLabels]
+    : classicLabels;
+  let hint = "";
+  if (selected && preferred) {
+    const preferenceHint = allLabels.length > 1
+      ? `Bevorzugt: ${trainingStatusLabel(preferred, rows)}. Offene Kursmöglichkeiten: ${allLabels.join(", ")}.`
+      : "";
+    hint = [preferenceHint, teacherHint].filter(Boolean).join(" ");
+  } else if (affCourseOpen) {
+    hint = [
+      rejection
+        ? `Keine automatische AFF-Vorauswahl: ${rejection}`
+        : "Keine automatische AFF-Vorauswahl für die aktuelle Person, Höhe und Load-Konstellation.",
+      allLabels.length ? `Offene Kursmöglichkeiten: ${allLabels.join(", ")}.` : "",
+    ].filter(Boolean).join(" ");
+  } else if (classicCandidates.length > 1) {
+    hint = `Offene Kursmöglichkeiten: ${allLabels.join(", ")}. Bitte Status manuell wählen.`;
+  } else if (rejection) {
+    hint = `Keine automatische Vorauswahl: ${rejection}`;
+  } else if (!selected) {
+    hint = "Keine eindeutige zulässige Kursvorauswahl für die aktuelle Person, Höhe und Load-Konstellation.";
+  }
+
+  finishTrainingPreselection(context, {
+    candidate: selected,
+    preferred,
+    hint,
+    clearAuto: !selected,
+  });
+}
+
+async function syncAffRepeatUi(seat, keepChecked = true, expectedContext = null) {
   const select = elStatus(seat);
   const checkbox = elAffRepeat(seat);
   const wrapper = elAffRepeatWrapper(seat);
@@ -317,8 +736,8 @@ async function syncAffRepeatUi(seat, keepChecked = true) {
   const savedRepeat =
     safeStr(checkbox.dataset.initial) === "1" &&
     (!pidInitial || pidInitial === pid);
-  // Personenwechsel: gespeicherte Wiederholung nicht auf neue Person übertragen.
-  if (pidInitial && pid !== pidInitial && safeStr(checkbox.dataset.initial) === "1") {
+  // Ohne neuen Kontext bleibt die bisherige Reihenfolge unverändert.
+  if (!expectedContext && pidInitial && pid !== pidInitial && safeStr(checkbox.dataset.initial) === "1") {
     if (safeStr(checkbox.dataset.affInitialConsumed) !== "1") {
       checkbox.checked = false;
       checkbox.dataset.affInitialConsumed = "1";
@@ -328,7 +747,19 @@ async function syncAffRepeatUi(seat, keepChecked = true) {
   let available = false;
   if (isAff && pid) {
     const quota = await fetchAffQuota(pid);
+    if (expectedContext && !trainingContextIsCurrent(expectedContext)) return;
     available = !!(quota && quota.repeat_allowed);
+  }
+  if (expectedContext && !trainingContextIsCurrent(expectedContext)) return;
+
+  // Alle DOM-Änderungen erfolgen erst nach der Kontextprüfung.
+  // Personenwechsel: gespeicherte Wiederholung nicht auf neue Person übertragen.
+  if (expectedContext && pidInitial && pid !== pidInitial && safeStr(checkbox.dataset.initial) === "1") {
+    if (safeStr(checkbox.dataset.affInitialConsumed) !== "1") {
+      checkbox.checked = false;
+      checkbox.dataset.affInitialConsumed = "1";
+      checkbox.dataset.initialApplied = "1";
+    }
   }
   if (savedRepeat && !available) {
     // Ohne Kurs/vorherigen regulären Sprung nicht anbieten, aber gespeicherte
@@ -358,31 +789,67 @@ const CLASSIC_UI_STATUSES = [
   "Schüler Ergänz 4",
   "Schüler GK 6",
 ];
-async function updateClassicStatusHints(seat) {
+async function updateClassicStatusHints(seat, expectedContext = null) {
   const container = elStatusHints(seat);
   if (!container) return;
   const select = elStatus(seat);
   const pid = safeStr(elPersonId(seat)?.value);
   const heightM = safeStr(elHeight(seat)?.value);
   const status = safeStr(select?.value);
-  if (!select || !pid || !heightM || (status && !CLASSIC_UI_STATUSES.includes(status))) {
-    container.textContent = "";
+  const trainingHint = safeStr(select?.dataset.trainingPreselectionHint);
+  const isAffStatus = AFF_STUDENT_STATUSES.includes(status);
+  if (!select || !pid || !heightM || (status && !CLASSIC_UI_STATUSES.includes(status) && !isAffStatus)) {
+    if (expectedContext && !trainingContextIsCurrent(expectedContext)) return;
+    if (trainingHint) setTrainingPreselectionHint(seat, trainingHint);
+    else container.textContent = "";
     return;
   }
+
+  if (isAffStatus) {
+    const quota = await fetchAffQuota(pid);
+    if (expectedContext && !trainingContextIsCurrent(expectedContext)) return;
+    const messages = [];
+    const isAff2 = status === "Schueler-Aff-2";
+    const requirement = isAff2
+      ? "AFF-2: zwei AFF-Lehrer erforderlich."
+      : "AFF-1: ein AFF-Lehrer erforderlich.";
+    const trainingHasRequirement = isAff2
+      ? trainingHint.includes("zwei AFF-Lehrer")
+      : /ein(?:en)? AFF-Lehrer/.test(trainingHint);
+    const hasValue = (value) => value !== undefined && value !== null;
+    const hasOverview = quota && quota.has_invoice === true && Number(quota.entitlement || 0) > 0 &&
+      ["entitlement", "total_remaining", "regular_2", "regular_1", "phase2_capacity", "phase1_capacity"]
+        .every((field) => hasValue(quota[field]));
+    if (hasOverview) {
+      // total_remaining stammt aus get_aff_quota und berücksichtigt nur reguläre
+      // Kurssprünge; Wiederholungen und Einzelsprünge bleiben dadurch außen vor.
+      const totalConsumed = Number(quota.entitlement) - Number(quota.total_remaining);
+      messages.push(`AFF: ${totalConsumed}/${safeInt(quota.entitlement, 0)} | AFF-2: ${safeInt(quota.regular_2, 0)}/${safeInt(quota.phase2_capacity, 0)} | AFF-1: ${safeInt(quota.regular_1, 0)}/${safeInt(quota.phase1_capacity, 0)}`);
+    }
+    if (!trainingHasRequirement) messages.push(requirement);
+    if (trainingHint && !messages.includes(trainingHint)) messages.push(trainingHint);
+    if (expectedContext && !trainingContextIsCurrent(expectedContext)) return;
+    container.textContent = messages.join(" • ");
+    return;
+  }
+
   let pricingModelId = "";
   try {
     const cfg = document.getElementById("load-editor-config");
     pricingModelId = cfg ? safeStr(cfg.getAttribute("data-pricing-model-id")) : "";
   } catch (_) { pricingModelId = ""; }
   const quota = await fetchCourseQuotaDetail(pid, heightM, pricingModelId);
-  if (!quota) return;
+  if (expectedContext && !trainingContextIsCurrent(expectedContext)) return;
+  if (!quota) {
+    container.textContent = trainingHint;
+    return;
+  }
   const messages = [];
-  for (const item of (quota.quotas || [])) {
-    if (!item.has_invoice) continue;
+  const item = (quota.quotas || []).find((entry) => safeStr(entry.status_code) === status);
+  if (item && item.has_invoice) {
     const label = item.status_label || item.name || item.code;
-    if (Number(item.remaining || 0) <= 0) {
-      messages.push(`Das Sprungkontingent für ${item.name} ist bereits verbraucht.`);
-    } else if (item.height_allowed === false) {
+    messages.push(`${safeInt(item.consumed, 0)} von ${safeInt(item.entitlement, 0)} verbraucht`);
+    if (item.height_allowed === false) {
       messages.push(
         `${label}: Absprunghöhe ${heightM} m ist laut Preismatrix nicht zulässig.`
       );
@@ -392,6 +859,8 @@ async function updateClassicStatusHints(seat) {
       );
     }
   }
+  if (trainingHint && !messages.includes(trainingHint)) messages.push(trainingHint);
+  if (expectedContext && !trainingContextIsCurrent(expectedContext)) return;
   container.textContent = messages.join(" • ");
 }
 
@@ -803,6 +1272,7 @@ function elValidityHints(seat) { return qs(`#seat_${seat}_validity_hints`); }
     if (selectedSpecialStatus) {
       selectEl.value = pricingSpecialStatusValue(selectedSpecialStatus.id);
     }
+    applyTrainingPreferredOption(selectEl);
   }
 
   function setPricingSpecialStatusSelection(selectEl, specialStatusId) {
@@ -900,7 +1370,7 @@ function elValidityHints(seat) { return qs(`#seat_${seat}_validity_hints`); }
         ? safeStr(statusSelect.dataset.savedStatus)
         : "";
 
-    const cacheKey = `${slot || "any"}|${pid || "none"}|${seatHeight || "none"}|${savedStatus || "none"}`;
+    const cacheKey = `${slot || "any"}|${pid || "none"}|${seatHeight || "none"}|${savedStatus || "none"}|${pricingModelId || "none"}|${currentSubmitVersion() || "none"}`;
     if (seatStatusListCache[cacheKey]) {
       return seatStatusListCache[cacheKey].slice();
     }
@@ -1413,7 +1883,7 @@ function elValidityHints(seat) { return qs(`#seat_${seat}_validity_hints`); }
 const seatHeightListCache = Object.create(null);
 
 async function loadAllowedHeightsForStatus(statusCode, specialStatusId, pricingModelId) {
-  const cacheKey = `${pricingModelId || "none"}|${statusCode || ("sp:" + (specialStatusId || ""))}`;
+  const cacheKey = `${pricingModelId || "none"}|${statusCode || ("sp:" + (specialStatusId || ""))}|${currentSubmitVersion() || "none"}`;
   if (cacheKey in seatHeightListCache) {
     return seatHeightListCache[cacheKey];
   }
@@ -1511,7 +1981,7 @@ async function applyHeightFilterForSeat(seat) {
 // - Bei direkter User-Aktion bleibt der Alert erhalten.
 // Steuerung über: window.__manifestSilentStatusRefresh === true
 // ============================================================
-async function applyStatusFilterForSeat(seat) {
+async function applyStatusFilterForSeat(seat, trainingContext = null) {
   const sel = elStatus(seat);
   if (!sel) return;
 
@@ -1519,6 +1989,7 @@ async function applyStatusFilterForSeat(seat) {
   const silent = !!window.__manifestSilentStatusRefresh;
   const pid = safeStr(elPersonId(seat)?.value);
   const p = pid ? await getPerson(pid) : null;
+  if (trainingContext && !trainingContextIsCurrent(trainingContext)) return;
 
   // Höhe nur dann als Statusfilter nutzen, wenn sie bewusst vom Benutzer gewählt
   // wurde. Sonst wäre "Status zuerst" (Variante C) blockiert: die Default-Höhe
@@ -1528,6 +1999,7 @@ async function applyStatusFilterForSeat(seat) {
   const seatHeightVal = heightUserChosen ? safeStr(hselForFilter?.value) : "";
 
   const seatStatusList = await loadSeatStatusList(seat, pid, p, seatHeightVal);
+  if (trainingContext && !trainingContextIsCurrent(trainingContext)) return;
   // Bei bewusst gewählter Höhe: kein Rückfall auf die ungefilterte globale Liste,
   // sonst erscheinen für diese Höhe unzulässige (NZ) Status.
   const sourceStatuses = seatHeightVal
@@ -1564,6 +2036,7 @@ async function applyStatusFilterForSeat(seat) {
     allowed = [...allowed, before];
   }
 
+  if (trainingContext && !trainingContextIsCurrent(trainingContext)) return;
   populateStatusSelect(sel, allowed, sourceStatuses);
 
   const selectedSpecialStatus = pricingSpecialStatusList.find(
@@ -1572,8 +2045,9 @@ async function applyStatusFilterForSeat(seat) {
   if (selectedSpecialStatus) {
     sel.value = pricingSpecialStatusValue(selectedSpecialStatus.id);
     sel.dataset.prevValue = safeStr(sel.value);
-    await syncAffRepeatUi(seat, true);
-    await updateClassicStatusHints(seat);
+    await syncAffRepeatUi(seat, true, trainingContext);
+    if (trainingContext && !trainingContextIsCurrent(trainingContext)) return;
+    await updateClassicStatusHints(seat, trainingContext);
     return;
   }
 
@@ -1599,8 +2073,15 @@ async function applyStatusFilterForSeat(seat) {
       sel.dataset.prevValue = "";
     }
   }
-  await syncAffRepeatUi(seat, true);
-  await updateClassicStatusHints(seat);
+  if (trainingContext && !trainingContextIsCurrent(trainingContext)) return;
+  if (trainingContext && p && (p.is_student || p.is_aff_student)) {
+    trainingContext.handled = true;
+    await applyTrainingStatusPreselection(seat, trainingContext, p);
+  }
+  if (trainingContext && !trainingContextIsCurrent(trainingContext)) return;
+  await syncAffRepeatUi(seat, true, trainingContext);
+  if (trainingContext && !trainingContextIsCurrent(trainingContext)) return;
+  await updateClassicStatusHints(seat, trainingContext);
 }
 
 // ============================================================
@@ -2882,16 +3363,101 @@ if (typeof window.bindAutocomplete !== "function") {
     }
 
     let timer = null;
+    let searchGeneration = 0;
 
     async function runSearch(q) {
-      try {
-        const res = await fetch(`/loads/api/person/search?q=${encodeURIComponent(q || "")}`);
-        if (!res.ok) return [];
-        const arr = await res.json();
-        return Array.isArray(arr) ? arr : [];
-      } catch {
-        return [];
+      const generation = ++searchGeneration;
+      const statusCode = getStatusCode();
+      const heightM = safeStr(elHeight(seat)?.value);
+      const pricingModelId = trainingPricingModelId();
+      const personId = safeStr(elPersonId(seat)?.value);
+      const params = new URLSearchParams({ q: q || "" });
+      if (statusCode) {
+        params.set("status_code", statusCode);
+        if (heightM) params.set("height_m", heightM);
+        if (pricingModelId) params.set("pricing_model_id", pricingModelId);
       }
+      const context = { generation, statusCode, heightM, pricingModelId, personId, q: safeStr(q) };
+      try {
+        const res = await fetch(`/loads/api/person/search?${params.toString()}`);
+        if (!res.ok) return { ...context, state: "error", items: [] };
+        const arr = await res.json();
+        if (!Array.isArray(arr)) return { ...context, state: "error", items: [] };
+        return { ...context, state: "ok", items: arr };
+      } catch {
+        return { ...context, state: "error", items: [] };
+      }
+    }
+
+    function searchContextMatches(result) {
+      return !!result && !(
+        result.statusCode !== getStatusCode() ||
+        result.heightM !== safeStr(elHeight(seat)?.value) ||
+        result.pricingModelId !== trainingPricingModelId() ||
+        result.personId !== safeStr(elPersonId(seat)?.value)
+      );
+    }
+
+    function renderSearchState(message, className = "small text-muted") {
+      list.innerHTML = "";
+      const hint = document.createElement("div");
+      hint.className = `list-group-item ${className}`;
+      hint.textContent = message;
+      list.appendChild(hint);
+      openIfHasItems();
+    }
+
+    async function renderSearchResult(result) {
+      if (!result || result.generation !== searchGeneration) return;
+      // Eine Antwort darf nur in genau dem Kontext dargestellt werden, in
+      // dem sie angefordert wurde (Status, Höhe, Periode und Person).
+      if (!searchContextMatches(result)) {
+        // Keine Treffer aus dem veralteten Kontext sichtbar stehen lassen.
+        // Bei einer älteren Generation darf eine neuere gültige Liste nicht
+        // gelöscht werden; daher steht diese Prüfung erst nach dem Generation-Check.
+        list.innerHTML = "";
+        return;
+      }
+      if (result.state === "error") {
+        renderSearchState(
+          "Personensuche derzeit nicht verfügbar. Bitte erneut versuchen.",
+          "small text-danger"
+        );
+        return;
+      }
+      if (result.state !== "ok") return;
+
+      let emptyMessage = "Keine passende Person gefunden.";
+      const courseSelected = result.statusCode && result.statusCode !== "Schüler" &&
+        CLASSIC_UI_STATUSES.includes(result.statusCode);
+      if (courseSelected && result.items.length === 0) {
+        if (!result.q) {
+          emptyMessage = "Keine Person mit offenem Kontingent für diesen Kurs vorhanden.";
+        } else {
+          // Nur zur Unterscheidung zwischen fehlender Kursberechtigung und
+          // fehlendem Namensmatch ist diese zusätzliche Basissuche nötig.
+          renderSearchState("Personen werden gesucht …");
+          const baseline = await runSearch("");
+          if (baseline.generation !== searchGeneration || !searchContextMatches(baseline)) return;
+          if (baseline.state === "error") {
+            renderSearchState(
+              "Personensuche derzeit nicht verfügbar. Bitte erneut versuchen.",
+              "small text-danger"
+            );
+            return;
+          }
+          if (baseline.state === "ok" && baseline.items.length === 0) {
+            emptyMessage = "Keine Person mit offenem Kontingent für diesen Kurs vorhanden.";
+          }
+        }
+      }
+      render(result.items, result.statusCode, emptyMessage);
+    }
+
+    async function performSearch(q) {
+      renderSearchState("Personen werden gesucht …");
+      const result = await runSearch(q);
+      await renderSearchResult(result);
     }
 
     function close() {
@@ -2939,7 +3505,7 @@ if (typeof window.bindAutocomplete !== "function") {
       return sel ? safeStr(sel.value) : "";
     }
 
-    function render(items, statusFilterCode) {
+    function render(items, statusFilterCode, emptyMessage = "Keine passende Person gefunden.") {
       list.innerHTML = "";
 
       // --------------------------------------------------------
@@ -2988,6 +3554,10 @@ if (typeof window.bindAutocomplete !== "function") {
       list.appendChild(clearBtn);
 
       if (!Array.isArray(items) || items.length === 0) {
+        const hint = document.createElement("div");
+        hint.className = "list-group-item small text-muted";
+        hint.textContent = emptyMessage;
+        list.appendChild(hint);
         openIfHasItems();
         return;
       }
@@ -3020,11 +3590,18 @@ if (typeof window.bindAutocomplete !== "function") {
             if (sel && !sel.disabled) hardResetStatusSelect(sel);
           }
 
-          await applyStatusFilterForSeat(seat);
+          const trainingContext = (p.is_student || p.is_aff_student)
+            ? captureTrainingPreselectionContext(seat)
+            : null;
+          await applyStatusFilterForSeat(seat, trainingContext);
+          if (trainingContext && !trainingContextIsCurrent(trainingContext)) return;
 
           // ✅ Auto-Bestimmung exklusiver Status basierend auf Person-Flags
           const sel = elStatus(seat);
-          if (sel && !sel.disabled && !sel.value) {
+          const mayUseLegacyDefault = !trainingContext || (
+            !trainingContext.handled && trainingContextIsCurrent(trainingContext)
+          );
+          if (mayUseLegacyDefault && sel && !sel.disabled && !sel.value) {
             const allowedStatuses = Array.from(sel.options)
               .map((opt) => safeStr(opt.value))
               .filter(Boolean);
@@ -3066,7 +3643,7 @@ if (typeof window.bindAutocomplete !== "function") {
       if (statusFilterCode && use.length === 0) {
         const hint = document.createElement("div");
         hint.className = "list-group-item small text-muted";
-        hint.textContent = "Keine passende Person für den gewählten Status.";
+        hint.textContent = emptyMessage;
         list.appendChild(hint);
       }
 
@@ -3078,8 +3655,7 @@ if (typeof window.bindAutocomplete !== "function") {
       const q = safeStr(input.value);
       if (timer) window.clearTimeout(timer);
       timer = window.setTimeout(async () => {
-        const items = await runSearch(q);
-        render(items, getStatusCode());
+        await performSearch(q);
       }, 140);
     });
 
@@ -3087,16 +3663,14 @@ if (typeof window.bindAutocomplete !== "function") {
 
     input.addEventListener("focus", async () => {
       const q = safeStr(input.value);
-      const items = await runSearch(q);
-      render(items, getStatusCode());
+      await performSearch(q);
     });
 
     if (arrow) {
       arrow.addEventListener("click", async (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
-        const items = await runSearch("");
-        render(items, getStatusCode());
+        await performSearch("");
       });
     }
 
@@ -4243,9 +4817,26 @@ async function initEditor() {
       try {
         const seat = sel.closest(".seat-row")?.dataset?.seat;
         if (seat) {
+          const trainingContext = captureTrainingPreselectionContext(seat);
           const prevSilent = window.__manifestSilentStatusRefresh;
           window.__manifestSilentStatusRefresh = true;
-          Promise.resolve(applyStatusFilterForSeat(seat))
+          Promise.resolve(applyStatusFilterForSeat(seat, trainingContext))
+            .then(() => {
+              if (
+                trainingContext?.handled &&
+                trainingContextIsCurrent(trainingContext) &&
+                elStatus(seat)?.dataset.autoSelected === "1"
+              ) {
+                updateLiveLogic();
+              }
+              if (
+                trainingContext?.handled &&
+                trainingSeatEligibleForPreference(trainingContext) &&
+                trainingContextIsCurrent(trainingContext)
+              ) {
+                scheduleDraftSave();
+              }
+            })
             .catch(() => {})
             .finally(() => { window.__manifestSilentStatusRefresh = prevSilent; });
         }

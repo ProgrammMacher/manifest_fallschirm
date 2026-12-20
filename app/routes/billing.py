@@ -561,7 +561,7 @@ def is_dev_mode() -> bool:
 
 
 def _parse_invoice_list_filters(args) -> dict:
-    allowed_invoice_source = {"all", "loads", "manual"}
+    allowed_invoice_source = {"all", "loads", "manual", "course", "membership"}
     allowed_status = {
         "",
         INVOICE_PAYMENT_STATE_OPEN,
@@ -635,6 +635,8 @@ def _parse_invoice_list_filters(args) -> dict:
     if invoice_source not in allowed_invoice_source:
         invoice_source = "all"
 
+    deposit_only = (args.get("deposit_only") or "").strip().lower() == "1"
+
     # Rechnungsjahr (= Finalisierungsjahr, Spalte invoice_year); ungueltige Werte werden ignoriert.
     invoice_year = None
     invoice_year_raw = (args.get("invoice_year") or "").strip()
@@ -644,6 +646,7 @@ def _parse_invoice_list_filters(args) -> dict:
     return {
         "invoice_year": invoice_year,
         "invoice_source": invoice_source,
+        "deposit_only": deposit_only,
         "person_id": person_id,
         "person": (args.get("person") or "").strip(),
         "text": (args.get("text") or "").strip(),
@@ -1530,7 +1533,104 @@ def _invoice_text_matches(invoice: Invoice, text_query: str) -> bool:
     return query in search_text
 
 
-def _invoice_matches_filters(invoice: Invoice, filters: dict | None) -> bool:
+def _invoice_has_deposit_items(invoice: Invoice) -> bool:
+    """True bei eindeutigen Kursanzahlungskennzeichen an Rechnungspositionen."""
+    return any(
+        (getattr(item, "manual_position_code", "") or "").strip() in DEPOSIT_COURSE_CODES
+        for item in list(getattr(invoice, "items", []) or [])
+    )
+
+
+def _invoice_category(invoice: Invoice) -> str | None:
+    """Zentrale Rechnungsart; None bedeutet mehrdeutig oder nicht zuordenbar."""
+    items = list(getattr(invoice, "items", []) or [])
+    if not items:
+        return None
+
+    document_type = (getattr(invoice, "document_type", "") or "").strip().lower()
+    if document_type not in {"", "invoice", "membership"}:
+        return None
+
+    has_membership = document_type == "membership"
+    has_load_reference = False
+    has_noncompleted_load = False
+    has_course = False
+    has_generic_manual = False
+    has_unclear_items = False
+
+    for item in items:
+        source = (getattr(item, "item_source", "") or "").strip().lower()
+        code = (getattr(item, "manual_position_code", "") or "").strip()
+        load_entry = getattr(item, "load_entry", None)
+        has_load_link = (
+            getattr(item, "load_entry_id", None) is not None
+            or load_entry is not None
+        )
+        is_course_code = code in FULL_COURSE_CODES or code in DEPOSIT_COURSE_CODES
+        is_membership_code = code == "membership"
+        is_generic_manual = source == "manual" and code == "manual"
+
+        if has_load_link:
+            has_load_reference = True
+            linked_load = getattr(load_entry, "load", None)
+            load_status = (getattr(linked_load, "status", "") or "").strip().lower()
+            if load_status != "completed":
+                has_noncompleted_load = True
+
+        has_course = has_course or is_course_code
+        has_membership = has_membership or is_membership_code
+        has_generic_manual = has_generic_manual or is_generic_manual
+
+        if source not in {"load", "manual"}:
+            has_unclear_items = True
+        if not has_load_link and not (
+            is_course_code or is_membership_code or is_generic_manual
+        ):
+            has_unclear_items = True
+        if source == "load" and not has_load_link:
+            has_unclear_items = True
+
+    # Offene oder fehlende Loads sind keine durchgeführten Loads und keine
+    # stillschweigend umklassifizierbaren manuellen Rechnungen.
+    if has_unclear_items or has_noncompleted_load:
+        return None
+
+    strong_types = []
+    if has_load_reference:
+        strong_types.append("loads")
+    if has_course:
+        strong_types.append("course")
+    if has_membership:
+        strong_types.append("membership")
+
+    # Widersprüchliche starke Kennzeichen bleiben nur unter "Alle" sichtbar.
+    if len(strong_types) > 1:
+        return None
+    if strong_types:
+        # Generische manuelle Zusatzpositionen verändern den starken Typ nicht.
+        return strong_types[0]
+
+    # Die Preisperiode allein ist kein Typkennzeichen. Reine manuelle Rechnungen
+    # sind nur bei ausdrücklichem Code "manual" und ohne Preisperiode eindeutig.
+    if getattr(invoice, "pricing_period_id", None) is not None:
+        return None
+    if has_generic_manual and all(
+        (getattr(item, "item_source", "") or "").strip().lower() == "manual"
+        and (getattr(item, "manual_position_code", "") or "").strip() == "manual"
+        for item in items
+    ):
+        return "manual"
+    return None
+
+
+_INVOICE_CATEGORY_NOT_COMPUTED = object()
+
+
+def _invoice_matches_filters(
+    invoice: Invoice,
+    filters: dict | None,
+    category=_INVOICE_CATEGORY_NOT_COMPUTED,
+) -> bool:
     if not filters:
         return True
 
@@ -1546,17 +1646,13 @@ def _invoice_matches_filters(invoice: Invoice, filters: dict | None) -> bool:
     person = getattr(invoice, "person", None)
     person_name = _invoice_list_person_display(invoice).casefold()
 
-    has_manual_items = False
-    has_load_items = False
-    for item in list(getattr(invoice, "items", []) or []):
-        if (getattr(item, "item_source", "") or "").strip().lower() == "manual":
-            has_manual_items = True
-        if getattr(item, "load_entry_id", None) or getattr(item, "load_entry", None):
-            has_load_items = True
+    if invoice_source != "all":
+        if category is _INVOICE_CATEGORY_NOT_COMPUTED:
+            category = _invoice_category(invoice)
+        if category != invoice_source:
+            return False
 
-    if invoice_source == "manual" and not (has_manual_items and not has_load_items):
-        return False
-    if invoice_source == "loads" and not has_load_items:
+    if filters.get("deposit_only") and not _invoice_has_deposit_items(invoice):
         return False
 
     if person_id is not None:
@@ -1744,11 +1840,15 @@ def _build_invoice_filter_labels(filters: dict | None) -> list[str]:
     invoice_source = (filters.get("invoice_source") or "all").strip().lower()
     source_map = {
         "all": "Alle",
-        "loads": "Loads",
-        "manual": "Manuelle Rechnungen",
+        "loads": "Load",
+        "manual": "Manuell",
+        "course": "Ausbildungskurs",
+        "membership": "Beitrag",
     }
     if invoice_source != "all":
         labels.append(f"Quelle: {source_map.get(invoice_source, invoice_source)}")
+    if filters.get("deposit_only"):
+        labels.append("Anzahlungsfilter: nur Anzahlungsrechnungen")
     if filters.get("person_id") is not None or filters.get("person"):
         labels.append(f"Person: {filters.get('person') or filters.get('person_id')}")
     if filters.get("text"):
@@ -5783,6 +5883,10 @@ def _build_invoice_list_context(
     q = Invoice.query.filter(
         Invoice.is_deleted.is_(False),
         Invoice.stage == "final"
+    ).options(
+        selectinload(Invoice.items)
+        .selectinload(InvoiceItem.load_entry)
+        .selectinload(LoadEntry.load)
     )
 
     # Rechnungsjahr-Filter (invoice_year = Finalisierungsjahr); wirkt auf Liste, PDF, CSV, XLSX.
@@ -5849,10 +5953,22 @@ def _build_invoice_list_context(
 
     invoices_all = q.order_by(Invoice.payment_state.asc(), Invoice.created_at.desc()).all()
 
+    invoice_categories = {
+        inv.id: _invoice_category(inv)
+        for inv in invoices_all
+    }
+    ambiguous_invoice_ids = [
+        inv.id for inv in invoices_all
+        if invoice_categories[inv.id] is None
+    ]
+
     invoices = invoices_all
 
     if filters:
-        invoices = [inv for inv in invoices if _invoice_matches_filters(inv, filters)]
+        invoices = [
+            inv for inv in invoices_all
+            if _invoice_matches_filters(inv, filters, invoice_categories[inv.id])
+        ]
         invoices = _sort_invoices_for_list(invoices, filters.get("sort") or "inv_desc")
 
     reminder_stats: dict[int, dict] = {}
@@ -6016,6 +6132,7 @@ def _build_invoice_list_context(
         "available_invoice_years": available_invoice_years,
         "period": period,
         "filters": filters or {},
+        "ambiguous_invoice_ids": ambiguous_invoice_ids,
         "active_filter_labels": active_filter_labels,
         "delta_scope": delta_scope,
         "delta_scope_label": delta_scope_label,
@@ -6168,12 +6285,12 @@ def invoice_list_csv():
     writer = csv.writer(output, delimiter=";", quoting=csv.QUOTE_ALL)
 
     writer.writerow(["Nr.", "Rechnungsjahr", "Rechnungsnummer", "Datum", "Person", "Netto (EUR)", "MwSt (EUR)", "Brutto (EUR)", "Status", "Bezahlart", "Vor Ort (EUR)", "Vorkasse/Gutschein (EUR)", "Verwendungszweck"])
-    for inv in ctx["invoices"]:
+    for row_number, inv in enumerate(ctx["invoices"], start=1):
         prepaid = _invoice_prepaid_amount(inv)
         onsite = _invoice_onsite_amount(inv)
         net_total, vat_total, gross_total = _invoice_totals(inv)
         writer.writerow([
-            inv.seq_number if inv.seq_number is not None else "",
+            row_number,
             invoice_year_of(inv),
             inv.seq_number if inv.seq_number is not None else "",
             inv.created_at.strftime("%d.%m.%Y") if inv.created_at else "",
@@ -6260,12 +6377,12 @@ def invoice_list_xlsx():
         cell.font = header_font
         cell.alignment = Alignment(horizontal="center")
 
-    for inv in ctx["invoices"]:
+    for row_number, inv in enumerate(ctx["invoices"], start=1):
         prepaid = float(_invoice_prepaid_amount(inv))
         onsite = float(_invoice_onsite_amount(inv))
         net_total, vat_total, gross_total = _invoice_totals(inv)
         row = [
-            inv.seq_number if inv.seq_number is not None else "",
+            row_number,
             invoice_year_of(inv),
             inv.seq_number if inv.seq_number is not None else "",
             inv.created_at.strftime("%d.%m.%Y") if inv.created_at else "",

@@ -193,10 +193,13 @@
       <h1>Abrechnungsübersicht</h1>
       <div class="meta">Ausdruck am {{ generated_at_local.strftime('%d.%m.%Y %H:%M') }} Uhr</div>
       <div class="meta">Zeitraum: {{ period_labels.get(period, 'Alle') }}{% if period == 'range' and (from_date or to_date) %} ({{ from_date or '...' }} bis {{ to_date or '...' }}){% endif %}</div>
-      <div class="meta">Rechnungen: {{ invoices|length }}</div>
+      <div class="meta">Angezeigte Rechnungen: {{ invoices|length }}</div>
       <div class="meta">Bezugsrahmen: {{ delta_scope_label }}</div>
       {% if active_filters %}
         <div class="meta">Aktive Filter: {{ active_filters|join(' | ') }}</div>
+      {% endif %}
+      {% if ambiguous_invoice_ids and (filters.get('invoice_source') or 'all') == 'all' %}
+        <div class="meta">Hinweis: {{ ambiguous_invoice_ids|length }} nicht eindeutig zuordenbare Rechnung(en) nur unter „Alle“; aus den vier Einzelarten ausgeschlossen, keine automatische Umklassifizierung.</div>
       {% endif %}
     </div>
     <div class="header-right">
@@ -273,6 +276,7 @@
     <table>
       <thead>
         <tr>
+          <th class="text-end">Nr.</th>
           <th>Rechnung</th>
           <th>Person</th>
           <th>Datum</th>
@@ -287,6 +291,7 @@
           {% set inv_label = invoice_label_for(inv) %}
           {% set pm_label = invoice_split_payment_label(inv) or '-' %}
           <tr>
+            <td class="text-end invoice-running-number">{{ loop.index }}</td>
             <td>{{ inv_label }}</td>
             <td>{{ inv.person.full_name }}</td>
             <td>{{ inv.created_at.strftime('%d.%m.%Y') }}</td>

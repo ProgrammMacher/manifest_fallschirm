@@ -1012,3 +1012,241 @@ def test_switch_between_loads_keeps_saved_seat_height(app):
         r'id="seat_1_height_m".*?</select>', html, re.S
     )
     assert block and '<option value="4000" selected>' in block.group(0)
+
+
+@pytest.mark.parametrize(
+    ("course_code", "status_code"),
+    [
+        ("course_ek1", "Schüler Ek 1"),
+        ("course_ek2", "Schüler Ek 2"),
+        ("course_ergaenz", "Schüler Ergänz 4"),
+        ("course_gk", "Schüler GK 6"),
+    ],
+)
+def test_phase8_quota_api_recommends_each_open_classic_course(app, course_code, status_code):
+    pid = app.config["TEST_STUDENT_ID"]
+    _invoice(app, pid, course_code)
+    data = _quota(_client(app), pid)
+    assert data["preselection_candidates"] == [status_code]
+
+
+def test_phase8_quota_api_keeps_multiple_classic_candidates(app):
+    pid = app.config["TEST_STUDENT_ID"]
+    _invoice(app, pid, "course_ek1")
+    _invoice(app, pid, "course_ek2")
+    data = _quota(_client(app), pid)
+    assert set(data["preselection_candidates"]) == {"Schüler Ek 1", "Schüler Ek 2"}
+    assert "Schüler" not in data["preselection_candidates"]
+
+
+def test_phase8_quota_api_recommends_schueler_without_open_classic_course(app):
+    pid = app.config["TEST_STUDENT_ID"]
+    client = _client(app)
+    assert _quota(client, pid)["preselection_candidates"] == ["Schüler"]
+    _invoice(app, pid, "course_ek1")
+    _entry(app, pid, "Schüler Ek 1")
+    assert _quota(client, pid)["preselection_candidates"] == ["Schüler"]
+
+
+def test_phase8_mixed_quota_apis_keep_classic_and_aff_candidates(app):
+    from app import db
+    from app.models.person import Person
+
+    pid = app.config["TEST_STUDENT_ID"]
+    with app.app_context():
+        person = db.session.get(Person, pid)
+        person.is_aff_student = True
+        db.session.commit()
+    _invoice(app, pid, "course_ek2")
+    _invoice(app, pid, "course_aff")
+    client = _client(app)
+
+    classic = _quota(client, pid)
+    aff = client.get(f"/loads/api/aff/quota?person_id={pid}").get_json()
+    assert classic["preselection_candidates"] == ["Schüler Ek 2"]
+    assert aff["next_regular_status"] == "Schueler-Aff-2"
+    assert aff["phase2_remaining"] == 3
+
+
+def _phase8_person(app, last_name, *, first_name="Phase8", student=True, aff=False):
+    from app import db
+    from app.models.person import Person
+
+    with app.app_context():
+        person = Person(
+            first_name=first_name,
+            last_name=last_name,
+            phone="1",
+            weight_kg=80,
+            is_student=student,
+            is_aff_student=aff,
+            liability_waiver_date=date.today(),
+        )
+        db.session.add(person)
+        db.session.commit()
+        return person.id
+
+
+def _phase8_search(client, status=None, *, q="Phase8", height=3000, period=7):
+    query = {"q": q}
+    if status is not None:
+        query["status_code"] = status
+    if height is not None:
+        query["height_m"] = height
+    if period is not None:
+        query["pricing_model_id"] = period
+    response = client.get("/loads/api/person/search", query_string=query)
+    assert response.status_code == 200
+    return response.get_json()
+
+
+@pytest.mark.parametrize(
+    ("course_code", "status_code", "jumps"),
+    [
+        ("course_ek1", "Schüler Ek 1", 1),
+        ("course_ek2", "Schüler Ek 2", 2),
+        ("course_ergaenz", "Schüler Ergänz 4", 4),
+        ("course_gk", "Schüler GK 6", 6),
+    ],
+)
+def test_phase8_person_search_filters_each_classic_course(
+    app, course_code, status_code, jumps
+):
+    eligible = _phase8_person(app, f"Eligible {course_code}")
+    missing = _phase8_person(app, f"Missing {course_code}")
+    exhausted = _phase8_person(app, f"Exhausted {course_code}")
+    _invoice(app, eligible, course_code)
+    _invoice(app, exhausted, course_code)
+    for _ in range(jumps):
+        _entry(app, exhausted, status_code)
+
+    rows = _phase8_search(_client(app), status_code)
+    ids = {row["id"] for row in rows}
+    assert eligible in ids
+    assert missing not in ids
+    assert exhausted not in ids
+
+
+@pytest.mark.parametrize(
+    ("stage", "course_code", "status_code"),
+    [
+        ("draft", "course_ek2", "Schüler Ek 2"),
+        ("final", "course_ek2_deposit", "Schüler Ek 2"),
+        ("final", "course_gk_deposit", "Schüler GK 6"),
+    ],
+)
+def test_phase8_person_search_rejects_draft_and_deposit(
+    app, stage, course_code, status_code
+):
+    pid = _phase8_person(app, f"No entitlement {stage} {course_code}")
+    _invoice(app, pid, course_code, stage=stage)
+    rows = _phase8_search(_client(app), status_code)
+    assert pid not in {row["id"] for row in rows}
+
+
+def test_phase8_person_search_applies_height_matrix(app):
+    pid = _phase8_person(app, "Height eligible")
+    _invoice(app, pid, "course_gk")
+    client = _client(app)
+    assert pid in {row["id"] for row in _phase8_search(client, "Schüler GK 6", height=3000)}
+    _delete_price(app, "Schüler GK 6", 4000)
+    assert pid not in {row["id"] for row in _phase8_search(client, "Schüler GK 6", height=4000)}
+
+
+def test_phase8_person_search_preserves_general_normal_and_aff_searches(app):
+    pid = _phase8_person(app, "Unfiltered person")
+    client = _client(app)
+    general = _phase8_search(client, None, height=None, period=None)
+    normal = _phase8_search(client, "Schüler")
+    aff = _phase8_search(client, "Schueler-Aff-2")
+    assert pid in {row["id"] for row in general}
+    assert pid in {row["id"] for row in normal}
+    assert pid in {row["id"] for row in aff}
+
+
+def test_phase8_person_search_filters_before_result_limit(app):
+    from app import db
+    from app.models.person import Person
+
+    with app.app_context():
+        people = [
+            Person(
+                first_name="Limit",
+                last_name=f"A{index:03d}",
+                phone="1",
+                weight_kg=80,
+                is_student=True,
+                liability_waiver_date=date.today(),
+            )
+            for index in range(200)
+        ]
+        eligible = Person(
+            first_name="Limit",
+            last_name="Z999",
+            phone="1",
+            weight_kg=80,
+            is_student=True,
+            liability_waiver_date=date.today(),
+        )
+        people.append(eligible)
+        db.session.add_all(people)
+        db.session.commit()
+        eligible_id = eligible.id
+    _invoice(app, eligible_id, "course_gk")
+    client = _client(app)
+
+    unfiltered = _phase8_search(client, None, q="Limit", height=None, period=None)
+    filtered = _phase8_search(client, "Schüler GK 6", q="Limit")
+    assert eligible_id not in {row["id"] for row in unfiltered}
+    assert eligible_id in {row["id"] for row in filtered}
+
+
+def test_person_search_performance_measurement(app, monkeypatch):
+    """Misst HTTP-, Quota-, Matrix- und SELECT-Aufrufe mit isolierten Fixtures."""
+    import importlib
+    from sqlalchemy import event
+    from app import db
+    import app.services.jump_balance as jump_balance
+
+    load_routes = importlib.import_module("app.routes.load")
+    eligible_ids = [_phase8_person(app, f"Perf {index}") for index in range(3)]
+    for person_id in eligible_ids:
+        _invoice(app, person_id, "course_gk")
+
+    quota_calls = 0
+    matrix_calls = 0
+    select_statements = []
+    original_get_quotas = jump_balance.get_course_quotas
+    original_matrix_check = load_routes._matrix_status_height_allowed
+
+    def counting_get_quotas(person_id):
+        nonlocal quota_calls
+        quota_calls += 1
+        return original_get_quotas(person_id)
+
+    def counting_matrix_check(*args, **kwargs):
+        nonlocal matrix_calls
+        matrix_calls += 1
+        return original_matrix_check(*args, **kwargs)
+
+    def count_select(_conn, _cursor, statement, _parameters, _context, _executemany):
+        if statement.lstrip().upper().startswith("SELECT"):
+            select_statements.append(statement)
+
+    monkeypatch.setattr(jump_balance, "get_course_quotas", counting_get_quotas)
+    monkeypatch.setattr(load_routes, "_matrix_status_height_allowed", counting_matrix_check)
+    with app.app_context():
+        event.listen(db.engine, "before_cursor_execute", count_select)
+        try:
+            rows = _phase8_search(_client(app), "Schüler GK 6", q="Perf", height=3000)
+        finally:
+            event.remove(db.engine, "before_cursor_execute", count_select)
+
+    assert {row["id"] for row in rows} == set(eligible_ids)
+    assert quota_calls == len(eligible_ids)
+    assert matrix_calls == 1
+    print(
+        "PERSON_SEARCH_MEASUREMENT "
+        f"http_requests=1 quota_calls={quota_calls} "
+        f"matrix_calls={matrix_calls} select_statements={len(select_statements)}"
+    )

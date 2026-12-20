@@ -199,6 +199,34 @@ def classic_status_is_available(
     )
 
 
+def classic_preselection_candidates(
+    quotas: dict[str, CourseQuota],
+    status_course_map: dict[str, str] | None = None,
+) -> list[str]:
+    """Empfehlungskandidaten aus der bestehenden klassischen Statusfreigabe.
+
+    Die Funktion verändert weder Kontingente noch Dropdown-Filter. Sie liefert
+    alle offenen Kursstatus; nur wenn keiner offen ist, kommt der bereits durch
+    ``classic_status_is_available`` freigegebene normale Schülerstatus hinzu.
+    """
+    mapping = status_course_map or classic_status_course_map()
+    course_order = {code: index for index, code in enumerate(PHASE6_QUOTA_CODES)}
+    ordered_statuses = sorted(
+        mapping.items(),
+        key=lambda item: (course_order.get(item[1], len(course_order)), item[0]),
+    )
+    candidates = [
+        status_code
+        for status_code, _course_code in ordered_statuses
+        if classic_status_is_available(quotas, status_code, mapping)
+    ]
+    if candidates:
+        return candidates
+    if classic_status_is_available(quotas, CLASSIC_STUDENT_STATUS, mapping):
+        return [CLASSIC_STUDENT_STATUS]
+    return []
+
+
 def validate_course_quota_for_save(
     existing_entries: Iterable[tuple[int, int, str]],
     desired_entries: Iterable[tuple[int, int, str]],
@@ -347,6 +375,17 @@ class AffQuota:
     @property
     def regular_completed(self) -> bool:
         return self.has_invoice and self.total_remaining <= 0
+
+    @property
+    def next_regular_status(self) -> Optional[str]:
+        """Nächster regulärer AFF-Status aus den vorhandenen Phasenresten."""
+        if not self.has_invoice or self.regular_completed:
+            return None
+        if self.phase2_remaining > 0:
+            return AFF_STATUS_2
+        if self.phase1_remaining > 0:
+            return AFF_STATUS_1
+        return None
 
     @property
     def repeat_count(self) -> int:

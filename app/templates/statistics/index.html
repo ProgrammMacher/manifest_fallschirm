@@ -85,16 +85,29 @@
 				  class="form-select"
 				  multiple
 				  size="6">
-			{% for s in statuses %}
-			  <option value="{{ s.code }}"
-				{% if s.code in request.args.getlist('status_code') %}selected{% endif %}>
-				{{ s.code }}
-			  </option>
-			{% endfor %}
+			<optgroup label="Ausbildungsfilter">
+			  {% for value, group in (training_status_groups|default({})).items() if group.visible|default(true) %}
+			    <option value="{{ value }}"
+				      {% if value in request.args.getlist('status_code') %}selected{% endif %}>
+				      {{ group.label }}
+			    </option>
+			  {% endfor %}
+			</optgroup>
+			<optgroup label="Status">
+			  {% for s in statuses %}
+			    <option value="{{ s.code }}"
+				      {% if s.code in request.args.getlist('status_code') %}selected{% endif %}>
+				      {{ s.label|default(s.code) }}
+			    </option>
+			  {% endfor %}
+			</optgroup>
 		  </select>
 
 		  <small class="text-muted">
 			Mehrfachauswahl mit <kbd>Strg</kbd> / <kbd>Shift</kbd>
+		  </small>
+		  <small class="text-muted d-block mt-1">
+			Ausbildungsfilter zählen nur LoadEntries abgeschlossener Loads. Zugehörige Rechnungen erscheinen getrennt in Bereich B.
 		  </small>
 		</div>
 
@@ -232,6 +245,7 @@
     </div></div>
   </div>
 
+  {% if not training_mode %}
   <div class="col-12">
     <div class="card border-warning" style="border-width:2px!important">
       <div class="card-body py-2">
@@ -282,6 +296,8 @@
     </div>
   </div>
 </div>
+
+      {% endif %}
 
 <!-- Einfache Charts (CSS-Balken) -->
 <div class="row g-3 mb-3">
@@ -376,7 +392,7 @@
                   <span class="text-muted">nein</span>
                 {% endif %}
               </td>
-              <td>{{ l.entries|length }}</td>
+              <td>{{ per_load.get(l.id, {}).matched_count if training_mode else l.entries|length }}</td>
               <td>{{ "%.0f"|format(l.payload_sum_kg) }} kg</td>
             </tr>
           {% endfor %}
@@ -471,7 +487,7 @@
 
 	<div class="d-flex justify-content-between align-items-center mb-2">
 	  <h5 class="fw-bold mb-0">
-    Gefilterte Positionen ({{ matched_entries|length }})
+    {% if training_mode %}A. Tatsächlich durchgeführte Sprünge ({{ matched_entries|length }}){% else %}Gefilterte Positionen ({{ matched_entries|length }}){% endif %}
 	  </h5>
 	</div>
 
@@ -592,6 +608,59 @@
     </div>
   </div>
 </div>
+
+{% if training_mode %}
+<!-- Bereich B: zugehörige Rechnungen, ausschließlich read-only -->
+<div class="card mt-4">
+  <div class="card-body">
+    <h5 class="fw-bold mb-1">B. Zugehörige Rechnungen ({{ related_invoice_rows|length }})</h5>
+    {% if ambiguous_invoice_rows %}
+    <div class="text-warning fw-semibold mb-2">{{ ambiguous_invoice_rows|length }} mehrdeutige Zuordnung(en) gesondert gekennzeichnet.</div>
+    {% endif %}
+    <p class="text-muted small">
+      Vollständige Rechnungsbeträge zur Information, keine gemeinsame Einnahmensumme.
+      Zeitraum und Filter werden ausschließlich über die Sprünge in Bereich A angewendet.
+    </p>
+    <div class="table-responsive">
+      <table class="table table-sm table-striped align-middle" id="trainingInvoiceTable">
+        <thead class="table-light">
+          <tr>
+            <th>Nr.</th><th>Rechnungsnummer</th><th>Datum</th><th>Person</th>
+            <th>Rechnungsart</th><th class="text-end">Netto</th><th class="text-end">MwSt.</th>
+            <th class="text-end">Brutto</th><th>Zahlungsstatus</th><th>Zuordnung / Hinweise</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for r in related_invoice_rows + ambiguous_invoice_rows %}
+          <tr class="{% if r.assignment_status == 'ambiguous' %}table-warning{% endif %}" data-invoice-id="{{ r.invoice_id }}">
+            <td>{{ loop.index }}</td>
+            <td>{{ r.invoice_number }}</td>
+            <td>
+              {{ r.invoice_date_label }}
+              {% if r.service_date_label %}<div class="small text-muted">Leistung: {{ r.service_date_label }}</div>{% endif %}
+            </td>
+            <td>{{ r.person_name }}</td>
+            <td>{{ r.invoice_kind }}</td>
+            <td class="text-end">{{ "{:,.2f}".format(r.net).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</td>
+            <td class="text-end">{{ "{:,.2f}".format(r.vat).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</td>
+            <td class="text-end">{{ "{:,.2f}".format(r.gross).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</td>
+            <td>{{ r.invoice_status }}{% if r.payment_method %}<div class="small text-muted">{{ r.payment_method }}</div>{% endif %}</td>
+            <td class="small">
+              {{ r.assignment_note }}
+              {% if r.mixed_note %}<div class="fw-semibold">{{ r.mixed_note }}</div>{% endif %}
+              {% if r.coverage_note %}<div class="text-muted">{{ r.coverage_note }}</div>{% endif %}
+              {% if r.entry_ids_csv %}<div class="text-muted">Entry-IDs: {{ r.entry_ids_csv }}</div>{% endif %}
+            </td>
+          </tr>
+          {% else %}
+          <tr><td colspan="10" class="text-muted">Keine zugehörigen Rechnungen im aktuellen Sprungfilter.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+{% endif %}
 
 <!-- ========================================================= -->
 <!-- ✅ ZUSATZPOSITIONEN — SCHIRMMIETE -->

@@ -96,25 +96,25 @@ def test_label_without_number_never_uses_invoice_id():
 
 
 def test_sort_value_orders_by_year_then_number():
-    inv_2026_224 = _ns(id=1, seq_number=224, invoice_year=2026)
+    inv_2026_900224 = _ns(id=1, seq_number=900224, invoice_year=2026)
     inv_2027_1 = _ns(id=2, seq_number=1, invoice_year=2027)
     inv_2028_1 = _ns(id=3, seq_number=1, invoice_year=2028)
     inv_2026_193 = _ns(id=500, seq_number=193, invoice_year=2026)
-    assert invoice_sort_value(inv_2026_224) < invoice_sort_value(inv_2027_1) < invoice_sort_value(inv_2028_1)
-    assert invoice_sort_value(inv_2026_193) < invoice_sort_value(inv_2026_224)
+    assert invoice_sort_value(inv_2026_900224) < invoice_sort_value(inv_2027_1) < invoice_sort_value(inv_2028_1)
+    assert invoice_sort_value(inv_2026_193) < invoice_sort_value(inv_2026_900224)
 
 
-def test_server_sort_places_2027_1_after_2026_224():
+def test_server_sort_places_2027_1_after_2026_900224():
     invoices = [
         _ns(id=1, seq_number=1, invoice_year=2027),
-        _ns(id=2, seq_number=224, invoice_year=2026),
+        _ns(id=2, seq_number=900224, invoice_year=2026),
         _ns(id=3, seq_number=1, invoice_year=2028),
         _ns(id=4, seq_number=193, invoice_year=2026),
     ]
     asc = _sort_invoices_for_list(invoices, "inv_asc")
     desc = _sort_invoices_for_list(invoices, "inv_desc")
-    assert [(i.invoice_year, i.seq_number) for i in asc] == [(2026, 193), (2026, 224), (2027, 1), (2028, 1)]
-    assert [(i.invoice_year, i.seq_number) for i in desc] == [(2028, 1), (2027, 1), (2026, 224), (2026, 193)]
+    assert [(i.invoice_year, i.seq_number) for i in asc] == [(2026, 193), (2026, 900224), (2027, 1), (2028, 1)]
+    assert [(i.invoice_year, i.seq_number) for i in desc] == [(2028, 1), (2027, 1), (2026, 900224), (2026, 193)]
 
 
 def test_load_number_label_never_uses_invoice_id():
@@ -173,9 +173,9 @@ def d1_app(tmp_path, monkeypatch):
         db.session.add_all([person, cfg])
         db.session.flush()
 
-        # id=1 -> 2026-224, id=2 -> 2027-1 (im Dezember 2026 angelegt), id=3 -> 2028-1
+        # id=1 -> 2026-900224, id=2 -> 2027-1 (im Dezember 2026 angelegt), id=3 -> 2028-1
         old = Invoice(
-            person_id=person.id, stage="final", seq_number=224, invoice_year=2026,
+            person_id=person.id, stage="final", seq_number=900224, invoice_year=2026,
             created_at=datetime(2026, 11, 3, 9, 0), total_amount=Decimal("10.00"),
             payment_state="open",
         )
@@ -235,7 +235,7 @@ def test_detail_membership_and_manual_labels(d1_app):
         db.session.commit()
 
     client = _admin_client(app)
-    assert "2026-Beitragsrechnung 2027 #224" in client.get("/billing/invoice/2026-224").get_data(as_text=True)
+    assert "2026-Beitragsrechnung 2027 #900224" in client.get("/billing/invoice/2026-900224").get_data(as_text=True)
     assert "2028-manuell #1" in client.get("/billing/invoice/2028-1").get_data(as_text=True)
 
 
@@ -272,13 +272,13 @@ def test_invoice_detail_exposes_central_filename_for_browser_pdf(d1_app):
 def test_invoice_list_labels_and_client_sort_value(d1_app):
     app, ids = d1_app
     html = _admin_client(app).get("/billing/invoices").get_data(as_text=True)
-    assert "2026-Sprünge #224" in html
+    assert "2026-Sprünge #900224" in html
     assert "2027-Sprünge #1" in html
     assert "2028-Sprünge #1" in html
-    assert 'data-inv-sort="2026000000224"' in html
+    assert 'data-inv-sort="2026000900224"' in html
     assert 'data-inv-sort="2027000000001"' in html
     assert 'data-inv-sort="2028000000001"' in html
-    assert html.index("2028-Sprünge #1") < html.index("2027-Sprünge #1") < html.index("2026-Sprünge #224")
+    assert html.index("2028-Sprünge #1") < html.index("2027-Sprünge #1") < html.index("2026-Sprünge #900224")
 
 
 def test_invoice_list_pdf_renders(d1_app):
@@ -312,7 +312,8 @@ def test_csv_has_separate_year_and_number_columns(d1_app):
     header = rows[0]
     assert header[:4] == ["Nr.", "Rechnungsjahr", "Rechnungsnummer", "Datum"]
     data_rows = [r for r in rows[1:] if len(r) > 3 and r[1].isdigit()]
-    assert {(r[1], r[2]) for r in data_rows} == {("2026", "224"), ("2027", "1"), ("2028", "1")}
+    assert [int(r[0]) for r in data_rows] == [1, 2, 3]
+    assert {(r[1], r[2]) for r in data_rows} == {("2026", "900224"), ("2027", "1"), ("2028", "1")}
     # nie "2027-1" in einer einzigen Spalte
     assert all("-" not in r[1] and "-" not in r[2] for r in data_rows)
 
@@ -326,8 +327,9 @@ def test_xlsx_has_separate_year_and_number_columns(d1_app):
     ws = openpyxl.load_workbook(io.BytesIO(response.data)).active
     header = [c.value for c in ws[1]]
     assert header[:4] == ["Nr.", "Rechnungsjahr", "Rechnungsnummer", "Datum"]
+    assert [ws.cell(row=r, column=1).value for r in range(2, 5)] == [1, 2, 3]
     pairs = {(ws.cell(row=r, column=2).value, ws.cell(row=r, column=3).value) for r in range(2, 5)}
-    assert pairs == {(2026, 224), (2027, 1), (2028, 1)}
+    assert pairs == {(2026, 900224), (2027, 1), (2028, 1)}
     assert all(isinstance(v, int) for pair in pairs for v in pair)
 
 
@@ -454,7 +456,7 @@ def test_statistics_labels_use_year_and_number_not_invoice_id(d1_app):
 
         by_person = _build_invoice_info_by_person([ids["person"]])
         assert by_person[ids["person"]]["invoice_number"] in {
-            "2027-Sprünge #1", "2028-Sprünge #1", "2026-Sprünge #224",
+            "2027-Sprünge #1", "2028-Sprünge #1", "2026-Sprünge #900224",
         }
         # Die DB-ID (2 bzw. 3) darf nicht als Rechnungsnummer erscheinen
         assert "#2" not in by_entry[entry_id]["invoice_number"]

@@ -708,7 +708,7 @@
         </div>
       {% else %}
       <div class="summary-grid">
-        {% for tile in summary_tiles %}
+        {% for tile in summary_tiles if not training_mode or tile.label in ['Durchgeführte Loads', 'Tatsächliche Sprünge', 'Tank-Stops', 'Schirmmiete-Positionen', 'Zeitraum'] %}
           <div class="summary-card">
             <div class="summary-label">{{ tile.label }}</div>
             <div class="summary-value">{{ tile.value }}</div>
@@ -716,6 +716,7 @@
         {% endfor %}
       </div>
 
+      {% if not training_mode %}
       <!-- Summen-Aufschlüsselung -->
       <table style="width:100%;border-collapse:collapse;margin-top:10px;font-size:11px;">
         <thead>
@@ -765,6 +766,7 @@
           </tr>
         </tbody>
       </table>
+      {% endif %}
     </section>
 
     <section class="section">
@@ -917,8 +919,8 @@
     </section>
 
     <section class="section">
-      <h2 class="section-title">Gefilterte Positionen</h2>
-      <p class="section-subtitle">Alle gefilterten Positionen (Load-basiert und manuelle Rechnungen) inklusive Preisaufschlüsselung.</p>
+      <h2 class="section-title">{% if training_mode %}A. Tatsächlich durchgeführte Sprünge{% else %}Gefilterte Positionen{% endif %}</h2>
+      <p class="section-subtitle">{% if training_mode %}Ausschließlich LoadEntries abgeschlossener Loads aus dem aktuellen Filter.{% else %}Alle gefilterten Positionen (Load-basiert und manuelle Rechnungen) inklusive Preisaufschlüsselung.{% endif %}</p>
       {% set detail_col_count = 9
           + (1 if show_col_net else 0)
           + (1 if show_col_vat else 0)
@@ -992,6 +994,53 @@
         </tfoot>
       </table>
     </section>
+
+    {% if training_mode %}
+    <section class="section">
+      <h2 class="section-title">B. Zugehörige Rechnungen ({{ related_invoice_rows|length }})</h2>
+      <p class="section-subtitle">
+        Vollständige Rechnungsbeträge zur Information, keine gemeinsame Einnahmensumme.
+        {% if ambiguous_invoice_rows %}{{ ambiguous_invoice_rows|length }} mehrdeutige Zuordnung(en) gesondert gekennzeichnet.{% endif %}
+      </p>
+      <table class="detail-table manual-invoice-table">
+        <thead>
+          <tr>
+            <th style="width:4%;">Nr.</th><th style="width:10%;">Rechnungsnummer</th>
+            <th style="width:8%;">Datum</th><th style="width:10%;">Person</th>
+            <th style="width:12%;">Rechnungsart</th><th style="width:7%;">Netto</th>
+            <th style="width:7%;">MwSt.</th><th style="width:7%;">Brutto</th>
+            <th style="width:10%;">Zahlungsstatus</th><th>Zuordnung / Hinweise</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in related_invoice_rows + ambiguous_invoice_rows %}
+          <tr data-invoice-id="{{ row.invoice_id }}"{% if row.assignment_status == 'ambiguous' %} style="background:#fef3c7;"{% endif %}>
+            <td>{{ loop.index }}</td>
+            <td>{{ row.invoice_number }}</td>
+            <td class="nowrap">
+              {{ row.invoice_date_label }}
+              {% if row.service_date_label %}<span class="subtext">Leistung: {{ row.service_date_label }}</span>{% endif %}
+            </td>
+            <td>{{ row.person_name }}</td>
+            <td>{{ row.invoice_kind }}</td>
+            <td class="text-end nowrap">{{ "{:,.2f}".format(row.net).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</td>
+            <td class="text-end nowrap">{{ "{:,.2f}".format(row.vat).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</td>
+            <td class="text-end nowrap">{{ "{:,.2f}".format(row.gross).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</td>
+            <td>{{ row.invoice_status }}{% if row.payment_method %}<span class="subtext">{{ row.payment_method }}</span>{% endif %}</td>
+            <td>
+              {{ row.assignment_note }}
+              {% if row.mixed_note %}<span class="subtext fw-bold">{{ row.mixed_note }}</span>{% endif %}
+              {% if row.coverage_note %}<span class="subtext">{{ row.coverage_note }}</span>{% endif %}
+              {% if row.entry_ids_csv %}<span class="subtext">Entry-IDs: {{ row.entry_ids_csv }}</span>{% endif %}
+            </td>
+          </tr>
+          {% else %}
+          <tr><td colspan="10" class="muted">Keine zugehörigen Rechnungen im aktuellen Sprungfilter.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </section>
+    {% endif %}
 
     {% if extra_rental_items %}
       <section class="section">
@@ -1140,13 +1189,15 @@
 
       <div class="closing-grid">
         <div class="panel">
-          <div class="panel-title">Kennzahlen zum Abschluss (Abrechnungsgleich)</div>
+          <div class="panel-title">{% if training_mode %}Kennzahlen zum Abschluss{% else %}Kennzahlen zum Abschluss (Abrechnungsgleich){% endif %}</div>
           <div class="metric-list">
             <div class="metric-row"><div class="metric-label">Durchgeführte Loads</div><div class="metric-value">{{ total_loads }}</div></div>
             <div class="metric-row"><div class="metric-label">Gefilterte Sprünge</div><div class="metric-value">{{ total_entries }}</div></div>
+            {% if not training_mode %}
             <div class="metric-row"><div class="metric-label">Rechnungsvolumen gesamt</div><div class="metric-value">{{ "{:,.2f}".format(billing_sum_billable).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</div></div>
             <div class="metric-row"><div class="metric-label">Offene Posten</div><div class="metric-value">{{ "{:,.2f}".format(billing_sum_open_invoices).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</div></div>
             <div class="metric-row"><div class="metric-label">Bereits bezahlt</div><div class="metric-value">{{ "{:,.2f}".format(billing_delta).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</div></div>
+            {% endif %}
             <div class="metric-row"><div class="metric-label">Berichtszeitraum</div><div class="metric-value">{{ report_period_label }}</div></div>
           </div>
         </div>

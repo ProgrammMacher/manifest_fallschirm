@@ -1,0 +1,65 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Phase 8 correction harness</title>
+<!-- Ausschließlich künstliche IDs: Load 900002, Preismodell 900003. -->
+<pre id="result"></pre>
+<div id="load-editor-config"
+     data-valid-heights="1500,3000,4000"
+     data-aircraft-heights="1500,3000,4000"
+     data-pricing-model-id="900003" hidden></div>
+<form id="load-save-form" action="/loads/900002/save">
+  <select id="load_height_m">
+    <option value="1500">1500</option>
+    <option value="3000">3000</option>
+    <option value="4000" selected>4000</option>
+  </select>
+  <table><tbody>
+    <tr class="seat-row" data-seat="1">
+      <td><div class="autocomplete-container">
+        <input class="person-input" data-seat="1" id="person_input_1" autocomplete="off">
+        <input type="hidden" id="seat_1_person" data-initial="" value="">
+        <span class="autocomplete-arrow">▼</span>
+      </div></td>
+      <td>
+        <select id="seat_1_status_code" class="status-select" data-initial="" data-saved-status=""><option value="">–</option></select>
+        <input type="hidden" id="seat_1_pricing_special_status_id">
+        <input type="hidden" id="seat_1_student_confirm">
+        <div id="seat_1_status_hints"></div>
+        <div id="seat_1_aff_repeat_wrapper"><input type="checkbox" id="seat_1_is_aff_repeat" data-initial="0"><input type="hidden" id="seat_1_aff_confirm"></div>
+      </td>
+      <td><input type="hidden" id="seat_1_height_attempted"><select id="seat_1_height_m" class="seat-height" data-server-height=""><option value="4000" selected>4000</option></select></td>
+    </tr>
+    <tr class="seat-row" data-seat="2">
+      <td><div class="autocomplete-container">
+        <input class="person-input" data-seat="2" id="person_input_2" autocomplete="off">
+        <input type="hidden" id="seat_2_person" data-initial="" value="">
+        <span class="autocomplete-arrow">▼</span>
+      </div></td>
+      <td>
+        <select id="seat_2_status_code" class="status-select" data-initial="" data-saved-status=""><option value="">–</option></select>
+        <input type="hidden" id="seat_2_pricing_special_status_id">
+        <input type="hidden" id="seat_2_student_confirm">
+        <div id="seat_2_status_hints"></div>
+        <div id="seat_2_aff_repeat_wrapper"><input type="checkbox" id="seat_2_is_aff_repeat" data-initial="0"><input type="hidden" id="seat_2_aff_confirm"></div>
+      </td>
+      <td><input type="hidden" id="seat_2_height_attempted"><select id="seat_2_height_m" class="seat-height" data-server-height=""><option value="4000" selected>4000</option></select></td>
+    </tr>
+    <tr class="seat-row" data-seat="3">
+      <td><div class="autocomplete-container">
+        <input class="person-input" data-seat="3" id="person_input_3" autocomplete="off">
+        <input type="hidden" id="seat_3_person" data-initial="" value="">
+        <span class="autocomplete-arrow">▼</span>
+      </div></td>
+      <td>
+        <select id="seat_3_status_code" class="status-select" data-initial="" data-saved-status=""><option value="">–</option></select>
+        <input type="hidden" id="seat_3_pricing_special_status_id">
+        <input type="hidden" id="seat_3_student_confirm">
+        <div id="seat_3_status_hints"></div>
+        <div id="seat_3_aff_repeat_wrapper"><input type="checkbox" id="seat_3_is_aff_repeat" data-initial="0"><input type="hidden" id="seat_3_aff_confirm"></div>
+      </td>
+      <td><input type="hidden" id="seat_3_height_attempted"><select id="seat_3_height_m" class="seat-height" data-server-height=""><option value="4000" selected>4000</option></select></td>
+    </tr>
+  </tbody></table>
+</form>
+<script src="load_editor.js"></script>
+<script src="harness.js"></script>
