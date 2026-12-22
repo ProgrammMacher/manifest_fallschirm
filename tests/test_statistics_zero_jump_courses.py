@@ -577,3 +577,159 @@ def test_zero_jump_relation_queries_stay_constant_when_scaling(training_app):
     assert set(_invoice_ids(two_rows)) == {first, second}
     assert one_count == two_count, (one_count, two_count)
     assert one_count <= 20, one_count
+
+
+def _context_without_zero_jump(app, args, monkeypatch):
+    from app.routes import load as load_routes
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            load_routes, "_add_zero_jump_classic_course_relations",
+            lambda *_args, **_kwargs: None,
+        )
+        return _context(app, args)
+
+
+def test_aff_zero_jump_invoice_filter_scope_and_operational_sums(training_app, monkeypatch):
+    app, fixture = training_app
+    person_id = _add_person(app, "AFF", "OhneSprung")
+    service_day = datetime(2026, 12, 22, 12)
+    invoice_id = _add_training_invoice(
+        app, person_id, 225, service_day,
+        [_manual("course_aff", "1600.00")], service_date=service_day.date(),
+    )
+    draft_id = _add_training_invoice(
+        app, person_id, 226, service_day,
+        [_manual("course_aff", "999.00")], stage="draft",
+    )
+    deleted_id = _add_training_invoice(
+        app, person_id, 227, service_day,
+        [_manual("course_aff", "999.00")], deleted=True,
+    )
+    candidate_ids = {invoice_id, draft_id, deleted_id}
+
+    def selected(context):
+        return context["filtered_invoice_ids"] & candidate_ids
+
+    expected_by_token = {
+        "__training_aff__": {invoice_id},
+        "__training_all__": {invoice_id},
+        "__training_classic__": set(),
+        "__training_student_plain__": set(),
+    }
+    for token, expected in expected_by_token.items():
+        args = [("status_code", token), ("person_id", str(person_id))]
+        context = _context(app, args)
+        baseline = _context_without_zero_jump(app, args, monkeypatch)
+        assert selected(context) == expected
+        assert context["invoice_count"] == len(expected)
+        assert _operational_signature(context) == _operational_signature(baseline)
+        assert context["total_loads"] == context["total_entries"] == 0
+        if not expected:
+            continue
+        assert context["ambiguous_invoice_rows"] == []
+        assert len(context["related_invoice_rows"]) == 1
+        row = context["related_invoice_rows"][0]
+        assert row["invoice_id"] == invoice_id
+        assert row["entry_ids"] == []
+        assert row["course_codes"] == ["course_aff"]
+        assert (row["net"], row["vat"], row["gross"]) == (
+            D("1600.00"), D("0.00"), D("1600.00"),
+        )
+        assert ZERO_JUMP_NOTE in row["assignment_note"]
+        assert context["training_invoice_summary"]["saldo_gross"] == D("1600.00")
+        assert context["training_position_summary"]["saldo_gross"] == D("1600.00")
+        assert context["training_position_summary"]["count"] == 1
+
+    other_person = _context(app, [
+        ("status_code", "__training_aff__"),
+        ("person_id", str(fixture["bob_id"])),
+    ])
+    assert selected(other_person) == set()
+
+    aff_args = [("status_code", "__training_aff__"), ("person_id", str(person_id))]
+    matching_date = _context(app, aff_args + [
+        ("from", "2026-12-22"), ("to", "2026-12-22"),
+    ])
+    assert selected(matching_date) == {invoice_id}
+    outside_date = _context(app, aff_args + [
+        ("from", "2026-12-23"), ("to", "2026-12-23"),
+    ])
+    assert selected(outside_date) == set()
+
+    from app.models.aircraft import Aircraft
+    with app.app_context():
+        aircraft_id = Aircraft.query.first().id
+    for dimension, value in (("airfield_id", fixture["nord_id"]), ("aircraft_id", aircraft_id)):
+        located = _context(app, aff_args + [(dimension, str(value))])
+        assert selected(located) == set()
+        assert located["matched_entries"] == []
+
+    repeated = _context(app, [
+        ("status_code", "__training_aff__"),
+        ("status_code", "__training_aff__"),
+        ("person_id", str(person_id)),
+    ])
+    assert selected(repeated) == {invoice_id}
+    assert repeated["invoice_count"] == 1
+
+
+def test_aff_zero_jump_invoice_html_pdf_full_amount_and_information_line(training_app, monkeypatch):
+    app, _fixture = training_app
+    person_id = _add_person(app, "AFF", "PdfOhneSprung")
+    service_day = datetime(2026, 12, 22, 12)
+    invoice_id = _add_training_invoice(
+        app, person_id, 225, service_day,
+        [_manual("course_aff", "1600.00")], service_date=service_day.date(),
+    )
+    information_header = (
+        "Vollständige zugehörige Rechnungen – nur zur Information, nicht addieren"
+    )
+
+    for token in ("__training_aff__", "__training_all__"):
+        args = [("status_code", token), ("person_id", str(person_id))]
+        query = urlencode(args)
+        context = _context(app, args)
+        assert len(context["related_invoice_rows"]) == 1
+        html = _admin_client(app).get("/loads/statistics?" + query).get_data(as_text=True)
+        assert_html_tile(html, "Rechnungen", 1, "text-muted", "fs-3 fw-bold")
+        assert f'data-invoice-id="{invoice_id}"' in html
+        assert "1.600,00" in html
+        assert information_header in html
+        assert "data-statistics-training-position-categories" in html
+        assert ZERO_JUMP_NOTE in html
+
+        for compact in (False, True):
+            suffix = "&compact=1" if compact else ""
+            pdf_html, document, pdf_bytes = render_statistics_pdf(
+                app, monkeypatch, query + suffix,
+            )
+            assert pdf_bytes.startswith(b"%PDF")
+            assert f'data-invoice-id="{invoice_id}"' in pdf_html
+            assert "1.600,00" in pdf_html
+            assert information_header in pdf_html
+            assert "data-statistics-training-position-categories" in pdf_html
+            assert ZERO_JUMP_NOTE in pdf_html
+            assert_operational_tiles(document, expected_invoice_count=1)
+
+
+def test_aff_invoice_with_existing_jumps_is_not_duplicated(training_app, monkeypatch):
+    app, fixture = training_app
+    args = [
+        ("status_code", "__training_aff__"),
+        ("person_id", str(fixture["alice_id"])),
+    ]
+    context = _context(app, args)
+    baseline = _context_without_zero_jump(app, args, monkeypatch)
+    invoice_id = fixture["manual_invoice_id"]
+
+    assert context["filtered_invoice_ids"] == baseline["filtered_invoice_ids"] == {invoice_id}
+    assert context["invoice_count"] == baseline["invoice_count"] == 1
+    assert len(context["related_invoice_rows"]) == 1
+    assert context["ambiguous_invoice_rows"] == []
+    assert context["training_invoice_summary"]["saldo_gross"] == D("100.00")
+    assert context["training_position_summary"]["saldo_gross"] == D("100.00")
+    assert context["training_position_summary"]["count"] == 1
+    assert context["training_position_summary"]["count"] == baseline["training_position_summary"]["count"]
+    assert context["total_entries"] == baseline["total_entries"] > 0
+    assert _operational_signature(context) == _operational_signature(baseline)

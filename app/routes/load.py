@@ -5073,7 +5073,7 @@ def _training_course_invoice_relations(entries_by_id, relations, direct_invoice_
 def _add_zero_jump_classic_course_relations(
     args, relations, direct_invoice_ids, ambiguous_ids,
 ):
-    """Ergänzt nur sprunglose Freifall-/Refresh-Rechnungen nach dem Bestandspfad."""
+    """Ergänzt sprunglose Freifall-/Refresh- und AFF-Vollkursrechnungen."""
     if args is None:
         return
     if hasattr(args, "getlist"):
@@ -5082,8 +5082,18 @@ def _add_zero_jump_classic_course_relations(
         single_status = args.get("status_code")
         raw_statuses = [single_status] if single_status is not None else []
     selected_groups = {str(value or "").strip() for value in raw_statuses}
-    if not selected_groups.intersection({"__training_classic__", "__training_all__"}):
+
+    classic_codes = ("course_ffk", "course_refresh")
+    course_codes = []
+    deposit_codes = set()
+    if selected_groups.intersection({"__training_classic__", "__training_all__"}):
+        course_codes.extend(classic_codes)
+        deposit_codes.update(f"{code}_deposit" for code in classic_codes)
+    if selected_groups.intersection({"__training_aff__", "__training_all__"}):
+        course_codes.append(AFF_COURSE_CODE)
+    if not course_codes:
         return
+    course_codes = tuple(course_codes)
 
     # Ohne eindeutigen Load-Bezug ist keine Flugplatz-/Flugzeugzuordnung zulässig.
     if (
@@ -5092,8 +5102,7 @@ def _add_zero_jump_classic_course_relations(
     ):
         return
 
-    course_codes = ("course_ffk", "course_refresh")
-    deposit_codes = {f"{code}_deposit" for code in course_codes}
+    # AFF-Anzahlungen bleiben unverändert im bestehenden LoadEntry-Pfad.
     manual_codes = set(course_codes) | deposit_codes
     candidates = (
         Invoice.query
