@@ -84,6 +84,22 @@ def test_shutdown_ui_has_explicit_scope_and_cross_tab_notification():
     assert "serverStatusText" in base
 
 
+def test_shutdown_screen_keeps_message_without_reconnect_control():
+    base = (ROOT / "app" / "templates" / "base.html").read_text(encoding="utf-8")
+    home = (ROOT / "app" / "templates" / "pwa" / "home.html").read_text(encoding="utf-8")
+    screen = base.split("function renderShutdownScreen(message) {", 1)[1].split(
+        "function announceServerShutdown", 1
+    )[0]
+
+    assert "⏻" in screen
+    assert "Server beendet" in screen
+    assert '" + message + "' in screen
+    assert "Du kannst den Browser schließen oder die Anwendung über das Desktop-Symbol neu starten." in base
+    assert "Erneut verbinden" not in base + home
+    for fragment in ("<button", "<a ", "onclick", "tabindex", "window.location.reload"):
+        assert fragment not in screen
+
+
 def test_splash_and_launcher_signal_existing_instance_without_restart_claim():
     splash = (ROOT / "splash.hta").read_text(encoding="utf-8")
     launcher = (ROOT / "manifest_launcher.py").read_text(encoding="utf-8")
