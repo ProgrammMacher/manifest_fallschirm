@@ -38,3 +38,23 @@ uploads/*
 *private-key*
 *private_key*
 auth_config.json
+
+# Lokale Ausbildungs- und Billing-Dokumentation
+/Notizen/Ausbildungskurse_Fachkonzept.md
+/Notizen/Ausbildungskurse_Technisches_Konzept.md
+/Notizen/Ausbildungskurse_Test_und_Abnahmeplan.md
+/Notizen/billing_phase1a_documentation.md
+
+# Lokale Migrationsberichte
+/data/migration_notice.json
+/data/upgrade_report.txt
+
+# Historische Launcher-Sicherung
+/manifest_launcher_broken.patch
+
+# Lokale historische Tests
+/tests/test_integration.py
+/tests/test_invoice_return_url.py
+/tests/test_membership_complete_workflow.py
+/tests/test_membership_ux_improvements.py
+/tests/test_return_url_fix.py
