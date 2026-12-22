@@ -473,6 +473,46 @@
       line-height: 1.18;
     }
 
+    .statistics-amount-summary-wrapper {
+      width: 72%;
+      margin: 2mm 0 0 auto;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+    .statistics-amount-summary {
+      width: 100%;
+      margin: 0;
+      font-size: 8.4pt;
+    }
+    .statistics-amount-summary caption {
+      caption-side: top;
+      text-align: left;
+      font-weight: 700;
+      padding: 0 0 1mm;
+    }
+    .statistics-amount-summary th,
+    .statistics-amount-summary td {
+      padding: 1.4mm 1.8mm;
+    }
+    .statistics-amount-summary .statistics-summary-saldo th,
+    .statistics-amount-summary .statistics-summary-saldo td {
+      background: #fef9c3;
+      border-top: 2px solid #ca8a04;
+      font-weight: 800;
+    }
+    .statistics-amount-summary-wrapper-ambiguous {
+      border: 1px solid #ca8a04;
+      padding: 1.5mm;
+    }
+    .statistics-amount-summary-wrapper-ambiguous caption {
+      color: #854d0e;
+    }
+    .statistics-summary-note {
+      margin: 1.5mm 0 0;
+      color: var(--muted);
+      font-size: 8pt;
+    }
+
     .load-overview-section {
       break-before: page;
       page-break-before: always;
@@ -630,6 +670,23 @@
       font-size: 6.9pt;
     }
 
+    body.compact .statistics-amount-summary-wrapper {
+      width: 78%;
+      margin-top: 1.4mm;
+    }
+    body.compact .statistics-amount-summary {
+      font-size: 7.6pt;
+    }
+    body.compact .statistics-amount-summary th,
+    body.compact .statistics-amount-summary td {
+      padding: 1mm 1.3mm;
+      font-size: 7.6pt;
+    }
+    body.compact .statistics-summary-note {
+      margin-top: 1mm;
+      font-size: 7.2pt;
+    }
+
     .detail-table .payment-method-cell {
       hyphens: auto;
       word-break: normal;
@@ -652,6 +709,42 @@
   </style>
 </head>
 <body class="{% if compact_mode %}compact{% endif %}">
+{% macro amount_summary_table(
+  summary,
+  summary_id,
+  caption='',
+  positive_label='Positive Beträge',
+  negative_label='Negative Beträge',
+  saldo_label='Saldo',
+  ambiguous=false
+) %}
+{% if summary.count %}
+<div class="statistics-amount-summary-wrapper{% if ambiguous %} statistics-amount-summary-wrapper-ambiguous{% endif %}">
+  <table class="statistics-amount-summary" data-statistics-summary="{{ summary_id }}">
+    {% if caption %}<caption>{{ caption }}</caption>{% endif %}
+    <thead>
+      <tr><th style="width:40%;">Bezeichnung</th><th class="text-end" style="width:20%;">Netto</th><th class="text-end" style="width:20%;">MwSt.</th><th class="text-end" style="width:20%;">Brutto</th></tr>
+    </thead>
+    <tbody>
+      {% for label, prefix, row_class in [
+        (positive_label, 'positive', 'statistics-summary-positive'),
+        (negative_label, 'negative', 'statistics-summary-negative'),
+        (saldo_label, 'saldo', 'statistics-summary-saldo'),
+      ] %}
+      {% if prefix == 'saldo' or summary[prefix ~ '_count'] %}
+      <tr class="{{ row_class }}" data-summary-row="{{ prefix }}">
+        <th>{{ label }}</th>
+        <td class="text-end nowrap" data-summary-value="net">{{ "{:,.2f}".format(summary[prefix ~ '_net']).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</td>
+        <td class="text-end nowrap" data-summary-value="vat">{{ "{:,.2f}".format(summary[prefix ~ '_vat']).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</td>
+        <td class="text-end nowrap" data-summary-value="gross">{{ "{:,.2f}".format(summary[prefix ~ '_gross']).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</td>
+      </tr>
+      {% endif %}
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+{% endmacro %}
   <main>
     <section class="hero">
       <div class="hero-top">
@@ -708,7 +801,7 @@
         </div>
       {% else %}
       <div class="summary-grid">
-        {% for tile in summary_tiles if not training_mode or tile.label in ['Durchgeführte Loads', 'Tatsächliche Sprünge', 'Tank-Stops', 'Schirmmiete-Positionen', 'Zeitraum'] %}
+        {% for tile in summary_tiles if not training_mode or tile.label in ['Durchgeführte Loads', 'Tatsächliche Sprünge', 'Tank-Stops', 'Schirmmiete-Positionen', 'Rechnungen', 'Zeitraum'] %}
           <div class="summary-card">
             <div class="summary-label">{{ tile.label }}</div>
             <div class="summary-value">{{ tile.value }}</div>
@@ -716,7 +809,6 @@
         {% endfor %}
       </div>
 
-      {% if not training_mode %}
       <!-- Summen-Aufschlüsselung -->
       <table style="width:100%;border-collapse:collapse;margin-top:10px;font-size:11px;">
         <thead>
@@ -734,39 +826,125 @@
             <td style="padding:3px 8px;text-align:right;">{{ "{:,.2f}".format(net_sum_jumps).replace(',','X').replace('.',',').replace('X','.') }} €</td>
             <td style="padding:3px 8px;text-align:right;">{{ "{:,.2f}".format(vat_sum_jumps).replace(',','X').replace('.',',').replace('X','.') }} €</td>
           </tr>
-          {% if extra_rental_sum_gross %}
-          <tr style="border-bottom:1px solid #e5e7eb;">
-            <td style="padding:3px 8px;">Schirmmiete</td>
+          {% if extra_rental_summary.count %}
+          <tr style="border-bottom:1px solid #e5e7eb;" data-statistics-category="rental">
+            <td style="padding:3px 8px;">
+              Schirmmiete
+              {% if extra_rental_summary.positive_count and extra_rental_summary.negative_count %}
+              <div style="font-size:10px;color:#4b5563;">
+                (+{{ "{:,.2f}".format(extra_rental_summary.positive_gross).replace(',','X').replace('.',',').replace('X','.') }} € /
+                {{ "{:,.2f}".format(extra_rental_summary.negative_gross).replace(',','X').replace('.',',').replace('X','.') }} €)
+              </div>
+              {% endif %}
+            </td>
             <td style="padding:3px 8px;text-align:right;">{{ "{:,.2f}".format(extra_rental_sum_gross).replace(',','X').replace('.',',').replace('X','.') }} €</td>
             <td style="padding:3px 8px;text-align:right;">{{ "{:,.2f}".format(extra_rental_sum_net).replace(',','X').replace('.',',').replace('X','.') }} €</td>
             <td style="padding:3px 8px;text-align:right;">{{ "{:,.2f}".format(extra_rental_sum_vat).replace(',','X').replace('.',',').replace('X','.') }} €</td>
           </tr>
           {% endif %}
-          {% if extra_orga_sum_gross %}
-          <tr style="border-bottom:1px solid #e5e7eb;">
-            <td style="padding:3px 8px;">Orga</td>
+          {% if extra_orga_summary.count %}
+          <tr style="border-bottom:1px solid #e5e7eb;" data-statistics-category="orga">
+            <td style="padding:3px 8px;">
+              Organisationspauschale
+              {% if extra_orga_summary.positive_count and extra_orga_summary.negative_count %}
+              <div style="font-size:10px;color:#4b5563;">
+                (+{{ "{:,.2f}".format(extra_orga_summary.positive_gross).replace(',','X').replace('.',',').replace('X','.') }} € /
+                {{ "{:,.2f}".format(extra_orga_summary.negative_gross).replace(',','X').replace('.',',').replace('X','.') }} €)
+              </div>
+              {% endif %}
+            </td>
             <td style="padding:3px 8px;text-align:right;">{{ "{:,.2f}".format(extra_orga_sum_gross).replace(',','X').replace('.',',').replace('X','.') }} €</td>
             <td style="padding:3px 8px;text-align:right;">{{ "{:,.2f}".format(extra_orga_sum_net).replace(',','X').replace('.',',').replace('X','.') }} €</td>
             <td style="padding:3px 8px;text-align:right;">{{ "{:,.2f}".format(extra_orga_sum_vat).replace(',','X').replace('.',',').replace('X','.') }} €</td>
           </tr>
           {% endif %}
-          {% if manual_sum_gross %}
-          <tr style="border-bottom:1px solid #e5e7eb;">
-            <td style="padding:3px 8px;">Manuelle Rechnungen</td>
-            <td style="padding:3px 8px;text-align:right;">{{ "{:,.2f}".format(manual_sum_gross).replace(',','X').replace('.',',').replace('X','.') }} €</td>
-            <td style="padding:3px 8px;text-align:right;">{{ "{:,.2f}".format(manual_sum_net).replace(',','X').replace('.',',').replace('X','.') }} €</td>
-            <td style="padding:3px 8px;text-align:right;">{{ "{:,.2f}".format(manual_sum_vat).replace(',','X').replace('.',',').replace('X','.') }} €</td>
+          {% if manual_category_summaries.total.count %}
+          <tr style="border-bottom:1px solid #e5e7eb;" data-statistics-manual-categories>
+            <td style="padding:3px 8px;">
+              <div style="font-weight:600;">Rechnungen ohne LoadEntry gesamt</div>
+              <div style="font-size:10px;line-height:1.35;color:#4b5563;">
+                {% for key, label in (
+                  ('membership', 'Mitgliedsbeiträge'),
+                  ('courses', 'Ausbildungskurse'),
+                  ('deposits', 'Anzahlungen'),
+                  ('manual', 'Manuelle Positionen'),
+                  ('review', 'Klärungsbedarf'),
+                ) %}
+                {% set category = manual_category_summaries[key] %}
+                {% if category.count %}
+                <span style="display:inline-block;margin:1px 10px 1px 0;" data-manual-category="{{ key }}">
+                  <span{% if key == 'review' %} style="color:#92400e;font-weight:600;"{% endif %}>{{ label }}:</span>
+                  <strong>{{ "{:,.2f}".format(category.saldo_gross).replace(',','X').replace('.',',').replace('X','.') }} €</strong>
+                  {% if category.positive_count and category.negative_count %}
+                  <span style="white-space:nowrap;">
+                    (+{{ "{:,.2f}".format(category.positive_gross).replace(',','X').replace('.',',').replace('X','.') }} € /
+                    {{ "{:,.2f}".format(category.negative_gross).replace(',','X').replace('.',',').replace('X','.') }} €)
+                  </span>
+                  {% endif %}
+                </span>
+                {% endif %}
+                {% endfor %}
+              </div>
+            </td>
+            <td style="padding:3px 8px;text-align:right;vertical-align:top;">{{ "{:,.2f}".format(manual_sum_gross).replace(',','X').replace('.',',').replace('X','.') }} €</td>
+            <td style="padding:3px 8px;text-align:right;vertical-align:top;">{{ "{:,.2f}".format(manual_sum_net).replace(',','X').replace('.',',').replace('X','.') }} €</td>
+            <td style="padding:3px 8px;text-align:right;vertical-align:top;">{{ "{:,.2f}".format(manual_sum_vat).replace(',','X').replace('.',',').replace('X','.') }} €</td>
           </tr>
           {% endif %}
-          <tr style="background:#fef9c3;font-weight:bold;border-top:2px solid #ca8a04;">
-            <td style="padding:4px 8px;">GESAMT</td>
-            <td style="padding:4px 8px;text-align:right;">{{ "{:,.2f}".format(gross_sum_total).replace(',','X').replace('.',',').replace('X','.') }} €</td>
+          {% if training_mode and training_position_summary.count and not training_position_errors %}
+          <tr style="border-bottom:1px solid #e5e7eb;" data-statistics-training-position-categories>
+            <td colspan="4" style="padding:3px 8px;font-size:10px;line-height:1.35;color:#4b5563;">
+              <div style="font-weight:600;">Vollständige zugehörige Rechnungen – nur zur Information, nicht addieren:</div>
+              <div>
+                <span style="display:inline-block;margin:1px 10px 1px 0;" data-training-invoice-count>{{ invoice_count }} {{ 'Rechnung' if invoice_count == 1 else 'Rechnungen' }}</span>
+                <span style="display:inline-block;margin:1px 10px 1px 0;" data-training-invoice-saldo>Rechnungssaldo brutto: <strong>{{ "{:,.2f}".format(training_invoice_summary.saldo_gross).replace(',','X').replace('.',',').replace('X','.') }} €</strong></span>
+                {% for key, label in (
+                  ('load', 'Load-bezogene Rechnungspositionen'),
+                  ('courses', 'Ausbildungskurse'),
+                  ('deposits', 'Anzahlungen'),
+                  ('membership', 'Mitgliedsbeiträge'),
+                  ('manual', 'Manuelle Positionen'),
+                ) %}
+                {% set category = training_position_category_summaries[key] %}
+                {% if category.count %}
+                <span style="display:inline-block;margin:1px 10px 1px 0;" data-training-position-category="{{ key }}">{{ label }}: {{ "{:,.2f}".format(category.saldo_gross).replace(',','X').replace('.',',').replace('X','.') }} €</span>
+                {% endif %}
+                {% endfor %}
+                {% if training_position_summary.positive_count %}
+                <span style="display:inline-block;margin:1px 10px 1px 0;color:#166534;" data-training-position-sign="positive">Positive Positionen: +{{ "{:,.2f}".format(training_position_summary.positive_gross).replace(',','X').replace('.',',').replace('X','.') }} €</span>
+                {% endif %}
+                {% if training_position_summary.negative_count %}
+                <span style="display:inline-block;margin:1px 10px 1px 0;color:#991b1b;" data-training-position-sign="negative">Negative Positionen: {{ "{:,.2f}".format(training_position_summary.negative_gross).replace(',','X').replace('.',',').replace('X','.') }} €</span>
+                {% endif %}
+                {% if training_ambiguous_invoice_summary.count %}
+                <span style="display:inline-block;margin:1px 10px 1px 0;color:#92400e;" data-training-position-ambiguous>davon mehrdeutig ({{ training_ambiguous_invoice_summary.count }}): {{ "{:,.2f}".format(training_ambiguous_invoice_summary.saldo_gross).replace(',','X').replace('.',',').replace('X','.') }} € – bereits im Saldo enthalten</span>
+                {% endif %}
+              </div>
+            </td>
+          </tr>
+          {% endif %}
+          <tr style="border-bottom:1px solid #e5e7eb;" data-statistics-total-sign="positive">
+            <td style="padding:3px 8px;">Positive Beträge</td>
+            <td style="padding:3px 8px;text-align:right;">{{ "{:,.2f}".format(total_amount_summary.positive_gross).replace(',','X').replace('.',',').replace('X','.') }} €</td>
+            <td style="padding:3px 8px;text-align:right;color:#6b7280;">—</td>
+            <td style="padding:3px 8px;text-align:right;color:#6b7280;">—</td>
+          </tr>
+          {% if total_amount_summary.negative_count %}
+          <tr style="border-bottom:1px solid #e5e7eb;" data-statistics-total-sign="negative">
+            <td style="padding:3px 8px;">Negative Beträge</td>
+            <td style="padding:3px 8px;text-align:right;">{{ "{:,.2f}".format(total_amount_summary.negative_gross).replace(',','X').replace('.',',').replace('X','.') }} €</td>
+            <td style="padding:3px 8px;text-align:right;color:#6b7280;">—</td>
+            <td style="padding:3px 8px;text-align:right;color:#6b7280;">—</td>
+          </tr>
+          {% endif %}
+          <tr style="background:#fef9c3;font-weight:bold;border-top:2px solid #ca8a04;" data-statistics-total-sign="saldo">
+            <td style="padding:4px 8px;">GESAMTSALDO</td>
+            <td style="padding:4px 8px;text-align:right;">{{ "{:,.2f}".format(total_amount_summary.saldo_gross).replace(',','X').replace('.',',').replace('X','.') }} €</td>
             <td style="padding:4px 8px;text-align:right;">{{ "{:,.2f}".format(net_sum_total).replace(',','X').replace('.',',').replace('X','.') }} €</td>
             <td style="padding:4px 8px;text-align:right;">{{ "{:,.2f}".format(vat_sum_total).replace(',','X').replace('.',',').replace('X','.') }} €</td>
           </tr>
         </tbody>
       </table>
-      {% endif %}
     </section>
 
     <section class="section">
@@ -809,8 +987,9 @@
           </div>
         </div>
 
-        <div class="chart-panel">
+        <div class="chart-panel" id="statisticsPdfBlockRanking" data-statistics-block="ranking">
           <div class="chart-title">Springer-Ranking</div>
+          {% if 'ranking' not in collapsed_block_ids %}
           <div class="chart-subtitle">Top 12 Personen nach Anzahl Sprüngen</div>
           <div class="chart-stack">
             {% if ranking_preview %}
@@ -826,6 +1005,7 @@
               <div class="muted">Keine Rankingdaten im aktuellen Filter.</div>
             {% endif %}
           </div>
+          {% endif %}
         </div>
       </div>
     </section>
@@ -852,7 +1032,8 @@
           </div>
         </div>
 
-        <div class="panel">
+        {% if 'ranking' not in collapsed_block_ids %}
+        <div class="panel" id="statisticsPdfBlockRankingDetails" data-statistics-block="ranking">
           <div class="panel-title">Alle Springerinnen und Springer im Berichtszeitraum</div>
           <div class="metric-list">
             {% if jumper_ranking %}
@@ -876,11 +1057,13 @@
             {% endif %}
           </div>
         </div>
+        {% endif %}
       </div>
     </section>
 
-    <section class="section load-overview-section">
+    <section class="section load-overview-section" id="statisticsPdfBlockLoads" data-statistics-block="loads">
       <h2 class="section-title">Load-Übersicht</h2>
+      {% if 'loads' not in collapsed_block_ids %}
       <p class="section-subtitle">Verdichtete Sicht auf alle durchgeführten Loads im Filterbereich.</p>
       <table>
         <thead>
@@ -916,10 +1099,12 @@
           {% endfor %}
         </tbody>
       </table>
+      {% endif %}
     </section>
 
-    <section class="section">
+    <section class="section" id="statisticsPdfBlockPositions" data-statistics-block="positions">
       <h2 class="section-title">{% if training_mode %}A. Tatsächlich durchgeführte Sprünge{% else %}Gefilterte Positionen{% endif %}</h2>
+      {% if 'positions' not in collapsed_block_ids %}
       <p class="section-subtitle">{% if training_mode %}Ausschließlich LoadEntries abgeschlossener Loads aus dem aktuellen Filter.{% else %}Alle gefilterten Positionen (Load-basiert und manuelle Rechnungen) inklusive Preisaufschlüsselung.{% endif %}</p>
       {% set detail_col_count = 9
           + (1 if show_col_net else 0)
@@ -981,25 +1166,22 @@
             <tr><td colspan="{{ detail_col_count }}" class="muted">Keine Sprünge im aktuellen Filter.</td></tr>
           {% endfor %}
         </tbody>
-        <tfoot>
-          <tr>
-            <th colspan="9" class="text-end">Summe</th>
-            {% if show_col_net %}<th class="text-end nowrap">{{ "{:,.2f}".format(matched_entries | sum(attribute='price_net')).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</th>{% endif %}
-            {% if show_col_vat %}<th class="text-end nowrap">{{ "{:,.2f}".format(matched_entries | sum(attribute='price_vat')).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</th>{% endif %}
-            {% if show_col_vatrate %}<th class="text-end">–</th>{% endif %}
-            {% if show_col_payment %}<th>–</th>{% endif %}
-            {% if show_col_invoice_number %}<th>–</th>{% endif %}
-            {% if show_col_gross %}<th class="text-end nowrap">{{ "{:,.2f}".format(matched_entries | sum(attribute='price_gross')).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</th>{% endif %}
-          </tr>
-        </tfoot>
       </table>
+      {{ amount_summary_table(
+        positions_summary,
+        'positions',
+        'Summe der tatsächlich durchgeführten Sprünge' if training_mode else 'Summe der gefilterten Positionen'
+      ) }}
+      {% endif %}
     </section>
 
     {% if training_mode %}
-    <section class="section">
+    <section class="section" id="statisticsPdfBlockInvoices" data-statistics-block="invoices">
       <h2 class="section-title">B. Zugehörige Rechnungen ({{ related_invoice_rows|length }})</h2>
+      {% if 'invoices' not in collapsed_block_ids %}
       <p class="section-subtitle">
-        Vollständige Rechnungsbeträge zur Information, keine gemeinsame Einnahmensumme.
+        Vollständige Rechnungsbeträge zur Information. Die arithmetische Belegsumme ist keine
+        automatisch eindeutige Einnahmen- oder Abrechnungssumme.
         {% if ambiguous_invoice_rows %}{{ ambiguous_invoice_rows|length }} mehrdeutige Zuordnung(en) gesondert gekennzeichnet.{% endif %}
       </p>
       <table class="detail-table manual-invoice-table">
@@ -1039,12 +1221,37 @@
           {% endfor %}
         </tbody>
       </table>
+      {{ amount_summary_table(
+        training_invoice_summary,
+        'training-invoices',
+        'Arithmetische Summe aller angezeigten Rechnungen – keine eindeutige Einnahmen- oder Abrechnungssumme',
+        positive_label='Positive Rechnungsbeträge',
+        negative_label='Negative Rechnungsbeträge',
+        saldo_label='Rechnungssaldo'
+      ) }}
+      {% if ambiguous_invoice_rows %}
+      {{ amount_summary_table(
+        training_ambiguous_invoice_summary,
+        'training-invoices-ambiguous',
+        'Davon mehrdeutige Zuordnungen – informative Teilsumme, bereits im Saldo enthalten und nicht erneut zu addieren',
+        positive_label='Positive Rechnungsbeträge',
+        negative_label='Negative Rechnungsbeträge',
+        saldo_label='Rechnungssaldo',
+        ambiguous=true
+      ) }}
+      {% endif %}
+      <p class="statistics-summary-note">
+        Die Rechnungssummen können von den Sprungsummen abweichen, da Ausbildungskurse über Kursrechnungen abgerechnet werden.
+        Mehrdeutige Zuordnungen und Anzahlungen sind gesondert zu beachten.
+      </p>
+      {% endif %}
     </section>
     {% endif %}
 
     {% if extra_rental_items %}
-      <section class="section">
+      <section class="section" id="statisticsPdfBlockRental" data-statistics-block="rental">
         <h2 class="section-title">Zusatzpositionen Schirmmiete</h2>
+        {% if 'rental' not in collapsed_block_ids %}
         <table>
           <thead>
             <tr>
@@ -1075,12 +1282,19 @@
             {% endfor %}
           </tbody>
         </table>
+        {{ amount_summary_table(
+          extra_rental_summary,
+          'rental',
+          'Summe Zusatzpositionen – Schirmmiete'
+        ) }}
+        {% endif %}
       </section>
     {% endif %}
 
     {% if extra_orga_items %}
-      <section class="section">
+      <section class="section" id="statisticsPdfBlockOrga" data-statistics-block="orga">
         <h2 class="section-title">Zusatzpositionen Organisationspauschale</h2>
+        {% if 'orga' not in collapsed_block_ids %}
         <table>
           <thead>
             <tr>
@@ -1111,73 +1325,84 @@
             {% endfor %}
           </tbody>
         </table>
+        {{ amount_summary_table(
+          extra_orga_summary,
+          'orga',
+          'Summe Zusatzpositionen – Organisationspauschale'
+        ) }}
+        {% endif %}
       </section>
     {% endif %}
 
-    {% if manual_invoice_rows %}
-      <section class="section">
-        <h2 class="section-title">Manuelle Rechnungen</h2>
-        <p class="section-subtitle">Manuelle Rechnungspositionen inkl. Rechnungstext und steuerlicher Aufschlüsselung.</p>
-        <table class="manual-invoice-table">
+    {% if not training_mode %}
+      <section class="section" id="generalInvoiceOverview" data-statistics-block="invoices">
+        <h2 class="section-title">Rechnungen ({{ invoice_count }})</h2>
+        {% if 'invoices' not in collapsed_block_ids %}
+        <p class="section-subtitle">
+          Vollständige Rechnungsbeträge zur Information. Sie können auch nicht gefilterte Positionen enthalten
+          und werden nicht erneut zur Statistik-Gesamtsumme addiert.
+        </p>
+        <table class="detail-table manual-invoice-table" id="generalInvoiceTable">
           <thead>
             <tr>
-              <th style="width: 8%;">Datum</th>
-              <th style="width: 6%;">Zeit</th>
-              <th style="width: 10%;">Rechnung</th>
-              <th style="width: 10%;">Person</th>
-              <th style="width: 20%;">Rechnungstext / Position</th>
-              <th style="width: 16%;">Menge x EP = GP (Brutto)</th>
-              <th style="width: 7%;" class="text-end">MwSt-Satz</th>
-              <th style="width: 7%;" class="text-end">MwSt</th>
-              <th style="width: 8%;" class="text-end">Netto</th>
-              <th style="width: 8%;" class="text-end">Brutto</th>
+              <th style="width:4%;">Nr.</th><th style="width:12%;">Rechnungsnummer</th>
+              <th style="width:8%;">Datum</th><th style="width:10%;">Person</th>
+              <th style="width:12%;">Rechnungsart</th><th style="width:7%;">Netto</th>
+              <th style="width:7%;">MwSt.</th><th style="width:7%;">Brutto</th>
+              <th style="width:10%;">Zahlungsstatus</th><th>Positionen / Hinweise</th>
             </tr>
           </thead>
           <tbody>
-            {% for row in manual_invoice_rows %}
-              {% set qty = row.quantity|default('1.00')|float %}
-              {% set unit = row.manual_unit|default('') %}
-              {% set unit_price = row.unit_price_gross|default('0.00')|float %}
-              {% set gross = row.gross|default('0.00')|float %}
-              {% set net = row.net|default('0.00')|float %}
-              {% set vat = row.vat|default('0.00')|float %}
-              {% set vat_rate = row.vat_rate|default('0.00')|float %}
-              <tr>
-                <td class="nowrap">{{ row.load_date or '–' }}</td>
-                <td class="nowrap">{{ row.load_time or '–' }}</td>
-                <td>
-                  {{ row.invoice_number or '–' }}
-                  <span class="subtext">{{ row.invoice_status or '' }}</span>
-                </td>
-                <td>{{ row.person_name or '–' }}</td>
-                <td>
-                  <div><strong>{{ row.invoice_title or 'Manuelle Positionen' }}</strong></div>
-                  <span class="subtext">{{ row.item_desc or 'Manuelle Position' }}</span>
-                </td>
-                <td>
-                  {{ "{:,.2f}".format(qty).replace(',', 'X').replace('.', ',').replace('X', '.') }}
-                  {% if unit %} {{ unit }}{% endif %}
-                  x
-                  {{ "{:,.2f}".format(unit_price).replace(',', 'X').replace('.', ',').replace('X', '.') }} €
-                  =
-                  {{ "{:,.2f}".format(gross).replace(',', 'X').replace('.', ',').replace('X', '.') }} €
-                </td>
-                <td class="text-end nowrap">{{ "{:,.2f}".format(vat_rate).replace(',', 'X').replace('.', ',').replace('X', '.') }} %</td>
-                <td class="text-end nowrap">{{ "{:,.2f}".format(vat).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</td>
-                <td class="text-end nowrap">{{ "{:,.2f}".format(net).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</td>
-                <td class="text-end nowrap">{{ "{:,.2f}".format(gross).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</td>
-              </tr>
+            {% for row in invoice_overview_rows %}
+            <tr data-invoice-id="{{ row.invoice_id }}">
+              <td>{{ loop.index }}</td>
+              <td>{{ row.invoice_number }}</td>
+              <td class="nowrap">
+                {{ row.invoice_date_label }}
+                {% if row.invoice_time_label %}<span class="subtext">{{ row.invoice_time_label }} Uhr</span>{% endif %}
+                {% if row.service_date_label %}<span class="subtext">Leistung: {{ row.service_date_label }}</span>{% endif %}
+              </td>
+              <td>{{ row.person_name }}</td>
+              <td>{{ row.invoice_kind }}</td>
+              <td class="text-end nowrap">{{ "{:,.2f}".format(row.net).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</td>
+              <td class="text-end nowrap">{{ "{:,.2f}".format(row.vat).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</td>
+              <td class="text-end nowrap">{{ "{:,.2f}".format(row.gross).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</td>
+              <td>{{ row.invoice_status }}{% if row.payment_method %}<span class="subtext">{{ row.payment_method }}</span>{% endif %}</td>
+              <td>
+                <strong>{{ row.invoice_title }}</strong>
+                {% if row.item_desc %}<span class="subtext">{{ row.item_desc }}</span>{% endif %}
+                {% for p in row.manual_positions %}
+                <span class="subtext">
+                  {{ p.item_desc }}:
+                  {{ "{:,.2f}".format(p.quantity|default('1.00')|float).replace(',', 'X').replace('.', ',').replace('X', '.') }}
+                  {{ p.manual_unit or '' }} ×
+                  {{ "{:,.2f}".format(p.unit_price_gross|default('0.00')|float).replace(',', 'X').replace('.', ',').replace('X', '.') }} € =
+                  {{ "{:,.2f}".format(p.gross|default('0.00')|float).replace(',', 'X').replace('.', ',').replace('X', '.') }} €
+                  (MwSt {{ "{:,.2f}".format(p.vat_rate|default('0.00')|float).replace(',', 'X').replace('.', ',').replace('X', '.') }} %)
+                </span>
+                {% endfor %}
+                <span class="subtext">{{ row.assignment_note }}</span>
+                {% if row.coverage_note %}<span class="subtext">{{ row.coverage_note }}</span>{% endif %}
+                {% if row.entry_ids_csv %}<span class="subtext">Entry-IDs: {{ row.entry_ids_csv }}</span>{% endif %}
+              </td>
+            </tr>
+            {% else %}
+            <tr><td colspan="10" class="muted">Keine Rechnungen im aktuellen Filter.</td></tr>
             {% endfor %}
           </tbody>
-          <tfoot>
-            <tr>
-              <th colspan="7" class="text-end">Summe manuelle Rechnungen</th>
-              <th class="text-end nowrap">{{ "{:,.2f}".format(manual_sum_vat).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</th>
-              <th class="text-end nowrap">{{ "{:,.2f}".format(manual_sum_net).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</th>
-              <th class="text-end nowrap">{{ "{:,.2f}".format(manual_sum_gross).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</th>
-            </tr>
-          </tfoot>
         </table>
+        {{ amount_summary_table(
+          invoice_overview_summary,
+          'general-invoices',
+          'Summe der vollständigen angezeigten Rechnungen',
+          positive_label='Positive Rechnungsbeträge',
+          negative_label='Negative Rechnungsbeträge',
+          saldo_label='Rechnungssaldo'
+        ) }}
+        <p class="statistics-summary-note">
+          Die Rechnungsübersicht weist vollständige Belege aus und entspricht daher nicht zwingend der gefilterten Positionssumme.
+        </p>
+        {% endif %}
       </section>
     {% endif %}
 

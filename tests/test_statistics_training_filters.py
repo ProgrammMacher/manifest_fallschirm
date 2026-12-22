@@ -1,11 +1,18 @@
 """Ausbildungsfilter der Load-Statistik in strikter Temp-DB-Isolation."""
 import csv
 import io
+import re
 from datetime import date, datetime
 from decimal import Decimal
 
 import pytest
 from werkzeug.datastructures import MultiDict
+
+from statistics_pdf_helpers import (
+    assert_html_tile,
+    assert_operational_tiles,
+    render_statistics_pdf,
+)
 
 
 ALL_TRAINING_KEYS = (
@@ -222,8 +229,9 @@ def _assert_entries(context, fixture, keys):
         assert context["total_entries"] == len(actual)
         assert all(row.get("entry_id") for row in context["matched_entries"])
     else:
-        # Allgemeine Statistik ohne Ausbildungsfilter bleibt unverändert.
-        assert context["total_entries"] == len(actual) + context["manual_item_count"]
+        # Allgemeine Statistik: Sprungzahl und Finanzpositionen bleiben getrennt.
+        assert context["total_entries"] == len(actual)
+        assert len(context["matched_entries"]) == len(actual) + context["manual_item_count"]
 
 
 def _admin_client(app):
@@ -281,6 +289,26 @@ def test_overlapping_status_selection_never_double_counts(training_app):
     assert context["total_loads"] == 3
 
 
+def test_combined_training_filters_have_same_invoice_ids_as_all_training(training_app):
+    app, _fixture = training_app
+    all_training = _context(app, [("status_code", "__training_all__")])
+    combined = _context(app, [
+        ("status_code", "__training_classic__"),
+        ("status_code", "__training_aff__"),
+        ("status_code", "__training_student_plain__"),
+    ])
+
+    assert combined["filtered_invoice_ids"] == all_training["filtered_invoice_ids"]
+    assert combined["invoice_count"] == all_training["invoice_count"] == 1
+    displayed_ids = [
+        row["invoice_id"]
+        for row in combined["related_invoice_rows"] + combined["ambiguous_invoice_rows"]
+    ]
+    assert len(displayed_ids) == len(set(displayed_ids)) == combined["invoice_count"]
+    assert set(displayed_ids) == combined["filtered_invoice_ids"]
+    assert combined["invoice_overview_rows"] == []
+
+
 def test_date_airfield_and_person_filters_remain_and_combined(training_app):
     app, fixture = training_app
     base_args = [
@@ -302,7 +330,45 @@ def test_date_airfield_and_person_filters_remain_and_combined(training_app):
     )
 
 
-def test_baseline_without_training_filter_is_unchanged(training_app):
+def test_multiple_airfields_and_persons_keep_training_rules(training_app):
+    app, fixture = training_app
+    airfields = [
+        ("airfield_id", str(fixture["nord_id"])),
+        ("airfield_id", str(fixture["sued_id"])),
+        ("airfield_id", str(fixture["nord_id"])),
+    ]
+    persons = [
+        ("person_id", str(fixture["alice_id"])),
+        ("person_id", str(fixture["bob_id"])),
+        ("person_id", str(fixture["alice_id"])),
+    ]
+
+    multiple_airfields = _context(app, [
+        ("status_code", "__training_all__"),
+        *airfields,
+    ])
+    _assert_entries(multiple_airfields, fixture, ALL_TRAINING_KEYS)
+    assert multiple_airfields["total_loads"] == 3
+
+    multiple_persons = _context(app, [
+        ("status_code", "__training_all__"),
+        *persons,
+    ])
+    _assert_entries(multiple_persons, fixture, ALL_TRAINING_KEYS)
+    assert multiple_persons["total_loads"] == 3
+
+    bob_keys = {"aff2_repeat", "aff2_single", "ek2_south", "normal_south"}
+    alice_keys = tuple(key for key in ALL_TRAINING_KEYS if key not in bob_keys)
+    combined = _context(app, [
+        ("status_code", "__training_all__"),
+        *airfields,
+        ("person_id", str(fixture["alice_id"])),
+    ])
+    _assert_entries(combined, fixture, alice_keys)
+    assert combined["filtered_invoice_ids"] == multiple_airfields["filtered_invoice_ids"]
+
+
+def test_baseline_without_training_filter_separates_jumps_and_financial_positions(training_app):
     app, fixture = training_app
     context = _context(app)
     _assert_entries(context, fixture, ALL_COMPLETED_KEYS)
@@ -646,13 +712,20 @@ def test_course_invoice_is_related_but_not_a_jump(training_app):
     aff = _context(app, [("status_code", "__training_aff__")])
     assert _invoice_ids(aff["related_invoice_rows"]) == [fixture["manual_invoice_id"]]
     row = aff["related_invoice_rows"][0]
-    assert row["invoice_kind"] == "Vollständige Kursrechnung"
+    assert row["invoice_kind"] == "Vollständige Kursrechnung AFF-Kurs"
     assert row["gross"] == Decimal("100.00")
     assert row["entry_ids"]
     assert aff["manual_item_count"] == 0
-    assert _context(app, [("status_code", "__training_classic__")])["related_invoice_rows"] == []
-    assert _context(app, [("status_code", "__training_student_plain__")])["related_invoice_rows"] == []
-    assert _invoice_ids(_context(app, [("status_code", "__training_all__")])["related_invoice_rows"]) == [fixture["manual_invoice_id"]]
+    assert aff["invoice_count"] == 1
+    classic = _context(app, [("status_code", "__training_classic__")])
+    plain = _context(app, [("status_code", "__training_student_plain__")])
+    all_training = _context(app, [("status_code", "__training_all__")])
+    assert classic["related_invoice_rows"] == []
+    assert classic["invoice_count"] == 0
+    assert plain["related_invoice_rows"] == []
+    assert plain["invoice_count"] == 0
+    assert _invoice_ids(all_training["related_invoice_rows"]) == [fixture["manual_invoice_id"]]
+    assert all_training["invoice_count"] == 1
 
 
 def test_direct_and_course_invoices_share_jump_period_and_full_amounts(training_app):
@@ -681,6 +754,8 @@ def test_direct_and_course_invoices_share_jump_period_and_full_amounts(training_
     ])
     assert _jump_ids(february) == [ek2_id]
     assert _invoice_ids(february["related_invoice_rows"]) == [direct_id, course_id]
+    assert february["filtered_invoice_ids"] == {direct_id, course_id}
+    assert february["invoice_count"] == 2
     direct_row = february["related_invoice_rows"][0]
     course_row = february["related_invoice_rows"][1]
     assert direct_row["gross"] == Decimal("89.00")
@@ -695,6 +770,7 @@ def test_direct_and_course_invoices_share_jump_period_and_full_amounts(training_
     ])
     assert _jump_ids(march) == [march_entry_id]
     assert _invoice_ids(march["related_invoice_rows"]) == [course_id]
+    assert march["invoice_count"] == 1
     assert march["related_invoice_rows"][0]["coverage_note"]
 
     normal = _context(app, [
@@ -703,6 +779,7 @@ def test_direct_and_course_invoices_share_jump_period_and_full_amounts(training_
     ])
     assert _jump_ids(normal) == [normal_id]
     assert _invoice_ids(normal["related_invoice_rows"]) == [direct_id]
+    assert normal["invoice_count"] == 1
 
 
 def test_multiple_direct_invoices_and_unbilled_entries(training_app):
@@ -730,8 +807,12 @@ def test_multiple_direct_invoices_and_unbilled_entries(training_app):
     ])
     assert set(_jump_ids(context)) == {normal_id, april_entry_id}
     assert _invoice_ids(context["related_invoice_rows"]) == [first_id, second_id]
+    assert context["filtered_invoice_ids"] == {first_id, second_id}
+    assert context["invoice_count"] == 2
     assert draft_id not in _invoice_ids(context["related_invoice_rows"])
     assert deleted_id not in _invoice_ids(context["related_invoice_rows"])
+    assert draft_id not in context["filtered_invoice_ids"]
+    assert deleted_id not in context["filtered_invoice_ids"]
     assert all("Mehrere direkte finale Rechnungen" in row["assignment_note"]
                for row in context["related_invoice_rows"])
 
@@ -741,6 +822,7 @@ def test_multiple_direct_invoices_and_unbilled_entries(training_app):
     ])
     assert _jump_ids(april) == [april_entry_id]
     assert april["related_invoice_rows"] == []
+    assert april["invoice_count"] == 0
 
 
 def test_deposits_require_unique_course_assignment(training_app):
@@ -756,9 +838,10 @@ def test_deposits_require_unique_course_assignment(training_app):
 
     unique = _context(app, args)
     assert _invoice_ids(unique["related_invoice_rows"]) == [full_id, deposit_id]
+    assert unique["invoice_count"] == 2
     assert unique["related_invoice_rows"][0]["gross"] == Decimal("290.00")
     assert unique["related_invoice_rows"][1]["gross"] == Decimal("100.00")
-    assert unique["related_invoice_rows"][1]["invoice_kind"] == "Anzahlung"
+    assert unique["related_invoice_rows"][1]["invoice_kind"] == "Anzahlung Einweisungskurs 2"
     assert "related_invoice_sum_gross" not in unique
 
     second_deposit_id = _add_training_invoice(app, bob, 122, datetime(2026, 1, 12, 12), [
@@ -766,6 +849,7 @@ def test_deposits_require_unique_course_assignment(training_app):
     ])
     nonunique_deposit = _context(app, args)
     assert _invoice_ids(nonunique_deposit["related_invoice_rows"]) == [full_id]
+    assert nonunique_deposit["invoice_count"] == 1
     assert deposit_id not in _invoice_ids(nonunique_deposit["related_invoice_rows"])
     assert second_deposit_id not in _invoice_ids(nonunique_deposit["related_invoice_rows"])
     assert nonunique_deposit["ambiguous_invoice_rows"] == []
@@ -776,6 +860,8 @@ def test_deposits_require_unique_course_assignment(training_app):
     ambiguous = _context(app, args)
     assert ambiguous["related_invoice_rows"] == []
     assert _invoice_ids(ambiguous["ambiguous_invoice_rows"]) == [full_id, second_full_id]
+    assert ambiguous["filtered_invoice_ids"] == {full_id, second_full_id}
+    assert ambiguous["invoice_count"] == 2
     assert all("Mehrere Kursbuchungen" in row["assignment_note"]
                for row in ambiguous["ambiguous_invoice_rows"])
 
@@ -803,6 +889,10 @@ def test_aff_direct_invoice_kinds_and_mixed_invoice(training_app):
     assert _invoice_ids(context["related_invoice_rows"]) == [
         repeat_invoice, single_invoice, mixed_invoice,
     ]
+    assert context["filtered_invoice_ids"] == {
+        repeat_invoice, single_invoice, mixed_invoice,
+    }
+    assert context["invoice_count"] == 3
     kinds = {row["invoice_id"]: row["invoice_kind"] for row in context["related_invoice_rows"]}
     assert kinds[repeat_invoice] == "Kostenpflichtige AFF-Wiederholung"
     assert kinds[single_invoice] == "Kostenpflichtiger AFF-Einzelsprung"
@@ -862,3 +952,162 @@ def test_ambiguous_invoices_have_identical_html_pdf_csv_xlsx_rows(training_app, 
     ]
     assert [row[columns["Rechnungs-ID"]] for row in ambiguous_xlsx] == expected_ids
     assert all(row[columns["Brutto"]] == 290 for row in ambiguous_xlsx)
+
+
+def test_pdf_invoice_count_training_variants_match_html_compact_and_normal(
+    training_app, monkeypatch,
+):
+    from urllib.parse import urlencode
+
+    app, fixture = training_app
+    bob_keys = {"aff2_repeat", "aff2_single", "ek2_south", "normal_south"}
+    alice_keys = [key for key in ALL_TRAINING_KEYS if key not in bob_keys]
+
+    # Das Fixture enthält bereits eine AFF-Kursrechnung. Weitere direkte
+    # Rechnungen werden über die vorhandenen Ausbildungs-Entries verteilt.
+    direct_ids = []
+    for index in range(23):
+        entry_key = alice_keys[index % len(alice_keys)]
+        direct_ids.append(_add_training_invoice(
+            app,
+            fixture["alice_id"],
+            1000 + index,
+            datetime(2026, 1, 6, 12),
+            [{
+                "entry_id": fixture["entries"][entry_key],
+                "amount": "10.00",
+                "description": "Direkte Ausbildungsrechnung",
+            }],
+        ))
+
+    expected_ids = set(direct_ids) | {fixture["manual_invoice_id"]}
+    expected_count = len(expected_ids)
+    variants = (
+        [("status_code", "__training_all__")],
+        [
+            ("status_code", "__training_classic__"),
+            ("status_code", "__training_aff__"),
+            ("status_code", "__training_student_plain__"),
+        ],
+    )
+
+    for args in variants:
+        context = _context(app, args)
+        assert context["filtered_invoice_ids"] == expected_ids
+        assert context["invoice_count"] == expected_count
+        displayed_ids = [
+            row["invoice_id"]
+            for row in context["related_invoice_rows"] + context["ambiguous_invoice_rows"]
+        ]
+        assert len(displayed_ids) == len(set(displayed_ids)) == expected_count
+        assert set(displayed_ids) == expected_ids
+        assert context["invoice_overview_rows"] == []
+
+        query = urlencode(args)
+        html_response = _admin_client(app).get(f"/loads/statistics?{query}")
+        assert html_response.status_code == 200
+        html_text = html_response.get_data(as_text=True)
+        assert_html_tile(
+            html_text,
+            "Rechnungen",
+            expected_count,
+            "text-muted",
+            "fs-3 fw-bold",
+        )
+        html_ids = [int(value) for value in re.findall(r'data-invoice-id="(\d+)"', html_text)]
+        assert len(html_ids) == len(set(html_ids)) == expected_count
+        assert set(html_ids) == expected_ids
+
+        for suffix in ("", "&compact=1"):
+            pdf_html, document, _pdf_bytes = render_statistics_pdf(
+                app, monkeypatch, query + suffix,
+            )
+            assert_html_tile(
+                pdf_html,
+                "Rechnungen",
+                expected_count,
+                "summary-label",
+                "summary-value",
+            )
+            pdf_ids = [int(value) for value in re.findall(r'data-invoice-id="(\d+)"', pdf_html)]
+            assert len(pdf_ids) == len(set(pdf_ids)) == expected_count
+            assert set(pdf_ids) == set(html_ids) == expected_ids
+            assert_operational_tiles(document, expected_count)
+
+
+def test_step_b_training_collapse_preserves_course_and_deposit_data(training_app, monkeypatch):
+    from urllib.parse import urlencode
+
+    from test_statistics_multiselect import (
+        _block_parser,
+        _block_record,
+        _block_content_signature,
+        _collapse_data_signature,
+    )
+
+    app, fixture = training_app
+    bob = fixture["bob_id"]
+    full_id = _add_training_invoice(app, bob, 120, datetime(2026, 1, 10, 12), [
+        {"source": "manual", "code": "course_ek2", "amount": "290.00"},
+    ], prepaid=Decimal("100.00"))
+    deposit_id = _add_training_invoice(app, bob, 121, datetime(2026, 1, 11, 12), [
+        {"source": "manual", "code": "course_ek2_deposit", "amount": "100.00"},
+    ])
+    args = [("status_code", "__training_classic__"), ("person_id", str(bob))]
+    expected_ids = [full_id, deposit_id]
+
+    baseline = _context(app, args)
+    assert _invoice_ids(baseline["related_invoice_rows"]) == expected_ids
+    assert baseline["related_invoice_rows"][0]["invoice_kind"] == "Vollständige Kursrechnung Einweisungskurs 2"
+    assert baseline["related_invoice_rows"][1]["invoice_kind"] == "Anzahlung Einweisungskurs 2"
+    assert baseline["invoice_count"] == 2
+    baseline_signature = _collapse_data_signature(baseline)
+
+    collapsed_args = args + [("collapsed", "positions"), ("collapsed", "invoices")]
+    collapsed = _context(app, collapsed_args)
+    assert _collapse_data_signature(collapsed) == baseline_signature
+    assert _invoice_ids(collapsed["related_invoice_rows"]) == expected_ids
+
+    client = _admin_client(app)
+    query = urlencode(args)
+    open_html = client.get("/loads/statistics?" + query).get_data(as_text=True)
+    assert [int(value) for value in re.findall(r'data-invoice-id="(\d+)"', open_html)] == expected_ids
+    assert "Vollständige Kursrechnung" in open_html
+    assert "Anzahlung" in open_html
+
+    collapsed_html = client.get(
+        "/loads/statistics?" + urlencode(collapsed_args)
+    ).get_data(as_text=True)
+    collapsed_html_parser = _block_parser(collapsed_html)
+    assert collapsed_html_parser.triggers["positions"]["aria-expanded"] == "false"
+    assert collapsed_html_parser.triggers["invoices"]["aria-expanded"] == "false"
+    # HTML blendet nur per Bootstrap aus; Kurs- und Anzahlungsdaten bleiben im DOM.
+    assert [int(value) for value in re.findall(r'data-invoice-id="(\d+)"', collapsed_html)] == expected_ids
+    assert "Vollständige Kursrechnung" in collapsed_html
+    assert "Anzahlung" in collapsed_html
+
+    for compact in (False, True):
+        suffix = "&compact=1" if compact else ""
+        open_pdf_html, open_document, _ = render_statistics_pdf(
+            app, monkeypatch, query + suffix,
+        )
+        assert [int(value) for value in re.findall(r'data-invoice-id="(\d+)"', open_pdf_html)] == expected_ids
+        assert "Vollständige Kursrechnung" in open_pdf_html
+        assert "Anzahlung" in open_pdf_html
+        assert _block_record(_block_parser(open_pdf_html), "invoices")["tables"] == 2
+        assert_operational_tiles(open_document, expected_invoice_count=2)
+
+        pdf_args = collapsed_args + ([("compact", "1")] if compact else [])
+        pdf_html, document, pdf_bytes = render_statistics_pdf(
+            app, monkeypatch, urlencode(pdf_args),
+        )
+        assert pdf_bytes.startswith(b"%PDF")
+        parser = _block_parser(pdf_html)
+        positions = _block_record(parser, "positions")
+        invoices = _block_record(parser, "invoices")
+        assert positions["tables"] == positions["rows"] == 0
+        assert invoices["tables"] == invoices["rows"] == 0
+        assert _block_content_signature(positions)[2] == "A. Tatsächlich durchgeführte Sprünge"
+        assert _block_content_signature(invoices)[2] == "B. Zugehörige Rechnungen (2)"
+        assert 'data-invoice-id=' not in pdf_html
+        assert_operational_tiles(document, expected_invoice_count=2)

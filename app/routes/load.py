@@ -30,6 +30,7 @@ from flask import (
 )
 
 from sqlalchemy import and_, or_
+from werkzeug.datastructures import MultiDict
 
 from app import db, now_local
 now_berlin = now_local  # Alias für Abwärtskompatibilität
@@ -46,7 +47,13 @@ from app.models.pricing_special_status import PricingSpecialStatus, PricingSpeci
 from app.services.billing_service import BillingService, _image_to_data_uri, _invoice_payment_label
 from app.services.display_service import generate_qr_png_buffer, build_display_qr_url
 from app.services.pdf_service import generate_pdf_from_html
-from app.services.payment_data_service import compose_invoice_label, invoice_sort_value_from
+from app.services.payment_data_service import (
+    _course_names_by_code,
+    _manual_invoice_course_topic,
+    compose_invoice_label,
+    format_invoice_label,
+    invoice_sort_value_from,
+)
 from app.services.block_color_palette import BLOCK_COLOR_PALETTES
 from app.services.jump_balance import (
     AFF_STATUS_CODES,
@@ -3477,6 +3484,62 @@ def _statistics_status_sql_condition(selections):
     return or_(*conditions) if conditions else None
 
 
+def _statistics_id_selection(args, name: str) -> tuple[int, ...]:
+    """Liest eine ID-Mehrfachauswahl zentral, validiert und dedupliziert sie."""
+    if hasattr(args, "getlist"):
+        raw_values = args.getlist(name)
+    else:
+        single = args.get(name)
+        raw_values = [single] if single is not None else []
+
+    selected: set[int] = set()
+    for raw in raw_values:
+        token = str(raw or "").strip()
+        if not token:
+            continue
+        try:
+            value = int(token)
+        except (TypeError, ValueError):
+            abort(400, description=f"Ungültige ID für {name}: {token}")
+        if value <= 0:
+            abort(400, description=f"Ungültige ID für {name}: {token}")
+        selected.add(value)
+    return tuple(sorted(selected))
+
+
+STATISTICS_COLLAPSIBLE_BLOCK_IDS = (
+    "loads",
+    "ranking",
+    "positions",
+    "invoices",
+    "rental",
+    "orga",
+)
+
+
+def _statistics_collapsed_block_ids(args) -> list[str]:
+    """Liest ausschließlich bekannte Darstellungs-IDs, ohne Statistikfilter zu verändern."""
+    requested = {
+        str(value or "").strip()
+        for value in args.getlist("collapsed")
+    }
+    return [
+        block_id
+        for block_id in STATISTICS_COLLAPSIBLE_BLOCK_IDS
+        if block_id in requested
+    ]
+
+
+def _statistics_url_with_args(endpoint: str, args) -> str:
+    """Erzeugt eine URL ohne Verlust wiederholter Query-Parameter."""
+    pairs = []
+    for key in args.keys():
+        values = args.getlist(key) if hasattr(args, "getlist") else [args.get(key)]
+        pairs.extend((key, value) for value in values if value is not None)
+    query = urlencode(pairs)
+    return url_for(endpoint) + (f"?{query}" if query else "")
+
+
 def _build_stats_query(args):
     """
     Query für completed Loads + optionale Filter.
@@ -3507,14 +3570,14 @@ def _build_stats_query(args):
         if dt_to:
             q = q.filter(eff <= dt_to)
 
-    # Flugplatz / Flugzeug
-    airfield_id = parse_int(args.get("airfield_id"))
-    if airfield_id:
-        q = q.filter(Load.airfield_id == airfield_id)
+    # Flugplatz / Flugzeug: OR innerhalb der Dimension, AND zwischen beiden.
+    airfield_ids = _statistics_id_selection(args, "airfield_id")
+    if airfield_ids:
+        q = q.filter(Load.airfield_id.in_(airfield_ids))
 
-    aircraft_id = parse_int(args.get("aircraft_id"))
-    if aircraft_id:
-        q = q.filter(Load.aircraft_id == aircraft_id)
+    aircraft_ids = _statistics_id_selection(args, "aircraft_id")
+    if aircraft_ids:
+        q = q.filter(Load.aircraft_id.in_(aircraft_ids))
 
     # Tanken
     tank = (args.get("tanken") or "").strip().lower()
@@ -3524,7 +3587,7 @@ def _build_stats_query(args):
         q = q.filter(Load.fuel_required.is_(False))
 
     # Entry-basierte Filter (join nur wenn gebraucht)
-    person_id = parse_int(args.get("person_id"))
+    person_ids = _statistics_id_selection(args, "person_id")
 
     status_selections = _statistics_status_selections(args)
 
@@ -3532,10 +3595,10 @@ def _build_stats_query(args):
     gear_filter_active = bool(gear_raw)
     want_gear = gear_raw in ("1", "true", "on", "ja", "yes")
 
-    if person_id or status_selections or gear_filter_active:
+    if person_ids or status_selections or gear_filter_active:
         q = q.join(LoadEntry, LoadEntry.load_id == Load.id)
-        if person_id:
-            q = q.filter(LoadEntry.person_id == person_id)
+        if person_ids:
+            q = q.filter(LoadEntry.person_id.in_(person_ids))
         if status_selections:
             q = q.filter(_statistics_status_sql_condition(status_selections))
         if gear_filter_active:
@@ -3550,7 +3613,7 @@ def _build_stats_query(args):
 
 def _make_entry_matcher(args):
     """Predicate: nur Entries, die den aktuellen Entry-Filtern entsprechen."""
-    person_id = parse_int(args.get("person_id"))
+    person_ids = _statistics_id_selection(args, "person_id")
 
     status_selections = _statistics_status_selections(args)
 
@@ -3559,7 +3622,7 @@ def _make_entry_matcher(args):
     want_gear = gear_raw in ("1", "true", "on", "ja", "yes")
 
     def entry_matches(e: LoadEntry) -> bool:
-        if person_id and int(getattr(e, "person_id", 0) or 0) != int(person_id):
+        if person_ids and int(getattr(e, "person_id", 0) or 0) not in person_ids:
             return False
         if status_selections:
             status_code = normalize_status_code(getattr(e, "status_code", ""))
@@ -3727,6 +3790,22 @@ def _invoice_number_missing_label() -> str:
     return "noch nicht abgerechnet"
 
 
+def _format_statistics_invoice_label(invoice) -> str:
+    """Zentrale Billing-Bezeichnung mit dem bisherigen Statistik-Fallback."""
+    try:
+        seq_number = getattr(invoice, "seq_number", None)
+        if seq_number is None or int(seq_number) <= 0:
+            return _invoice_number_missing_label()
+        year = getattr(invoice, "invoice_year", None)
+        if not year:
+            year = getattr(getattr(invoice, "created_at", None), "year", None)
+        if not year:
+            return _invoice_number_missing_label()
+        return format_invoice_label(invoice)
+    except Exception:
+        return _invoice_number_missing_label()
+
+
 def _invoice_number_label(
     invoice_year,
     seq_number,
@@ -3797,14 +3876,48 @@ def _manual_status_codes_for_person(person: Person | None) -> set[str]:
 
 
 def _manual_invoice_number_label(invoice: Invoice) -> str:
-    return _invoice_number_label(
-        getattr(invoice, "invoice_year", None),
-        getattr(invoice, "seq_number", None),
-        getattr(invoice, "created_at", None),
-        getattr(invoice, "document_type", None),
-        getattr(invoice, "membership_year", None),
-        is_manual=True,
-    )
+    return _format_statistics_invoice_label(invoice)
+
+
+def _statistics_manual_category(invoice, item) -> str:
+    """Fachkategorie einer bereits gefilterten manuellen Rechnungsposition."""
+    code = (getattr(item, "manual_position_code", "") or "").strip()
+    source = (getattr(item, "item_source", "") or "").strip().lower()
+    document_type = (getattr(invoice, "document_type", "") or "").strip().lower()
+    items = list(getattr(invoice, "items", None) or [item])
+    invoice_codes = {
+        (getattr(other, "manual_position_code", "") or "").strip()
+        for other in items
+    }
+    course_codes = FULL_COURSE_CODES | DEPOSIT_COURSE_CODES
+    has_course = bool(invoice_codes.intersection(course_codes))
+    has_membership = document_type == "membership" or "membership" in invoice_codes
+
+    if (
+        getattr(item, "load_entry_id", None) is not None
+        or getattr(item, "load_entry", None) is not None
+        or source != "manual"
+        or document_type not in {"", "invoice", "membership"}
+        or (has_course and has_membership)
+    ):
+        return "review"
+    if code in DEPOSIT_COURSE_CODES:
+        return "deposits"
+    if code in FULL_COURSE_CODES:
+        # Ein fehlender pricing_period_id ändert einen gültigen Kurscode nicht.
+        return "courses"
+    if code == "membership":
+        return "membership"
+    if code == "manual":
+        # Wie in der zentralen Rechnungsart ist eine Periode bei einer reinen
+        # manuellen Rechnung unklar; zusätzliche Positionen neben Kurs/Beitrag
+        # bleiben dagegen eigenständig generische manuelle Positionen.
+        if getattr(invoice, "pricing_period_id", None) is not None and not (
+            has_course or has_membership
+        ):
+            return "review"
+        return "manual"
+    return "review"
 
 
 def _build_manual_invoice_item_rows(args) -> list[dict]:
@@ -3812,7 +3925,12 @@ def _build_manual_invoice_item_rows(args) -> list[dict]:
     to_d = _parse_date_ymd(args.get("to"))
     dt_from, dt_to = _dt_range(from_d, to_d)
 
-    person_id = parse_int(args.get("person_id"))
+    person_ids = _statistics_id_selection(args, "person_id")
+    airfield_ids = _statistics_id_selection(args, "airfield_id")
+    aircraft_ids = _statistics_id_selection(args, "aircraft_id")
+    if (airfield_ids or aircraft_ids) and not person_ids:
+        return []
+
     if hasattr(args, "getlist"):
         status_filters = {
             (s or "").strip()
@@ -3831,16 +3949,20 @@ def _build_manual_invoice_item_rows(args) -> list[dict]:
         if code not in STATISTICS_TRAINING_GROUPS
     }
 
-    # Statistik bleibt load-zentriert bei Flugplatz/Flugzeug/Tanken/Schirmmiete/Orga.
-    # Manuelle Rechnungspositionen ignorieren diese filterfremden Parameter bewusst.
+    # Nur Positionen ohne LoadEntry-Bezug sind flugplatzunabhängig. Bei einem
+    # Flugplatz-/Flugzeugfilter ohne Personenauswahl wurde oben bereits
+    # zurückgegeben; mit Personenauswahl bleibt deren Finanzscope erhalten.
     q = (
         Invoice.query
-        .options(joinedload(Invoice.person), selectinload(Invoice.items))
+        .options(
+            joinedload(Invoice.person),
+            selectinload(Invoice.items).selectinload(InvoiceItem.load_entry),
+        )
         .join(InvoiceItem, InvoiceItem.invoice_id == Invoice.id)
         .filter(
             Invoice.is_deleted.is_(False),
             Invoice.stage == "final",
-            InvoiceItem.item_source == "manual",
+            InvoiceItem.load_entry_id.is_(None),
         )
         .distinct()
     )
@@ -3848,7 +3970,7 @@ def _build_manual_invoice_item_rows(args) -> list[dict]:
     rows: list[dict] = []
     for inv in q.all():
         person = getattr(inv, "person", None)
-        if person_id and int(getattr(inv, "person_id", 0) or 0) != int(person_id):
+        if person_ids and int(getattr(inv, "person_id", 0) or 0) not in person_ids:
             continue
 
         status_codes = _manual_status_codes_for_person(person)
@@ -3878,7 +4000,7 @@ def _build_manual_invoice_item_rows(args) -> list[dict]:
         status_label = ", ".join(sorted(status_codes))
 
         for item in list(getattr(inv, "items", []) or []):
-            if (getattr(item, "item_source", "") or "").strip().lower() != "manual":
+            if getattr(item, "load_entry_id", None) is not None:
                 continue
 
             gross = Decimal(str(getattr(item, "amount", 0) or "0.00"))
@@ -3892,14 +4014,15 @@ def _build_manual_invoice_item_rows(args) -> list[dict]:
             rows.append({
                 "invoice_id": getattr(inv, "id", None),
                 "row_type": "manual_invoice",
-                "item_type": "Manuelle Rechnung",
+                "manual_category": _statistics_manual_category(inv, item),
+                "item_type": "Flugplatzunabhängige Rechnungsposition",
                 "item_desc": (getattr(item, "description", "") or getattr(inv, "manual_title", "") or "Manuelle Position").strip(),
                 "invoice_title": (getattr(inv, "manual_title", "") or "Manuelle Positionen").strip(),
                 "load_id": "",
                 "load_number": invoice_label,
                 "load_date": eff_dt.strftime("%d.%m.%Y") if eff_dt else "",
                 "load_time": eff_dt.strftime("%H:%M") if eff_dt else "",
-                "airfield": "",
+                "airfield": "flugplatzunabhängig",
                 "aircraft": "",
                 "height_m": "",
                 "fuel_required": "",
@@ -3944,6 +4067,41 @@ def _fmt_money_de(value, decimals: int = 2) -> str:
     return s.replace(",", "X").replace(".", ",").replace("X", ".")
 
 
+def _statistics_filtered_invoice_ids(context) -> set[int]:
+    """Eindeutige Rechnungs-IDs aus den bereits gefilterten Statistikzeilen."""
+    entry_ids = sorted({
+        int(row.get("entry_id"))
+        for row in (context.get("matched_entries") or [])
+        if row.get("entry_id")
+    })
+    invoice_ids: set[int] = {
+        int(row.get("invoice_id"))
+        for key in (
+            "manual_invoice_rows",
+            "related_invoice_rows",
+            "ambiguous_invoice_rows",
+        )
+        for row in (context.get(key) or [])
+        if row.get("invoice_id")
+    }
+
+    if entry_ids:
+        entry_invoice_rows = (
+            db.session.query(InvoiceItem.invoice_id)
+            .join(Invoice, Invoice.id == InvoiceItem.invoice_id)
+            .filter(
+                InvoiceItem.load_entry_id.in_(entry_ids),
+                Invoice.is_deleted.is_(False),
+                Invoice.stage == "final",
+            )
+            .distinct()
+            .all()
+        )
+        invoice_ids.update(int(row[0]) for row in entry_invoice_rows if row and row[0])
+
+    return invoice_ids
+
+
 def _statistics_filtered_invoice_kpis(context) -> dict:
     """
     Rechnungs-Kennzahlen auf derselben Datenbasis wie die aktuelle Statistik.
@@ -3961,30 +4119,11 @@ def _statistics_filtered_invoice_kpis(context) -> dict:
     """
     from app.routes.billing import _invoice_open_amount_for_kpi
 
-    entry_ids = sorted({
-        int(row.get("entry_id"))
-        for row in (context.get("matched_entries") or [])
-        if row.get("entry_id")
-    })
-    invoice_ids: set[int] = {
-        int(row.get("invoice_id"))
-        for row in (context.get("manual_invoice_rows") or [])
-        if row.get("invoice_id")
-    }
-
-    if entry_ids:
-        entry_invoice_rows = (
-            db.session.query(InvoiceItem.invoice_id)
-            .join(Invoice, Invoice.id == InvoiceItem.invoice_id)
-            .filter(
-                InvoiceItem.load_entry_id.in_(entry_ids),
-                Invoice.is_deleted.is_(False),
-                Invoice.stage == "final",
-            )
-            .distinct()
-            .all()
-        )
-        invoice_ids.update(int(row[0]) for row in entry_invoice_rows if row and row[0])
+    invoice_ids = context.get("filtered_invoice_ids")
+    if invoice_ids is None:
+        invoice_ids = _statistics_filtered_invoice_ids(context)
+    else:
+        invoice_ids = set(invoice_ids)
 
     invoices = []
     if invoice_ids:
@@ -4011,9 +4150,138 @@ def _statistics_filtered_invoice_kpis(context) -> dict:
     }
 
 
+def _build_general_invoice_overview_rows(invoice_ids, matched_entries, manual_invoice_rows):
+    """Präsentationszeilen aus bereits gefilterten Rechnungs-IDs, ohne neue Filterlogik."""
+    from app.routes.billing import _invoice_totals
+
+    if not invoice_ids:
+        return []
+
+    matched_entry_ids = {
+        int(row.get("entry_id"))
+        for row in matched_entries
+        if row.get("entry_id")
+    }
+    manual_by_invoice = defaultdict(list)
+    for row in manual_invoice_rows:
+        if row.get("invoice_id"):
+            manual_by_invoice[int(row["invoice_id"])].append(row)
+
+    invoices = (
+        Invoice.query
+        .filter(
+            Invoice.id.in_(sorted(invoice_ids)),
+            Invoice.is_deleted.is_(False),
+            Invoice.stage == "final",
+        )
+        .options(
+            joinedload(Invoice.person),
+            selectinload(Invoice.items).selectinload(InvoiceItem.load_entry),
+        )
+        .all()
+    )
+
+    rows = []
+    for invoice in invoices:
+        invoice_id = int(invoice.id)
+        items = list(getattr(invoice, "items", []) or [])
+        manual_rows = manual_by_invoice.get(invoice_id, [])
+        linked_entry_ids = sorted({
+            int(item.load_entry_id)
+            for item in items
+            if item.load_entry_id in matched_entry_ids
+        })
+        has_any_load_reference = any(
+            item.load_entry_id is not None for item in items
+        )
+
+        descriptions = []
+        for item in items:
+            include = (
+                item.load_entry_id in matched_entry_ids
+                or (item.load_entry_id is None and bool(manual_rows))
+            )
+            if not include:
+                continue
+            text = (getattr(item, "description", "") or "").strip()
+            if text and text not in descriptions:
+                descriptions.append(text)
+        for row in manual_rows:
+            text = (row.get("item_desc") or "").strip()
+            if text and text not in descriptions:
+                descriptions.append(text)
+
+        if linked_entry_ids:
+            invoice_kind = "Rechnung mit LoadEntry-Bezug"
+            assignment_note = "Direkte LoadEntry-Verknüpfung im aktuellen Filter"
+            if manual_rows:
+                invoice_kind += " + flugplatzunabhängige Positionen"
+        elif has_any_load_reference:
+            invoice_kind = "Rechnung mit Load-Bezug außerhalb des Filters"
+            assignment_note = (
+                "Flugplatzunabhängige Position(en); übriger Load-Bezug "
+                "liegt außerhalb des aktuellen Filters"
+            )
+        else:
+            invoice_kind = "Flugplatzunabhängige Rechnung"
+            assignment_note = "Position(en) ohne LoadEntry-Bezug"
+
+        has_outside_positions = any(
+            item.load_entry_id is not None
+            and item.load_entry_id not in matched_entry_ids
+            for item in items
+        ) or any(
+            item.load_entry_id is None and not manual_rows
+            for item in items
+        )
+        created_at = getattr(invoice, "created_at", None)
+        service_date = getattr(invoice, "service_date", None)
+        net, vat, gross = _invoice_totals(invoice)
+        rows.append({
+            "row_type": "invoice_overview",
+            "invoice_id": invoice_id,
+            "invoice_number": format_invoice_label(invoice),
+            "invoice_sort": invoice_sort_value_from(
+                getattr(invoice, "invoice_year", None),
+                getattr(invoice, "seq_number", None),
+            ),
+            "invoice_date_label": created_at.strftime("%d.%m.%Y") if created_at else "",
+            "invoice_time_label": created_at.strftime("%H:%M") if created_at else "",
+            "service_date_label": service_date.strftime("%d.%m.%Y") if service_date else "",
+            "person_name": getattr(getattr(invoice, "person", None), "full_name", ""),
+            "invoice_title": getattr(invoice, "manual_title", "") or "Manuelle Positionen",
+            "invoice_kind": invoice_kind,
+            "item_desc": "; ".join(descriptions),
+            "manual_positions": manual_rows,
+            "net": net,
+            "vat": vat,
+            "gross": gross,
+            "invoice_status": _invoice_status_label(
+                getattr(invoice, "is_paid", False),
+                getattr(invoice, "payment_method", None),
+                getattr(invoice, "payment_state", None),
+            ),
+            "payment_method": _invoice_payment_split_label(
+                getattr(invoice, "payment_method", None),
+                getattr(invoice, "prepaid_voucher_amount", None),
+            ),
+            "assignment_status": "unique",
+            "assignment_note": assignment_note,
+            "coverage_note": (
+                "Enthält weitere Positionen außerhalb des aktuellen Filters."
+                if has_outside_positions else ""
+            ),
+            "entry_ids_csv": ",".join(str(entry_id) for entry_id in linked_entry_ids),
+        })
+
+    rows.sort(key=lambda row: (row["invoice_sort"] or 0, row["invoice_id"]))
+    return rows
+
+
 def _build_invoice_info_by_entry(entry_ids: list[int]) -> dict[int, dict[str, object]]:
     """Liefert je LoadEntry die zuletzt erstellte, nicht stornierte Rechnung inkl. Snapshot-Betraege."""
     invoice_info_by_entry: dict[int, dict[str, object]] = {}
+    invoice_ids_by_entry: dict[int, int] = {}
     if not entry_ids:
         return invoice_info_by_entry
 
@@ -4069,6 +4337,7 @@ def _build_invoice_info_by_entry(entry_ids: list[int]) -> dict[int, dict[str, ob
         le_id = int(load_entry_id or 0)
         if le_id <= 0 or le_id in invoice_info_by_entry:
             continue
+        invoice_ids_by_entry[le_id] = int(invoice_id or 0)
         invoice_info_by_entry[le_id] = {
             "invoice_status": _invoice_status_label(is_paid, payment_method, payment_state),
             "payment_method": _invoice_payment_split_label(payment_method, prepaid_voucher_amount),
@@ -4085,12 +4354,31 @@ def _build_invoice_info_by_entry(entry_ids: list[int]) -> dict[int, dict[str, ob
             "vat_rate": Decimal(str(item_vat_rate or "0.00")),
         }
 
+    invoice_ids = sorted({
+        invoice_id for invoice_id in invoice_ids_by_entry.values() if invoice_id > 0
+    })
+    if invoice_ids:
+        invoices = (
+            Invoice.query
+            .filter(Invoice.id.in_(invoice_ids))
+            .options(joinedload(Invoice.items).joinedload(InvoiceItem.load_entry))
+            .all()
+        )
+        invoices_by_id = {int(invoice.id): invoice for invoice in invoices}
+        for entry_id, invoice_id in invoice_ids_by_entry.items():
+            invoice = invoices_by_id.get(invoice_id)
+            if invoice is not None:
+                invoice_info_by_entry[entry_id]["invoice_number"] = (
+                    _format_statistics_invoice_label(invoice)
+                )
+
     return invoice_info_by_entry
 
 
 def _build_invoice_info_by_person(person_ids: list[int]) -> dict[int, dict[str, str]]:
     """Liefert je Person die neueste abgeschlossene, nicht stornierte Rechnung."""
     invoice_info: dict[int, dict[str, str]] = {}
+    invoice_ids_by_person: dict[int, int] = {}
     if not person_ids:
         return invoice_info
 
@@ -4137,6 +4425,7 @@ def _build_invoice_info_by_person(person_ids: list[int]) -> dict[int, dict[str, 
         pid = int(person_id or 0)
         if pid <= 0 or pid in invoice_info:
             continue
+        invoice_ids_by_person[pid] = int(invoice_id or 0)
         invoice_info[pid] = {
             "invoice_status": _invoice_status_label(is_paid, payment_method, payment_state),
             "payment_method": _invoice_payment_split_label(payment_method, prepaid_voucher_amount),
@@ -4147,6 +4436,24 @@ def _build_invoice_info_by_person(person_ids: list[int]) -> dict[int, dict[str, 
             "invoice_seq": seq_number if seq_number is not None else "",
             "invoice_sort": invoice_sort_value_from(invoice_year, seq_number),
         }
+
+    invoice_ids = sorted({
+        invoice_id for invoice_id in invoice_ids_by_person.values() if invoice_id > 0
+    })
+    if invoice_ids:
+        invoices = (
+            Invoice.query
+            .filter(Invoice.id.in_(invoice_ids))
+            .options(joinedload(Invoice.items).joinedload(InvoiceItem.load_entry))
+            .all()
+        )
+        invoices_by_id = {int(invoice.id): invoice for invoice in invoices}
+        for person_id, invoice_id in invoice_ids_by_person.items():
+            invoice = invoices_by_id.get(invoice_id)
+            if invoice is not None:
+                invoice_info[person_id]["invoice_number"] = (
+                    _format_statistics_invoice_label(invoice)
+                )
 
     return invoice_info
 
@@ -4763,7 +5070,165 @@ def _training_course_invoice_relations(entries_by_id, relations, direct_invoice_
     return ambiguous_ids, coverage_outside
 
 
-def _training_invoice_relation_map(matched_load_entries):
+def _add_zero_jump_classic_course_relations(
+    args, relations, direct_invoice_ids, ambiguous_ids,
+):
+    """Ergänzt nur sprunglose Freifall-/Refresh-Rechnungen nach dem Bestandspfad."""
+    if args is None:
+        return
+    if hasattr(args, "getlist"):
+        raw_statuses = args.getlist("status_code")
+    else:
+        single_status = args.get("status_code")
+        raw_statuses = [single_status] if single_status is not None else []
+    selected_groups = {str(value or "").strip() for value in raw_statuses}
+    if not selected_groups.intersection({"__training_classic__", "__training_all__"}):
+        return
+
+    # Ohne eindeutigen Load-Bezug ist keine Flugplatz-/Flugzeugzuordnung zulässig.
+    if (
+        _statistics_id_selection(args, "airfield_id")
+        or _statistics_id_selection(args, "aircraft_id")
+    ):
+        return
+
+    course_codes = ("course_ffk", "course_refresh")
+    deposit_codes = {f"{code}_deposit" for code in course_codes}
+    manual_codes = set(course_codes) | deposit_codes
+    candidates = (
+        Invoice.query
+        .filter(
+            Invoice.stage == "final",
+            Invoice.is_deleted.is_(False),
+            Invoice.items.any(and_(
+                InvoiceItem.item_source == "manual",
+                InvoiceItem.manual_position_code.in_(sorted(manual_codes)),
+            )),
+            # Keine loadverknüpfte Position: keine Dubletten oder abgeleiteten Loads.
+            ~Invoice.items.any(InvoiceItem.load_entry_id.isnot(None)),
+        )
+        .options(selectinload(Invoice.items))
+        .order_by(Invoice.invoice_year, Invoice.seq_number, Invoice.id)
+        .all()
+    )
+
+    selected_person_ids = set(_statistics_id_selection(args, "person_id"))
+    dt_from, dt_to = _dt_range(
+        _parse_date_ymd(args.get("from")),
+        _parse_date_ymd(args.get("to")),
+    )
+    filtered_candidates = []
+    for invoice in candidates:
+        person_id = int(getattr(invoice, "person_id", 0) or 0)
+        if selected_person_ids and person_id not in selected_person_ids:
+            continue
+        service_date = getattr(invoice, "service_date", None)
+        effective_dt = (
+            datetime.combine(service_date, dtime.min)
+            if service_date else getattr(invoice, "created_at", None)
+        )
+        if dt_from and (not effective_dt or effective_dt < dt_from):
+            continue
+        if dt_to and (not effective_dt or effective_dt > dt_to):
+            continue
+        filtered_candidates.append(invoice)
+
+    if not filtered_candidates:
+        return
+
+    # Die Eindeutigkeit gilt global je Person+Kurscode, nicht nur im Datumsfilter.
+    person_ids = sorted({
+        int(getattr(invoice, "person_id", 0) or 0)
+        for invoice in filtered_candidates
+    } - {0})
+    if not person_ids:
+        return
+    course_rows = (
+        db.session.query(InvoiceItem, Invoice.person_id)
+        .join(Invoice, Invoice.id == InvoiceItem.invoice_id)
+        .filter(
+            Invoice.person_id.in_(person_ids),
+            Invoice.stage == "final",
+            Invoice.is_deleted.is_(False),
+            InvoiceItem.item_source == "manual",
+            InvoiceItem.manual_position_code.in_(sorted(manual_codes)),
+        )
+        .all()
+    )
+    bookings = defaultdict(lambda: defaultdict(list))
+    for item, invoice_person_id in course_rows:
+        raw_code = (getattr(item, "manual_position_code", "") or "").strip()
+        is_deposit = raw_code in deposit_codes
+        base_code = raw_code[:-len("_deposit")] if is_deposit else raw_code
+        if base_code in course_codes:
+            bookings[(int(invoice_person_id), base_code)][
+                "deposit" if is_deposit else "full"
+            ].append(item)
+
+    existing_relation_ids = set(relations)
+
+    def add_relation(invoice_id, items, kind, code, note):
+        rel = relations[invoice_id]
+        rel["course_item_ids"].update(
+            int(getattr(item, "id", 0) or 0) for item in items
+            if int(getattr(item, "invoice_id", 0) or 0) == invoice_id
+        )
+        rel["kinds"].add(kind)
+        rel["notes"].update((note, "Kursrechnung ohne zugeordnete Sprünge"))
+        rel["course_codes"].add(code)
+        # entry_ids bleibt leer; keine erfundenen Load-/Tank-/Mieteigenschaften.
+
+    for invoice in filtered_candidates:
+        invoice_id = int(getattr(invoice, "id", 0) or 0)
+        if not invoice_id or invoice_id in existing_relation_ids:
+            continue
+        person_id = int(getattr(invoice, "person_id", 0) or 0)
+        invoice_codes = set()
+        for item in list(getattr(invoice, "items", []) or []):
+            if getattr(item, "item_source", "") != "manual":
+                continue
+            raw_code = (getattr(item, "manual_position_code", "") or "").strip()
+            base_code = raw_code[:-len("_deposit")] if raw_code in deposit_codes else raw_code
+            if base_code in course_codes and raw_code in manual_codes:
+                invoice_codes.add(base_code)
+
+        for code in sorted(invoice_codes):
+            booking = bookings.get((person_id, code), {})
+            full_items = list(booking.get("full", []))
+            deposit_items = list(booking.get("deposit", []))
+            full_ids = sorted({
+                int(getattr(item, "invoice_id", 0) or 0) for item in full_items
+            } - {0})
+            deposit_ids = sorted({
+                int(getattr(item, "invoice_id", 0) or 0) for item in deposit_items
+            } - {0})
+
+            if invoice_id in full_ids:
+                if len(full_ids) == 1:
+                    add_relation(
+                        invoice_id, full_items, "course_full", code,
+                        "Eindeutige Kurszuordnung (Person + Kurscode)",
+                    )
+                elif invoice_id not in direct_invoice_ids:
+                    add_relation(
+                        invoice_id, full_items, "course_full", code,
+                        "Mehrere Kursbuchungen: Zuordnung mehrdeutig",
+                    )
+                    ambiguous_ids.add(invoice_id)
+
+            # Alleinstehende oder nicht eindeutige Anzahlungen bleiben ausgeschlossen.
+            if (
+                len(full_ids) == 1 and len(deposit_ids) == 1
+                and invoice_id == deposit_ids[0]
+                and invoice_id not in direct_invoice_ids
+            ):
+                add_relation(
+                    invoice_id, deposit_items, "course_deposit", code,
+                    "Eindeutige Anzahlungszuordnung (Person + Kurscode)",
+                )
+
+
+def _training_invoice_relation_map(matched_load_entries, args=None):
     entries_by_id = {
         int(getattr(e, "id", 0)): (load, e)
         for load, e in matched_load_entries
@@ -4773,19 +5238,41 @@ def _training_invoice_relation_map(matched_load_entries):
     ambiguous_ids, coverage_outside = _training_course_invoice_relations(
         entries_by_id, relations, direct_ids,
     )
+    _add_zero_jump_classic_course_relations(
+        args, relations, direct_ids, ambiguous_ids,
+    )
     return (
         relations, ambiguous_ids, entries_by_id, direct_ids,
         direct_by_entry, coverage_outside,
     )
 
 
+def _training_course_names(invoice, rel) -> list[str]:
+    """Volle Kursnamen aus der zentralen Billing-Zuordnung, ohne Kurzcode-Logik."""
+    names_by_code = _course_names_by_code()
+    names = [
+        names_by_code[code]
+        for code in sorted(rel.get("course_codes") or [])
+        if code in names_by_code
+    ]
+    if names:
+        return names
+    topic = _manual_invoice_course_topic(invoice)
+    return [topic.removeprefix("Anzahlung ")] if topic else []
+
+
 def _training_invoice_kind_label(invoice, rel, entries_by_id, category, has_deposit):
     labels = []
     kinds = rel["kinds"]
+    course_names = _training_course_names(invoice, rel)
+    course_name_text = ", ".join(course_names)
     if "course_deposit" in kinds or (has_deposit and "course_full" not in kinds):
-        labels.append("Anzahlung")
+        labels.append(f"Anzahlung {course_name_text}" if course_name_text else "Anzahlung")
     if "course_full" in kinds:
-        labels.append("Vollständige Kursrechnung")
+        labels.append(
+            f"Vollständige Kursrechnung {course_name_text}"
+            if course_name_text else "Vollständige Kursrechnung"
+        )
 
     direct_entry_ids = sorted(rel["direct_entry_ids"])
     if direct_entry_ids:
@@ -4823,6 +5310,74 @@ def _training_invoice_kind_label(invoice, rel, entries_by_id, category, has_depo
     if category is None:
         labels.append("Unklare Rechnungsart")
     return " + ".join(dict.fromkeys(labels))
+
+
+_TRAINING_POSITION_CATEGORY_LABELS = (
+    ("load", "Load-bezogene Rechnungspositionen"),
+    ("courses", "Ausbildungskurse"),
+    ("deposits", "Anzahlungen"),
+    ("membership", "Mitgliedsbeiträge"),
+    ("manual", "Manuelle Positionen"),
+)
+_TRAINING_POSITION_CATEGORY_KEYS = tuple(
+    key for key, _label in _TRAINING_POSITION_CATEGORY_LABELS
+)
+
+
+def _training_invoice_position_category(invoice, item) -> tuple[str | None, str | None]:
+    """Leitet genau eine Präsentationskategorie aus vorhandenen Positionsmarkern ab."""
+    code = (getattr(item, "manual_position_code", "") or "").strip()
+    source = (getattr(item, "item_source", "") or "").strip().lower()
+    has_load_reference = (
+        getattr(item, "load_entry_id", None) is not None
+        or getattr(item, "load_entry", None) is not None
+    )
+    if has_load_reference:
+        if source != "load":
+            return None, f"LoadEntry-Position mit item_source={source or '<leer>'}"
+        if code:
+            return None, f"LoadEntry-Position mit zusätzlichem Positionscode={code}"
+        return "load", None
+
+    category = _statistics_manual_category(invoice, item)
+    category_map = {
+        "courses": "courses",
+        "deposits": "deposits",
+        "membership": "membership",
+        "manual": "manual",
+    }
+    if category in category_map:
+        return category_map[category], None
+    document_type = (getattr(invoice, "document_type", "") or "").strip().lower()
+    return None, (
+        "keine eindeutige Positionsart "
+        f"(item_source={source or '<leer>'}, code={code or '<leer>'}, "
+        f"document_type={document_type or '<leer>'}, "
+        f"pricing_period_id={getattr(invoice, 'pricing_period_id', None)}, "
+        f"classifier={category})"
+    )
+
+
+def _build_training_invoice_position_rows(invoice, assignment_status: str) -> list[dict]:
+    """Erstellt Positionsdaten ausschließlich aus bereits geladenen InvoiceItems."""
+    invoice_id = int(getattr(invoice, "id", 0) or 0)
+    rows = []
+    for item in list(getattr(invoice, "items", []) or []):
+        item_id = int(getattr(item, "id", 0) or 0)
+        category, error = _training_invoice_position_category(invoice, item)
+        if not item_id and not error:
+            error = "Position ohne InvoiceItem.id"
+        rows.append({
+            "invoice_id": invoice_id,
+            "item_id": item_id,
+            "assignment_status": assignment_status,
+            "category": category,
+            "error": error,
+            "net": _money(getattr(item, "net_amount", 0)),
+            "vat": _money(getattr(item, "vat_amount", 0)),
+            "gross": _money(getattr(item, "amount", 0)),
+        })
+    return rows
 
 
 def _training_invoice_row(
@@ -4870,14 +5425,7 @@ def _training_invoice_row(
     mixed_note = "Enthält weitere Rechnungspositionen." if mixed else ""
     person = getattr(invoice, "person", None)
     person_name = getattr(person, "full_name", "") if person else ""
-    invoice_number = _invoice_number_label(
-        getattr(invoice, "invoice_year", None),
-        getattr(invoice, "seq_number", None),
-        created_at,
-        getattr(invoice, "document_type", None),
-        getattr(invoice, "membership_year", None),
-        is_manual=bool(rel["course_item_ids"]),
-    )
+    invoice_number = _format_statistics_invoice_label(invoice)
     invoice_sort = invoice_sort_value_from(
         getattr(invoice, "invoice_year", None), getattr(invoice, "seq_number", None),
     )
@@ -4927,6 +5475,9 @@ def _training_invoice_row(
         "invoice_seq": getattr(invoice, "seq_number", None) or "",
         "invoice_sort": invoice_sort,
         "assignment_status": "ambiguous" if is_ambiguous else "unique",
+        "_position_rows": _build_training_invoice_position_rows(
+            invoice, "ambiguous" if is_ambiguous else "unique",
+        ),
         "assignment_note": "; ".join(sorted(notes)),
         "mixed_note": mixed_note,
         "coverage_note": coverage_note,
@@ -4939,11 +5490,11 @@ def _training_invoice_row(
     }
 
 
-def _build_training_invoice_rows(matched_load_entries):
+def _build_training_invoice_rows(matched_load_entries, args=None):
     (
         relations, ambiguous_ids, entries_by_id, direct_invoice_ids,
         direct_invoices_by_entry, coverage_outside,
-    ) = _training_invoice_relation_map(matched_load_entries)
+    ) = _training_invoice_relation_map(matched_load_entries, args)
     if not relations:
         return [], []
 
@@ -4980,6 +5531,251 @@ def _build_training_invoice_rows(matched_load_entries):
     return related_rows, ambiguous_rows
 
 
+_STATISTICS_SUMMARY_ZERO = Decimal("0.00")
+
+
+def _build_statistics_amount_summary(
+    rows,
+    *,
+    net_key: str,
+    vat_key: str,
+    gross_key: str,
+    unique_key: str | None = None,
+) -> dict:
+    """Summiert ausschließlich bereits dargestellte Werte, ohne Fachlogik zu ändern."""
+    summary = {
+        "count": 0,
+        "positive_count": 0,
+        "negative_count": 0,
+        "zero_count": 0,
+        **{
+            f"{group}_{field}": _STATISTICS_SUMMARY_ZERO
+            for group in ("positive", "negative", "saldo")
+            for field in ("net", "vat", "gross")
+        },
+    }
+    if not rows:
+        return summary
+
+    seen_unique_values: set[str] = set()
+    for row in rows:
+        if unique_key:
+            raw_unique_value = row.get(unique_key)
+            if raw_unique_value is not None and str(raw_unique_value).strip():
+                unique_value = str(raw_unique_value).strip()
+                if unique_value in seen_unique_values:
+                    continue
+                seen_unique_values.add(unique_value)
+
+        summary["count"] += 1
+        gross = _money(row.get(gross_key))
+        if gross > 0:
+            group = "positive"
+        elif gross < 0:
+            group = "negative"
+        else:
+            # Die Detailzeile bleibt sichtbar; ein Null-Brutto ändert keine Summe.
+            summary["zero_count"] += 1
+            continue
+
+        summary[f"{group}_count"] += 1
+        for field, key in (("net", net_key), ("vat", vat_key), ("gross", gross_key)):
+            value = _money(row.get(key))
+            summary[f"{group}_{field}"] += value
+            summary[f"saldo_{field}"] += value
+
+    return summary
+
+
+def _build_statistics_total_amount_summary(
+    matched_entries, extra_rental_items, extra_orga_items,
+) -> dict:
+    """Vorzeichen je Position für genau die Daten der bisherigen Gesamtsumme."""
+    def amount_rows():
+        for row in matched_entries:
+            # matched_entries enthält Sprünge und manuelle Positionen je Zeile.
+            yield {
+                "net": row.get("price_net"),
+                "vat": row.get("price_vat"),
+                "gross": row.get("price_gross"),
+            }
+        for row in extra_rental_items:
+            yield row
+        for row in extra_orga_items:
+            yield row
+
+    # Bewusst ohne unique_key: Keine Rechnungen saldieren oder doppelt zählen.
+    return _build_statistics_amount_summary(
+        amount_rows(), net_key="net", vat_key="vat", gross_key="gross",
+    )
+
+
+_MANUAL_CATEGORY_KEYS = ("membership", "courses", "deposits", "manual", "review")
+
+
+def _build_statistics_manual_category_summaries(rows) -> dict:
+    """Summiert vorhandene Manualzeilen nach ihrer präsentativen Fachkategorie."""
+    rows = list(rows)
+    grouped = {key: [] for key in _MANUAL_CATEGORY_KEYS}
+    for row in rows:
+        category = row.get("manual_category") or "review"
+        if category not in grouped:
+            category = "review"
+        grouped[category].append(row)
+    grouped["total"] = rows
+
+    summaries = {}
+    for key, category_rows in grouped.items():
+        summary = _build_statistics_amount_summary(
+            category_rows, net_key="net", vat_key="vat", gross_key="gross",
+        )
+        invoice_ids = {int(row.get("invoice_id") or 0) for row in category_rows}
+        summary["invoice_count"] = len(invoice_ids - {0})
+        # manual_sum_* schließt auch Netto/MwSt. von Null-Brutto-Zeilen ein.
+        # Die Salden werden deshalb aus allen Zeilen gebildet; die positiven und
+        # negativen Felder bleiben die unveränderte Vorzeicheninformation.
+        for field in ("net", "vat", "gross"):
+            summary[f"saldo_{field}"] = sum(
+                (_money(row.get(field)) for row in category_rows),
+                _STATISTICS_SUMMARY_ZERO,
+            )
+        summaries[key] = summary
+    return summaries
+
+
+def _build_training_invoice_amount_summaries(
+    related_rows, ambiguous_rows,
+) -> tuple[dict, dict]:
+    """Bildet Gesamt- und informative Mehrdeutigen-Summe mit disjunkter ID-Zählung."""
+    keys = {
+        "net_key": "net",
+        "vat_key": "vat",
+        "gross_key": "gross",
+        "unique_key": "invoice_id",
+    }
+    # Mehrdeutige Zeilen zuerst: Eine ID in beiden Listen wird nur hier und damit
+    # konservativ als mehrdeutig gezählt, niemals zusätzlich als eindeutige Rechnung.
+    all_rows = list(ambiguous_rows or []) + list(related_rows or [])
+    return (
+        _build_statistics_amount_summary(all_rows, **keys),
+        _build_statistics_amount_summary(ambiguous_rows, **keys),
+    )
+
+
+def _summarize_training_positions(rows) -> dict:
+    return _build_statistics_amount_summary(
+        rows,
+        net_key="net",
+        vat_key="vat",
+        gross_key="gross",
+        unique_key="item_id",
+    )
+
+
+def _build_training_invoice_position_summaries(
+    related_rows,
+    ambiguous_rows,
+    filtered_invoice_ids,
+    invoice_count,
+    reference_total,
+    reference_ambiguous,
+) -> tuple[dict, dict, dict, list[str]]:
+    """Summiert volle ausgewählten Belege positionsweise und prüft die Referenzwerte."""
+    errors: list[str] = []
+    position_rows: list[dict] = []
+    ambiguous_position_rows: list[dict] = []
+    seen_invoice_ids: set[int] = set()
+    seen_item_ids: set[int] = set()
+    ambiguous_invoice_ids: set[int] = set()
+
+    # Wie bei der vorhandenen Rechnungssumme hat die mehrdeutige Zeile Vorrang.
+    for row in list(ambiguous_rows or []) + list(related_rows or []):
+        invoice_id = int(row.get("invoice_id") or 0)
+        if not invoice_id:
+            errors.append("Ausbildungszeile ohne invoice_id")
+            continue
+        if invoice_id in seen_invoice_ids:
+            continue
+        seen_invoice_ids.add(invoice_id)
+        is_ambiguous = (
+            row.get("assignment_status") == "ambiguous"
+            or row.get("row_type") == "ambiguous_invoice"
+        )
+        if is_ambiguous:
+            ambiguous_invoice_ids.add(invoice_id)
+        if "_position_rows" not in row:
+            errors.append(f"Rechnung {invoice_id}: keine geladenen Positionsdaten")
+            continue
+        for position in row.get("_position_rows") or []:
+            item_id = int(position.get("item_id") or 0)
+            if not item_id:
+                errors.append(f"Rechnung {invoice_id}: Position ohne InvoiceItem.id")
+                continue
+            if item_id in seen_item_ids:
+                continue
+            seen_item_ids.add(item_id)
+            current = dict(position)
+            current["invoice_id"] = invoice_id
+            current["assignment_status"] = "ambiguous" if is_ambiguous else "unique"
+            if current.get("error"):
+                errors.append(f"Rechnung {invoice_id}, Position {item_id}: {current['error']}")
+            if current.get("category") not in _TRAINING_POSITION_CATEGORY_KEYS:
+                if not current.get("error"):
+                    errors.append(
+                        f"Rechnung {invoice_id}, Position {item_id}: keine gültige Kategorie"
+                    )
+            position_rows.append(current)
+            if is_ambiguous:
+                ambiguous_position_rows.append(current)
+
+    expected_invoice_ids = {int(value) for value in (filtered_invoice_ids or set())}
+    if seen_invoice_ids != expected_invoice_ids:
+        errors.append(
+            "Positionsrechnungen weichen von filtered_invoice_ids ab: "
+            f"positionen={sorted(seen_invoice_ids)}, filter={sorted(expected_invoice_ids)}"
+        )
+    if len(seen_invoice_ids) != int(invoice_count):
+        errors.append(
+            f"Rechnungsanzahl abweichend: positionen={len(seen_invoice_ids)}, KPI={invoice_count}"
+        )
+    if len(ambiguous_invoice_ids) != int(reference_ambiguous.get("count", 0)):
+        errors.append(
+            "Mehrdeutigenanzahl abweichend: "
+            f"positionen={len(ambiguous_invoice_ids)}, referenz={reference_ambiguous.get('count', 0)}"
+        )
+
+    total = _summarize_training_positions(position_rows)
+    categories = {
+        key: _summarize_training_positions([
+            row for row in position_rows if row.get("category") == key
+        ])
+        for key in _TRAINING_POSITION_CATEGORY_KEYS
+    }
+    ambiguous = _summarize_training_positions(ambiguous_position_rows)
+
+    category_gross = sum(
+        (summary["saldo_gross"] for summary in categories.values()),
+        _STATISTICS_SUMMARY_ZERO,
+    )
+    reference_gross = reference_total["saldo_gross"]
+    if total["saldo_gross"] != reference_gross:
+        errors.append(
+            f"Positionssaldo {total['saldo_gross']} weicht vom Rechnungssaldo {reference_gross} ab"
+        )
+    if category_gross != reference_gross:
+        errors.append(
+            f"Kategoriesumme {category_gross} weicht vom Rechnungssaldo {reference_gross} ab"
+        )
+    if ambiguous["saldo_gross"] != reference_ambiguous["saldo_gross"]:
+        errors.append(
+            "Mehrdeutiger Positionssaldo "
+            f"{ambiguous['saldo_gross']} weicht von der Referenz "
+            f"{reference_ambiguous['saldo_gross']} ab"
+        )
+
+    return total, categories, ambiguous, list(dict.fromkeys(errors))
+
+
 def _build_statistics_context(args):
     training_mode = _training_statistics_filter_active(args)
     print_filter_summary: list[str] = []
@@ -5003,20 +5799,55 @@ def _build_statistics_context(args):
         except Exception:
             return value
 
+    selected_airfield_ids = _statistics_id_selection(args, "airfield_id")
+    selected_aircraft_ids = _statistics_id_selection(args, "aircraft_id")
+    selected_person_ids = _statistics_id_selection(args, "person_id")
+
+    completed_airfield_ids = (
+        db.session.query(Load.airfield_id)
+        .filter(Load.status == "completed")
+        .distinct()
+    )
+    completed_aircraft_ids = (
+        db.session.query(Load.aircraft_id)
+        .filter(Load.status == "completed")
+        .distinct()
+    )
     airfields = (
         Flugplatz.query
-        .filter(Flugplatz.deleted_at.is_(None))
+        .filter(Flugplatz.id.in_(completed_airfield_ids))
         .order_by(Flugplatz.name.asc())
         .all()
     )
     aircrafts = (
         Aircraft.query
+        .filter(Aircraft.id.in_(completed_aircraft_ids))
         .order_by(Aircraft.type.asc(), Aircraft.registration.asc())
         .all()
     )
+
+    completed_person_ids = (
+        db.session.query(LoadEntry.person_id)
+        .join(Load, Load.id == LoadEntry.load_id)
+        .filter(Load.status == "completed")
+        .distinct()
+    )
+    invoice_person_ids = (
+        db.session.query(Invoice.person_id)
+        .join(InvoiceItem, InvoiceItem.invoice_id == Invoice.id)
+        .filter(
+            Invoice.stage == "final",
+            Invoice.is_deleted.is_(False),
+            InvoiceItem.load_entry_id.is_(None),
+        )
+        .distinct()
+    )
     persons = (
         Person.query
-        .filter(Person.deleted_at.is_(None))
+        .filter(or_(
+            Person.id.in_(completed_person_ids),
+            Person.id.in_(invoice_person_ids),
+        ))
         .order_by(Person.last_name.asc(), Person.first_name.asc())
         .all()
     )
@@ -5062,30 +5893,23 @@ def _build_statistics_context(args):
         else:
             print_filter_summary.append(f"Zeitraum bis {pretty_to}")
 
-    selected_airfield_id = (args.get("airfield_id") or "").strip()
-    if selected_airfield_id:
-        selected_airfield = next((af.name for af in airfields if str(af.id) == selected_airfield_id), None)
-        if selected_airfield:
-            print_filter_summary.append(f"Flugplatz: {selected_airfield}")
+    if selected_airfield_ids:
+        names = {af.id: af.name for af in airfields}
+        labels = [names.get(id_, f"ID {id_}") for id_ in selected_airfield_ids]
+        print_filter_summary.append(f"Flugplatz: {', '.join(labels)}")
 
-    selected_aircraft_id = (args.get("aircraft_id") or "").strip()
-    if selected_aircraft_id:
-        selected_aircraft = next(
-            (
-                f"{ac.type} - {ac.registration}".strip(" -")
-                for ac in aircrafts
-                if str(ac.id) == selected_aircraft_id
-            ),
-            None,
-        )
-        if selected_aircraft:
-            print_filter_summary.append(f"Flugzeug: {selected_aircraft}")
+    if selected_aircraft_ids:
+        names = {
+            ac.id: f"{ac.type} - {ac.registration}".strip(" -")
+            for ac in aircrafts
+        }
+        labels = [names.get(id_, f"ID {id_}") for id_ in selected_aircraft_ids]
+        print_filter_summary.append(f"Flugzeug: {', '.join(labels)}")
 
-    selected_person_id = (args.get("person_id") or "").strip()
-    if selected_person_id:
-        selected_person = next((p.full_name for p in persons if str(p.id) == selected_person_id), None)
-        if selected_person:
-            print_filter_summary.append(f"Person: {selected_person}")
+    if selected_person_ids:
+        names = {p.id: p.full_name for p in persons}
+        labels = [names.get(id_, f"ID {id_}") for id_ in selected_person_ids]
+        print_filter_summary.append(f"Person: {', '.join(labels)}")
 
     selected_statuses = [s.label for s in statuses if s.code in args.getlist("status_code")]
     selected_statuses.extend(
@@ -5267,9 +6091,8 @@ def _build_statistics_context(args):
             "matched_payload": matched_payload,
         }
 
-    # Nur die allgemeine Statistik mischt weiterhin manuelle Finanzpositionen ein.
-    if not training_mode:
-        total_entries += manual_item_count
+    # total_entries zählt ausschließlich reale LoadEntries. Manuelle
+    # Rechnungspositionen bleiben separat in manual_invoice_rows/matched_entries.
 
     # Gesamttotals (Sprünge + Schirmmiete + Orga) — nach der For-Schleife, wenn gross_sum_est befüllt ist
     gross_sum_jumps = gross_sum_est
@@ -5341,7 +6164,7 @@ def _build_statistics_context(args):
             "load_id": None,
             "load_number": row.get("load_number", ""),
             "load_label": row.get("load_number", ""),
-            "airfield": "",
+            "airfield": row.get("airfield") or "flugplatzunabhängig",
             "aircraft": "",
             "person": row.get("person_name", ""),
             "person_id": row.get("person_id", None),
@@ -5360,22 +6183,95 @@ def _build_statistics_context(args):
             "status_border": "",
         })
 
-    for row in manual_invoice_rows:
-        for sc in list(row.get("status_codes") or []):
-            sc_clean = (sc or "").strip()
-            if not sc_clean:
-                continue
-            status_counts[sc_clean] = status_counts.get(sc_clean, 0) + 1
-
     related_invoice_rows = []
     ambiguous_invoice_rows = []
     if training_mode:
         # Bereich B verwendet exakt dieselbe Entry-Menge wie Bereich A.
         related_invoice_rows, ambiguous_invoice_rows = _build_training_invoice_rows(
-            matched_load_entries,
+            matched_load_entries, args,
         )
         # Verbindliche Identität zwischen Sprungliste und angezeigter Anzahl.
         total_entries = len(matched_entries)
+
+    filtered_invoice_ids = _statistics_filtered_invoice_ids({
+        "matched_entries": matched_entries,
+        "manual_invoice_rows": manual_invoice_rows,
+        "related_invoice_rows": related_invoice_rows,
+        "ambiguous_invoice_rows": ambiguous_invoice_rows,
+    })
+    invoice_count = len(filtered_invoice_ids)
+    invoice_overview_rows = (
+        [] if training_mode else _build_general_invoice_overview_rows(
+            filtered_invoice_ids,
+            matched_entries,
+            manual_invoice_rows,
+        )
+    )
+
+    # Reine Präsentationssummen aus den bereits dargestellten Zeilen. Diese Werte
+    # werden nicht in die bestehenden Finanz- oder Statistik-Gesamtsummen eingerechnet.
+    positions_summary = _build_statistics_amount_summary(
+        matched_entries,
+        net_key="price_net",
+        vat_key="price_vat",
+        gross_key="price_gross",
+    )
+    invoice_overview_summary = _build_statistics_amount_summary(
+        invoice_overview_rows,
+        net_key="net",
+        vat_key="vat",
+        gross_key="gross",
+        unique_key="invoice_id",
+    )
+    training_invoice_summary, training_ambiguous_invoice_summary = (
+        _build_training_invoice_amount_summaries(
+            related_invoice_rows,
+            ambiguous_invoice_rows,
+        )
+    )
+    training_position_summary = _summarize_training_positions([])
+    training_position_category_summaries = {
+        key: _summarize_training_positions([])
+        for key in _TRAINING_POSITION_CATEGORY_KEYS
+    }
+    training_position_ambiguous_summary = _summarize_training_positions([])
+    training_position_errors: list[str] = []
+    if training_mode:
+        (
+            training_position_summary,
+            training_position_category_summaries,
+            training_position_ambiguous_summary,
+            training_position_errors,
+        ) = _build_training_invoice_position_summaries(
+            related_invoice_rows,
+            ambiguous_invoice_rows,
+            filtered_invoice_ids,
+            invoice_count,
+            training_invoice_summary,
+            training_ambiguous_invoice_summary,
+        )
+        for error in training_position_errors:
+            current_app.logger.warning(
+                "Statistik-Rechnungspositionszeile ausgeblendet: %s", error,
+            )
+    extra_rental_summary = _build_statistics_amount_summary(
+        extra_rental_items,
+        net_key="net",
+        vat_key="vat",
+        gross_key="gross",
+    )
+    extra_orga_summary = _build_statistics_amount_summary(
+        extra_orga_items,
+        net_key="net",
+        vat_key="vat",
+        gross_key="gross",
+    )
+    manual_category_summaries = _build_statistics_manual_category_summaries(
+        manual_invoice_rows,
+    )
+    total_amount_summary = _build_statistics_total_amount_summary(
+        matched_entries, extra_rental_items, extra_orga_items,
+    )
 
     day_series = sorted(day_counts.items(), key=lambda x: x[0])
     status_series = sorted(status_counts.items(), key=lambda x: (-x[1], x[0]))
@@ -5431,6 +6327,9 @@ def _build_statistics_context(args):
         "airfields": airfields,
         "aircrafts": aircrafts,
         "persons": persons,
+        "selected_airfield_ids": selected_airfield_ids,
+        "selected_aircraft_ids": selected_aircraft_ids,
+        "selected_person_ids": selected_person_ids,
         "statuses": statuses,
         "training_status_groups": STATISTICS_TRAINING_GROUPS,
         "selected_extra_types": selected_extra_types,
@@ -5441,6 +6340,8 @@ def _build_statistics_context(args):
         ),
         "total_loads": total_loads,
         "total_entries": total_entries,
+        "invoice_count": invoice_count,
+        "filtered_invoice_ids": filtered_invoice_ids,
         "tank_loads": tank_loads,
         "gear_entries": gear_entries,
         "gross_sum_est": gross_sum_est,
@@ -5458,18 +6359,31 @@ def _build_statistics_context(args):
         "max_status": max_status,
         "per_load": per_load,
         "matched_entries": matched_entries,
+        "positions_summary": positions_summary,
+        "total_amount_summary": total_amount_summary,
         "related_invoice_rows": related_invoice_rows,
         "ambiguous_invoice_rows": ambiguous_invoice_rows,
+        "training_invoice_summary": training_invoice_summary,
+        "training_ambiguous_invoice_summary": training_ambiguous_invoice_summary,
+        "training_position_summary": training_position_summary,
+        "training_position_category_summaries": training_position_category_summaries,
+        "training_position_ambiguous_summary": training_position_ambiguous_summary,
+        "training_position_errors": training_position_errors,
+        "invoice_overview_rows": invoice_overview_rows,
+        "invoice_overview_summary": invoice_overview_summary,
         "jumper_ranking": jumper_ranking,
         "extra_rental_items": extra_rental_items,
+        "extra_rental_summary": extra_rental_summary,
         "extra_rental_sum_net": extra_rental_sum_net,
         "extra_rental_sum_vat": extra_rental_sum_vat,
         "extra_rental_sum_gross": extra_rental_sum_gross,
         "extra_orga_items": extra_orga_items,
+        "extra_orga_summary": extra_orga_summary,
         "extra_orga_sum_net": extra_orga_sum_net,
         "extra_orga_sum_vat": extra_orga_sum_vat,
         "extra_orga_sum_gross": extra_orga_sum_gross,
         "manual_invoice_rows": manual_invoice_rows,
+        "manual_category_summaries": manual_category_summaries,
         "manual_invoice_count": manual_invoice_count,
         "manual_item_count": manual_item_count,
         "manual_sum_gross": manual_sum_gross,
@@ -5478,6 +6392,8 @@ def _build_statistics_context(args):
         "print_generated_at": generated_at,
         "print_filter_summary": print_filter_summary,
         "query_string": request.query_string.decode("utf-8"),
+        "collapsible_block_ids": list(STATISTICS_COLLAPSIBLE_BLOCK_IDS),
+        "collapsed_block_ids": _statistics_collapsed_block_ids(args),
         "pdf_title": "Statistikbericht",
         "pdf_subtitle": "Auswertung durchgeführter Loads",
         "report_period_label": period_value,
@@ -5499,13 +6415,13 @@ def _build_statistics_context(args):
         ],
         "summary_tiles": [
             {"label": "Durchgeführte Loads", "value": total_loads},
-            {"label": "Tatsächliche Sprünge" if training_mode else "Positionen gesamt", "value": total_entries},
+            {"label": "Tatsächliche Sprünge", "value": total_entries},
             {"label": "Tank-Stops", "value": tank_loads},
             {"label": "Schirmmiete-Positionen", "value": gear_entries},
+            {"label": "Rechnungen", "value": invoice_count},
             {"label": "Brutto Sprünge", "value": _fmt_money_de(gross_sum_jumps)},
             {"label": "Brutto Schirmmiete", "value": _fmt_money_de(extra_rental_sum_gross)},
             {"label": "Brutto Orga", "value": _fmt_money_de(extra_orga_sum_gross)},
-            {"label": "Brutto manuelle Rechnungen", "value": _fmt_money_de(manual_sum_gross)},
             {"label": "BRUTTO GESAMT", "value": _fmt_money_de(gross_sum_total)},
             {"label": "Netto gesamt", "value": _fmt_money_de(net_sum_total)},
             {"label": "MwSt gesamt", "value": _fmt_money_de(vat_sum_total)},
@@ -5514,9 +6430,208 @@ def _build_statistics_context(args):
     }
 
 
+def _statistics_arg_pairs(args) -> list[tuple]:
+    try:
+        return list(args.items(multi=True))
+    except (AttributeError, TypeError):
+        return list(args.items())
+
+
+def _statistics_args_without(args, names: set[str]) -> MultiDict:
+    """Args-Kopie mit erhaltenen wiederholten Parametern außer ``names``."""
+    return MultiDict(
+        (key, value)
+        for key, value in _statistics_arg_pairs(args)
+        if key not in names
+    )
+
+
+def _statistics_option_cache_key(args) -> tuple:
+    return tuple(sorted(
+        (str(key), "" if value is None else str(value))
+        for key, value in _statistics_arg_pairs(args)
+    ))
+
+
+def _statistics_slim_load_evaluation(args) -> dict:
+    rows = (
+        _build_stats_query(args)
+        .with_entities(Load.id, Load.airfield_id, Load.aircraft_id)
+        .order_by(None)
+        .distinct()
+        .all()
+    )
+    return {
+        "loads": None,
+        "rows": rows,
+        "entry_matches": _make_entry_matcher(args),
+        "person_ids": None,
+    }
+
+
+def _statistics_option_evaluation(args, cache: dict) -> dict:
+    key = _statistics_option_cache_key(args)
+    if key not in cache:
+        cache[key] = _statistics_slim_load_evaluation(args)
+    return cache[key]
+
+
+def _statistics_option_dimension_ids(evaluation: dict, dimension: str) -> set[int]:
+    source = evaluation["rows"] if evaluation["rows"] is not None else evaluation["loads"]
+    attribute = f"{dimension}_id"
+    return {
+        int(value)
+        for row in source or []
+        if (value := getattr(row, attribute, None)) is not None and int(value) > 0
+    }
+
+
+def _statistics_option_person_ids(evaluation: dict) -> set[int]:
+    cached = evaluation.get("person_ids")
+    if cached is not None:
+        return set(cached)
+
+    entry_matches = evaluation["entry_matches"]
+    loads = evaluation["loads"]
+    if loads is not None:
+        person_ids = {
+            int(getattr(entry, "person_id", 0) or 0)
+            for load in loads
+            for entry in (getattr(load, "entries", None) or [])
+            if entry_matches(entry) and int(getattr(entry, "person_id", 0) or 0) > 0
+        }
+    else:
+        load_ids = [int(row.id) for row in evaluation["rows"] or []]
+        entries = (
+            LoadEntry.query.filter(LoadEntry.load_id.in_(load_ids)).all()
+            if load_ids else []
+        )
+        person_ids = {
+            int(getattr(entry, "person_id", 0) or 0)
+            for entry in entries
+            if entry_matches(entry) and int(getattr(entry, "person_id", 0) or 0) > 0
+        }
+
+    evaluation["person_ids"] = person_ids
+    return set(person_ids)
+
+
+def _merge_statistics_options(existing, model, eligible_ids, selected_ids, sort_key):
+    """Vereinigt passende und ausgewählte Optionen, ohne IDs still zu entfernen."""
+    eligible_ids = set(eligible_ids)
+    selected_ids = set(selected_ids)
+    visible_ids = eligible_ids | selected_ids
+    by_id = {
+        int(item.id): item
+        for item in existing
+        if int(item.id) in visible_ids
+    }
+
+    missing_ids = visible_ids - set(by_id)
+    if missing_ids:
+        for item in model.query.filter(model.id.in_(sorted(missing_ids))).all():
+            by_id[int(item.id)] = item
+
+    return (
+        sorted(by_id.values(), key=sort_key),
+        set(by_id),
+        selected_ids - eligible_ids,
+    )
+
+
+def _apply_dependent_statistics_options(args, context) -> None:
+    actual_person_ids = {
+        int(row.get("person_id") or 0)
+        for row in context["matched_entries"]
+        if row.get("entry_id") and int(row.get("person_id") or 0) > 0
+    }
+    evaluation_cache = {
+        _statistics_option_cache_key(args): {
+            "loads": context["loads"],
+            "rows": None,
+            "entry_matches": None,
+            "person_ids": actual_person_ids,
+        }
+    }
+
+    def evaluation_without(name):
+        variant = _statistics_args_without(args, {name})
+        return _statistics_option_evaluation(variant, evaluation_cache)
+
+    airfield_evaluation = evaluation_without("airfield_id")
+    aircraft_evaluation = evaluation_without("aircraft_id")
+    person_evaluation = evaluation_without("person_id")
+
+    eligible_airfield_ids = _statistics_option_dimension_ids(airfield_evaluation, "airfield")
+    eligible_aircraft_ids = _statistics_option_dimension_ids(aircraft_evaluation, "aircraft")
+    eligible_person_ids = _statistics_option_person_ids(person_evaluation)
+
+    # Rechnungspositionen ohne Load-Bezug bleiben im allgemeinen Modus auch bei
+    # gesetzten Load-Dimensionen als personenbezogene Option erhalten.
+    if not context["training_mode"]:
+        invoice_args = _statistics_args_without(
+            args, {"person_id", "airfield_id", "aircraft_id"}
+        )
+        invoice_key = _statistics_option_cache_key(invoice_args)
+        invoice_cache = {_statistics_option_cache_key(args): context["manual_invoice_rows"]}
+        if invoice_key not in invoice_cache:
+            invoice_cache[invoice_key] = _build_manual_invoice_item_rows(invoice_args)
+        eligible_person_ids.update(
+            int(row.get("person_id") or 0)
+            for row in invoice_cache[invoice_key]
+            if int(row.get("person_id") or 0) > 0
+        )
+
+    airfields, airfield_option_ids, airfields_without_load_ids = _merge_statistics_options(
+        context["airfields"], Flugplatz,
+        eligible_airfield_ids, context["selected_airfield_ids"],
+        lambda item: item.name or "",
+    )
+    aircrafts, aircraft_option_ids, aircrafts_without_load_ids = _merge_statistics_options(
+        context["aircrafts"], Aircraft,
+        eligible_aircraft_ids, context["selected_aircraft_ids"],
+        lambda item: (item.type or "", item.registration or ""),
+    )
+    persons, person_option_ids, persons_without_results_ids = _merge_statistics_options(
+        context["persons"], Person,
+        eligible_person_ids, context["selected_person_ids"],
+        lambda item: (item.last_name or "", item.first_name or ""),
+    )
+
+    context.update(
+        airfields=airfields,
+        aircrafts=aircrafts,
+        persons=persons,
+        airfield_option_ids=airfield_option_ids,
+        aircraft_option_ids=aircraft_option_ids,
+        person_option_ids=person_option_ids,
+        airfields_without_load_ids=airfields_without_load_ids,
+        aircrafts_without_load_ids=aircrafts_without_load_ids,
+        persons_without_results_ids=persons_without_results_ids,
+    )
+
+
+def _build_statistics_html_context(args) -> dict:
+    context = _build_statistics_context(args)
+    if _selected_statistics_extra_types(args):
+        # Alternative A ist hier bewusst begrenzt: keine zusätzliche
+        # Orga-/Schirmmietberechnung und keine eingeschränkten Optionslisten.
+        context.update(
+            airfield_option_ids={item.id for item in context["airfields"]},
+            aircraft_option_ids={item.id for item in context["aircrafts"]},
+            person_option_ids={item.id for item in context["persons"]},
+            airfields_without_load_ids=set(),
+            aircrafts_without_load_ids=set(),
+            persons_without_results_ids=set(),
+        )
+        return context
+    _apply_dependent_statistics_options(args, context)
+    return context
+
+
 @bp_load.route("/statistics", endpoint="statistics_view")
 def statistics_view():
-    return render_template("statistics/index.html", **_build_statistics_context(request.args))
+    return render_template("statistics/index.html", **_build_statistics_html_context(request.args))
 
 
 @bp_load.route("/statistics/report.pdf", endpoint="statistics_report_pdf")
@@ -5601,7 +6716,7 @@ def statistics_report_pdf():
     )
     if pdf_error:
         flash(pdf_error, "danger")
-        return redirect(url_for("load.statistics_view", **request.args.to_dict(flat=True)))
+        return redirect(_statistics_url_with_args("load.statistics_view", request.args))
 
     return send_file(
         BytesIO(pdf_bytes),
@@ -5785,7 +6900,7 @@ def statistics_export_xlsx():
     try:
         from openpyxl import Workbook
     except Exception:
-        return redirect(url_for("load.statistics_export_csv", **request.args))
+        return redirect(_statistics_url_with_args("load.statistics_export_csv", request.args))
 
     from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
     from openpyxl.utils import get_column_letter

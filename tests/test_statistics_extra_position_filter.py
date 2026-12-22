@@ -218,9 +218,12 @@ def test_status_filter_excludes_extra_position_codes(statistics_app):
         assert billing_code not in codes
 
     html = _admin_client(statistics_app).get("/loads/statistics").get_data(as_text=True)
-    assert 'name="extra_type"' in html
-    assert 'value="orga"' in html
-    assert 'value="schirmmiete"' in html
+    form = html.split('id="statisticsFilterForm"', 1)[1].split("</form>", 1)[0]
+    assert 'name="extra_type"' not in form
+    assert 'id="extraTypeOrga"' not in form
+    assert 'id="extraTypeSchirmmiete"' not in form
+    assert 'value="orga"' not in form
+    assert 'value="schirmmiete"' not in form
     assert 'value="Orga"' not in html
     assert 'value="Miete Gast"' not in html
     assert 'value="Miete Verein"' not in html

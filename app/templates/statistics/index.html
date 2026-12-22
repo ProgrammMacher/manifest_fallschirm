@@ -8,83 +8,51 @@
 .stats-status-color-cell {
   font-weight: 600;
 }
+[data-statistics-block-toggle] {
+  cursor: pointer;
+  user-select: none;
+}
+[data-statistics-block-toggle]:focus-visible {
+  outline: 2px solid var(--bs-primary);
+  outline-offset: 3px;
+}
+.statistics-block-arrow {
+  display: inline-block;
+  margin-left: .45rem;
+  font-size: .8em;
+  transition: transform .2s ease-in-out;
+}
+[data-statistics-block-toggle][aria-expanded="true"] .statistics-block-arrow {
+  transform: rotate(180deg);
+}
+#statisticsFilterForm .form-label {
+  margin-bottom: .25rem;
+}
+#statisticsFilterForm select[multiple] {
+  border: 2px solid #adb5bd;
+}
+#statisticsFilterForm select[multiple]:focus {
+  border-color: var(--bs-primary);
+}
+#statisticsFilterForm select[multiple] option:checked {
+  background-color: var(--bs-primary-bg-subtle);
+  color: var(--bs-primary-text-emphasis);
+}
 </style>
 
 <div class="card mb-3">
   <div class="card-body">
-    <h5 class="fw-bold mb-3">Filter (nur durchgeführte Loads)</h5>
+    <h5 class="fw-bold mb-2">Filter (nur durchgeführte Loads)</h5>
 
-    <form method="GET" class="row g-3 align-items-end">
+    <form method="GET" class="row g-2 align-items-start" id="statisticsFilterForm">
 
-      <div class="col-md-2">
-        <label class="form-label fw-bold">Von</label>
-        <input type="date" name="from" class="form-control" value="{{ request.args.get('from','') }}">
-      </div>
-
-      <div class="col-md-2">
-        <label class="form-label fw-bold">Bis</label>
-        <input type="date" name="to" class="form-control" value="{{ request.args.get('to','') }}">
-      </div>
-
-      <div class="col-md-2">
-        <label class="form-label fw-bold">Flugplatz</label>
-        <select name="airfield_id" class="form-select">
-          <option value="">– alle –</option>
-          {% for af in airfields %}
-            <option value="{{ af.id }}" {% if request.args.get('airfield_id','')|string == af.id|string %}selected{% endif %}>
-              {{ af.name }}
-            </option>
-          {% endfor %}
-        </select>
-      </div>
-
-      <div class="col-md-2">
-        <label class="form-label fw-bold">Flugzeug</label>
-        <select name="aircraft_id" class="form-select">
-          <option value="">– alle –</option>
-          {% for ac in aircrafts %}
-            <option value="{{ ac.id }}" {% if request.args.get('aircraft_id','')|string == ac.id|string %}selected{% endif %}>
-              {{ ac.type }} – {{ ac.registration }}
-            </option>
-          {% endfor %}
-        </select>
-      </div>
-
-		<div class="col-md-3">
-		  <label class="form-label fw-bold">Person</label>
-
-		  <!-- ✅ Autocomplete -->
-		  <input
-			type="text"
-			id="personAutocomplete"
-			class="form-control mb-1"
-			placeholder="Name eingeben…"
-			autocomplete="off"
-		  >
-
-		  <!-- ✅ Bestehendes Dropdown (bleibt Datenquelle) -->
-		  <select name="person_id" id="personSelect" class="form-select">
-			<option value="">– alle –</option>
-			{% for p in persons %}
-			  <option
-				value="{{ p.id }}"
-				data-name="{{ p.full_name|lower }}"
-				{% if request.args.get('person_id','')|string == p.id|string %}selected{% endif %}
-			  >
-				{{ p.full_name }}
-			  </option>
-			{% endfor %}
-		  </select>
-		</div>
-
-
-		<div class="col-md-3">
+		<div class="col-12 col-md-6 col-xl-3">
 		  <label class="form-label fw-bold">Status (Mehrfachauswahl)</label>
 
 		  <select name="status_code"
 				  class="form-select"
 				  multiple
-				  size="6">
+				  size="9">
 			<optgroup label="Ausbildungsfilter">
 			  {% for value, group in (training_status_groups|default({})).items() if group.visible|default(true) %}
 			    <option value="{{ value }}"
@@ -111,46 +79,86 @@
 		  </small>
 		</div>
 
-      <div class="col-md-3">
-        <label class="form-label fw-bold">Zusatzpositionen</label>
-
-        <div class="form-check">
-          <input class="form-check-input" type="checkbox" name="extra_type" value="orga"
-                 id="extraTypeOrga"
-                 {% if 'orga' in (selected_extra_types or []) %}checked{% endif %}>
-          <label class="form-check-label" for="extraTypeOrga">Organisationspauschale</label>
+      <div class="col-12 col-md-2">
+        <div class="mb-2">
+          <label class="form-label fw-bold">Von</label>
+          <input type="date" name="from" class="form-control" value="{{ request.args.get('from','') }}">
         </div>
-        <div class="form-check">
-          <input class="form-check-input" type="checkbox" name="extra_type" value="schirmmiete"
-                 id="extraTypeSchirmmiete"
-                 {% if 'schirmmiete' in (selected_extra_types or []) %}checked{% endif %}>
-          <label class="form-check-label" for="extraTypeSchirmmiete">Schirmmiete</label>
+        <div>
+          <label class="form-label fw-bold">Bis</label>
+          <input type="date" name="to" class="form-control" value="{{ request.args.get('to','') }}">
         </div>
-
-        <small class="text-muted">
-          Ohne Auswahl werden alle Zusatzpositionen berücksichtigt
-        </small>
       </div>
 
-      <div class="col-md-2">
-        <label class="form-label fw-bold">Tanken</label>
-        <select name="tanken" class="form-select">
-          <option value="">– egal –</option>
-          <option value="1" {% if request.args.get('tanken') == '1' %}selected{% endif %}>Ja</option>
-          <option value="0" {% if request.args.get('tanken') == '0' %}selected{% endif %}>Nein</option>
+      <div class="col-12 col-md-2">
+        <label class="form-label fw-bold">Flugplätze (Mehrfachauswahl)</label>
+        <select name="airfield_id" class="form-select statistics-id-multi" multiple size="6">
+          <option value="" {% if not selected_airfield_ids %}selected{% endif %}>– alle –</option>
+          {% for af in airfields %}
+            <option value="{{ af.id }}" {% if af.id in selected_airfield_ids %}selected{% endif %}>
+              {{ af.name }}{% if af.deleted_at %} (archiviert){% elif not af.active %} (inaktiv){% endif %}{% if af.id in airfields_without_load_ids|default([]) %} (aktuell ohne passenden Load){% endif %}
+            </option>
+          {% endfor %}
+          {% for id_ in selected_airfield_ids if id_ not in airfield_option_ids|default([]) %}
+            <option value="{{ id_ }}" selected>ID {{ id_ }} (aktuell ohne passenden Load)</option>
+          {% endfor %}
         </select>
+        <small class="text-muted">Mehrfachauswahl mit <kbd>Strg</kbd> / <kbd>Shift</kbd></small>
       </div>
 
-      <div class="col-md-2">
-        <label class="form-label fw-bold">Schirmmiete</label>
-        <select name="gear_rental" class="form-select">
-          <option value="">– egal –</option>
-          <option value="1" {% if request.args.get('gear_rental') == '1' %}selected{% endif %}>Ja</option>
-          <option value="0" {% if request.args.get('gear_rental') == '0' %}selected{% endif %}>Nein</option>
+      <div class="col-12 col-md-2">
+        <label class="form-label fw-bold">Flugzeuge (Mehrfachauswahl)</label>
+        <select name="aircraft_id" class="form-select statistics-id-multi" multiple size="6">
+          <option value="" {% if not selected_aircraft_ids %}selected{% endif %}>– alle –</option>
+          {% for ac in aircrafts %}
+            <option value="{{ ac.id }}" {% if ac.id in selected_aircraft_ids %}selected{% endif %}>
+              {{ ac.type }} – {{ ac.registration }}{% if ac.deleted_at %} (archiviert){% elif not ac.active %} (inaktiv){% endif %}{% if ac.id in aircrafts_without_load_ids|default([]) %} (aktuell ohne passenden Load){% endif %}
+            </option>
+          {% endfor %}
+          {% for id_ in selected_aircraft_ids if id_ not in aircraft_option_ids|default([]) %}
+            <option value="{{ id_ }}" selected>ID {{ id_ }} (aktuell ohne passenden Load)</option>
+          {% endfor %}
         </select>
+        <small class="text-muted">Mehrfachauswahl mit <kbd>Strg</kbd> / <kbd>Shift</kbd></small>
       </div>
 
-      <div class="col-md-4 d-flex gap-2">
+		<div class="col-12 col-md-8 col-xl-3">
+		  <label class="form-label fw-bold">Personen (Mehrfachauswahl)</label>
+
+		  <input
+			type="text"
+			id="personAutocomplete"
+			class="form-control mb-1"
+			placeholder="Namen filtern…"
+			autocomplete="off"
+			aria-label="Personen nach Name filtern"
+		  >
+
+		  <select name="person_id" id="personSelect" class="form-select statistics-id-multi" multiple size="9">
+			<option value="" {% if not selected_person_ids %}selected{% endif %}>– alle –</option>
+			{% for p in persons %}
+			  <option
+				value="{{ p.id }}"
+				data-name="{{ p.full_name|lower }}"
+				{% if p.id in selected_person_ids %}selected{% endif %}
+			  >
+				{{ p.full_name }}{% if p.deleted_at %} (archiviert){% endif %}{% if p.id in persons_without_results_ids|default([]) %} (aktuell ohne Treffer){% endif %}
+			  </option>
+			{% endfor %}
+			{% for id_ in selected_person_ids if id_ not in person_option_ids|default([]) %}
+			<option value="{{ id_ }}" data-name="id {{ id_ }}" selected>ID {{ id_ }} (aktuell ohne Treffer)</option>
+			{% endfor %}
+		  </select>
+		  <small id="personSelectionSummary" class="text-muted d-block mt-1">
+			{% if selected_person_ids %}Ausgewählt: {{ selected_person_ids|length }}{% else %}Keine Auswahl = alle Personen{% endif %}
+		  </small>
+		  <small class="text-muted d-block">
+			<kbd>Strg</kbd> / <kbd>Shift</kbd> für Mehrfachauswahl; der Namensfilter verändert die Auswahl nicht.
+		  </small>
+		</div>
+
+
+      <div class="col-12 col-md-12 col-xl-12 d-flex gap-2 align-self-end">
         <button class="btn btn-primary w-100" type="submit">
           <i class="bi bi-funnel-fill"></i> Anwenden
         </button>
@@ -167,10 +175,23 @@
       <input type="hidden" name="show_invoice_number" id="h_show_invoice_number" value="{{ '1' if show_col_invoice_number else '' }}">
       <input type="hidden" name="show_gross" id="h_show_gross" value="{{ '1' if show_col_gross else '' }}">
 
+      <span id="statisticsCollapsedInputs" class="d-none">
+        {% for block_id in collapsed_block_ids %}
+        <input type="hidden" name="collapsed" value="{{ block_id }}">
+        {% endfor %}
+      </span>
+
     </form>
 
+    {% if selected_extra_types %}
+    <div class="alert alert-warning py-2 small mb-0 mt-2" role="status">
+      Bei Zusatzpositionsfiltern werden die Auswahlmöglichkeiten nicht zusätzlich eingeschränkt.
+    </div>
+    {% endif %}
+
+    <div class="mt-2 d-flex flex-wrap align-items-center gap-2">
     <!-- ✅ Schnellfilter Zeitraum -->
-    <div class="mt-3 d-flex gap-2 flex-wrap align-items-center">
+    <div class="d-flex gap-2 flex-wrap align-items-center">
       <span class="text-muted small fw-semibold">Schnellfilter:</span>
       <button type="button" class="btn btn-sm btn-outline-secondary" onclick="setDatePreset('all')">Alles</button>
       <button type="button" class="btn btn-sm btn-outline-secondary" onclick="setDatePreset('today')">Heute</button>
@@ -180,7 +201,7 @@
     </div>
 
 	{% if not extra_position_no_results %}
-	<div class="mt-3 d-flex gap-2 flex-wrap">
+	<div class="d-flex gap-2 flex-wrap ms-md-auto">
 	  <a class="btn btn-outline-success"
 		 href="{{ url_for('load.statistics_export_csv') }}{% if query_string %}?{{ query_string }}{% endif %}">
 		<i class="bi bi-filetype-csv"></i> CSV Export
@@ -198,6 +219,7 @@
     </a>
 	</div>
 	{% endif %}
+    </div>
 
   </div>
 </div>
@@ -220,33 +242,38 @@
 {% if not extra_position_no_results %}
 <!-- KPI Kacheln -->
 <div class="row g-3 mb-3">
-  <div class="col-md-3">
+  <div class="col-12 col-sm-6 col-md">
     <div class="card"><div class="card-body">
       <div class="text-muted">Durchgeführte Loads</div>
       <div class="fs-3 fw-bold">{{ total_loads }}</div>
     </div></div>
   </div>
-  <div class="col-md-3">
+  <div class="col-12 col-sm-6 col-md">
     <div class="card"><div class="card-body">
       <div class="text-muted">Sprünge</div>
       <div class="fs-3 fw-bold">{{ total_entries }}</div>
     </div></div>
   </div>
-  <div class="col-md-3">
+  <div class="col-12 col-sm-6 col-md">
     <div class="card"><div class="card-body">
       <div class="text-muted">Tank‑Loads</div>
       <div class="fs-3 fw-bold">{{ tank_loads }}</div>
     </div></div>
   </div>
-  <div class="col-md-3">
+  <div class="col-12 col-sm-6 col-md">
     <div class="card"><div class="card-body">
       <div class="text-muted">Schirmmiete-Positionen</div>
       <div class="fs-3 fw-bold">{{ gear_entries }}</div>
     </div></div>
   </div>
+  <div class="col-12 col-sm-6 col-md">
+    <div class="card"><div class="card-body">
+      <div class="text-muted">Rechnungen</div>
+      <div class="fs-3 fw-bold">{{ invoice_count }}</div>
+    </div></div>
+  </div>
 
-  {% if not training_mode %}
-  <div class="col-12">
+    <div class="col-12">
     <div class="card border-warning" style="border-width:2px!important">
       <div class="card-body py-2">
         <div class="row g-2 align-items-center">
@@ -259,27 +286,45 @@
                 <div class="text-muted small">Sprünge</div>
                 <div class="fw-semibold">{{ "{:,.2f}".format(gross_sum_jumps).replace(',','X').replace('.',',').replace('X','.') }} €</div>
               </div>
-              {% if extra_rental_sum_gross %}
-              <div>
-                <div class="text-muted small">+ Schirmmiete</div>
+              {% if extra_rental_summary.count %}
+              <div data-statistics-category="rental">
+                <div class="text-muted small">Schirmmiete</div>
                 <div class="fw-semibold">{{ "{:,.2f}".format(extra_rental_sum_gross).replace(',','X').replace('.',',').replace('X','.') }} €</div>
+                {% if extra_rental_summary.positive_count and extra_rental_summary.negative_count %}
+                <div class="small text-nowrap">
+                  (<span class="text-success-emphasis">+{{ "{:,.2f}".format(extra_rental_summary.positive_gross).replace(',','X').replace('.',',').replace('X','.') }} €</span>
+                  <span class="text-muted">/</span>
+                  <span class="text-danger-emphasis">{{ "{:,.2f}".format(extra_rental_summary.negative_gross).replace(',','X').replace('.',',').replace('X','.') }} €</span>)
+                </div>
+                {% endif %}
               </div>
               {% endif %}
-              {% if extra_orga_sum_gross %}
-              <div>
-                <div class="text-muted small">+ Orga</div>
+              {% if extra_orga_summary.count %}
+              <div data-statistics-category="orga">
+                <div class="text-muted small">Organisationspauschale</div>
                 <div class="fw-semibold">{{ "{:,.2f}".format(extra_orga_sum_gross).replace(',','X').replace('.',',').replace('X','.') }} €</div>
+                {% if extra_orga_summary.positive_count and extra_orga_summary.negative_count %}
+                <div class="small text-nowrap">
+                  (<span class="text-success-emphasis">+{{ "{:,.2f}".format(extra_orga_summary.positive_gross).replace(',','X').replace('.',',').replace('X','.') }} €</span>
+                  <span class="text-muted">/</span>
+                  <span class="text-danger-emphasis">{{ "{:,.2f}".format(extra_orga_summary.negative_gross).replace(',','X').replace('.',',').replace('X','.') }} €</span>)
+                </div>
+                {% endif %}
               </div>
               {% endif %}
-              {% if manual_sum_gross %}
-              <div>
-                <div class="text-muted small">+ Manuelle Rechnungen</div>
-                <div class="fw-semibold">{{ "{:,.2f}".format(manual_sum_gross).replace(',','X').replace('.',',').replace('X','.') }} €</div>
+              <div class="border-start ps-3" data-statistics-total-sign="positive">
+                <div class="text-muted small">Positive Beträge</div>
+                <div class="fw-semibold text-success-emphasis">{{ "{:,.2f}".format(total_amount_summary.positive_gross).replace(',','X').replace('.',',').replace('X','.') }} €</div>
+              </div>
+              {% if total_amount_summary.negative_count %}
+              <div data-statistics-total-sign="negative">
+                <div class="text-muted small">Negative Beträge</div>
+                <div class="fw-semibold text-danger-emphasis">{{ "{:,.2f}".format(total_amount_summary.negative_gross).replace(',','X').replace('.',',').replace('X','.') }} €</div>
               </div>
               {% endif %}
-              <div class="border-start ps-3">
-                <div class="text-muted small">= Brutto gesamt</div>
-                <div class="fs-5 fw-bold text-warning-emphasis">{{ "{:,.2f}".format(gross_sum_total).replace(',','X').replace('.',',').replace('X','.') }} €</div>
+              <div class="border-start ps-3" data-statistics-total-sign="saldo">
+                <div class="text-muted small">Gesamtsaldo (Brutto)</div>
+                <div class="fs-5 fw-bold text-warning-emphasis">{{ "{:,.2f}".format(total_amount_summary.saldo_gross).replace(',','X').replace('.',',').replace('X','.') }} €</div>
               </div>
               <div class="border-start ps-3">
                 <div class="text-muted small">Netto gesamt</div>
@@ -292,12 +337,66 @@
             </div>
           </div>
         </div>
+        {% if manual_category_summaries.total.count %}
+        <div class="d-flex flex-wrap gap-2 small text-muted mt-1" data-statistics-manual-categories>
+          <span class="fw-semibold text-body">Rechnungen ohne LoadEntry gesamt:</span>
+          <span class="fw-semibold text-body">{{ "{:,.2f}".format(manual_sum_gross).replace(',','X').replace('.',',').replace('X','.') }} €</span>
+          {% for key, label in (
+            ('membership', 'Mitgliedsbeiträge'),
+            ('courses', 'Ausbildungskurse'),
+            ('deposits', 'Anzahlungen'),
+            ('manual', 'Manuelle Positionen'),
+            ('review', 'Klärungsbedarf'),
+          ) %}
+          {% set category = manual_category_summaries[key] %}
+          {% if category.count %}
+          <span data-manual-category="{{ key }}">
+            <span{% if key == 'review' %} class="text-warning-emphasis"{% endif %}>{{ label }}:</span>
+            <span class="fw-semibold text-body">{{ "{:,.2f}".format(category.saldo_gross).replace(',','X').replace('.',',').replace('X','.') }} €</span>
+            {% if category.positive_count and category.negative_count %}
+            <span class="text-nowrap">
+              (<span class="text-success-emphasis">+{{ "{:,.2f}".format(category.positive_gross).replace(',','X').replace('.',',').replace('X','.') }} €</span>
+              <span class="text-muted">/</span>
+              <span class="text-danger-emphasis">{{ "{:,.2f}".format(category.negative_gross).replace(',','X').replace('.',',').replace('X','.') }} €</span>)
+            </span>
+            {% endif %}
+          </span>
+          {% endif %}
+          {% endfor %}
+        </div>
+        {% endif %}
+        {% if training_mode and training_position_summary.count and not training_position_errors %}
+        <div class="d-flex flex-wrap gap-2 small text-muted mt-1" data-statistics-training-position-categories>
+          <span class="fw-semibold text-body">Vollständige zugehörige Rechnungen – nur zur Information, nicht addieren:</span>
+          <span data-training-invoice-count>{{ invoice_count }} {{ 'Rechnung' if invoice_count == 1 else 'Rechnungen' }}</span>
+          <span data-training-invoice-saldo>Rechnungssaldo brutto: <strong>{{ "{:,.2f}".format(training_invoice_summary.saldo_gross).replace(',','X').replace('.',',').replace('X','.') }} €</strong></span>
+          {% for key, label in (
+            ('load', 'Load-bezogene Rechnungspositionen'),
+            ('courses', 'Ausbildungskurse'),
+            ('deposits', 'Anzahlungen'),
+            ('membership', 'Mitgliedsbeiträge'),
+            ('manual', 'Manuelle Positionen'),
+          ) %}
+          {% set category = training_position_category_summaries[key] %}
+          {% if category.count %}
+          <span data-training-position-category="{{ key }}">{{ label }}: {{ "{:,.2f}".format(category.saldo_gross).replace(',','X').replace('.',',').replace('X','.') }} €</span>
+          {% endif %}
+          {% endfor %}
+          {% if training_position_summary.positive_count %}
+          <span class="text-success-emphasis" data-training-position-sign="positive">Positive Positionen: +{{ "{:,.2f}".format(training_position_summary.positive_gross).replace(',','X').replace('.',',').replace('X','.') }} €</span>
+          {% endif %}
+          {% if training_position_summary.negative_count %}
+          <span class="text-danger-emphasis" data-training-position-sign="negative">Negative Positionen: {{ "{:,.2f}".format(training_position_summary.negative_gross).replace(',','X').replace('.',',').replace('X','.') }} €</span>
+          {% endif %}
+          {% if training_ambiguous_invoice_summary.count %}
+          <span class="text-warning-emphasis" data-training-position-ambiguous>davon mehrdeutig ({{ training_ambiguous_invoice_summary.count }}): {{ "{:,.2f}".format(training_ambiguous_invoice_summary.saldo_gross).replace(',','X').replace('.',',').replace('X','.') }} € – bereits im Saldo enthalten</span>
+          {% endif %}
+        </div>
+        {% endif %}
       </div>
     </div>
   </div>
 </div>
-
-      {% endif %}
 
 <!-- Einfache Charts (CSS-Balken) -->
 <div class="row g-3 mb-3">
@@ -345,7 +444,17 @@
 <!-- Detailtabelle (Load-zentriert) -->
 <div class="card">
   <div class="card-body">
-    <h5 class="fw-bold mb-3">Durchgeführte Loads (Detail)</h5>
+    <h5 class="fw-bold mb-3" id="statisticsBlockLoadsHeading"
+        role="button" tabindex="0" data-statistics-block-toggle="loads"
+        data-bs-toggle="collapse" data-bs-target="#statisticsBlockLoadsContent"
+        aria-expanded="{{ 'false' if 'loads' in collapsed_block_ids else 'true' }}"
+        aria-controls="statisticsBlockLoadsContent">
+      Durchgeführte Loads (Detail)
+      <i class="bi bi-chevron-down statistics-block-arrow" aria-hidden="true"></i>
+    </h5>
+    <div id="statisticsBlockLoadsContent" data-statistics-block="loads"
+         class="collapse{% if 'loads' not in collapsed_block_ids %} show{% endif %}"
+         role="region" aria-labelledby="statisticsBlockLoadsHeading">
 
     <div class="mb-2">
       <input id="tableSearch" class="form-control" placeholder="Suchen (Load, Flugplatz, Flugzeug …)">
@@ -399,6 +508,7 @@
         </tbody>
       </table>
     </div>
+    </div>{# Ende statisticsBlockLoadsContent #}
 
   </div>
 </div>
@@ -408,7 +518,17 @@
 <!-- ========================================================= -->
 <div class="card mt-4">
   <div class="card-body">
-    <h5 class="fw-bold mb-1">Springer-Ranking</h5>
+    <h5 class="fw-bold mb-1" id="statisticsBlockRankingHeading"
+        role="button" tabindex="0" data-statistics-block-toggle="ranking"
+        data-bs-toggle="collapse" data-bs-target="#statisticsBlockRankingContent"
+        aria-expanded="{{ 'false' if 'ranking' in collapsed_block_ids else 'true' }}"
+        aria-controls="statisticsBlockRankingContent">
+      Springer-Ranking
+      <i class="bi bi-chevron-down statistics-block-arrow" aria-hidden="true"></i>
+    </h5>
+    <div id="statisticsBlockRankingContent" data-statistics-block="ranking"
+         class="collapse{% if 'ranking' not in collapsed_block_ids %} show{% endif %}"
+         role="region" aria-labelledby="statisticsBlockRankingHeading">
     <p class="text-muted small mb-3">
       Alle Personen mit Sprüngen im aktuellen Filterzeitraum, sortierbar nach Anzahl oder Name.
       Statusfilter und Zeitraum aus dem Formular oben werden berücksichtigt.
@@ -476,6 +596,7 @@
     {% else %}
       <div class="text-muted">Keine Personen mit Sprüngen im aktuellen Filter.</div>
     {% endif %}
+    </div>{# Ende statisticsBlockRankingContent #}
   </div>
 </div>
 
@@ -486,10 +607,18 @@
   <div class="card-body">
 
 	<div class="d-flex justify-content-between align-items-center mb-2">
-	  <h5 class="fw-bold mb-0">
-    {% if training_mode %}A. Tatsächlich durchgeführte Sprünge ({{ matched_entries|length }}){% else %}Gefilterte Positionen ({{ matched_entries|length }}){% endif %}
+	  <h5 class="fw-bold mb-0" id="statisticsBlockPositionsHeading"
+	      role="button" tabindex="0" data-statistics-block-toggle="positions"
+	      data-bs-toggle="collapse" data-bs-target="#statisticsBlockPositionsContent"
+	      aria-expanded="{{ 'false' if 'positions' in collapsed_block_ids else 'true' }}"
+	      aria-controls="statisticsBlockPositionsContent">
+        {% if training_mode %}A. Tatsächlich durchgeführte Sprünge ({{ matched_entries|length }}){% else %}Gefilterte Positionen ({{ matched_entries|length }}){% endif %}
+        <i class="bi bi-chevron-down statistics-block-arrow" aria-hidden="true"></i>
 	  </h5>
 	</div>
+	<div id="statisticsBlockPositionsContent" data-statistics-block="positions"
+	     class="collapse{% if 'positions' not in collapsed_block_ids %} show{% endif %}"
+	     role="region" aria-labelledby="statisticsBlockPositionsHeading">
 
     <!-- ✅ Preis-Anzeige-Optionen -->
     <div class="mb-3 p-2 border rounded bg-light screen-only">
@@ -586,39 +715,93 @@
           {% endfor %}
         </tbody>
 
-        <tfoot>
-          <tr class="table-light fw-bold">
-            <td colspan="9" class="text-end">Summe</td>
+        {% if positions_summary.count %}
+        <tfoot data-statistics-summary="positions">
+          {% for label, prefix, row_class in [
+            ('Positive Beträge', 'positive', 'statistics-summary-positive'),
+            ('Negative Beträge', 'negative', 'statistics-summary-negative'),
+            ('Saldo', 'saldo', 'statistics-summary-saldo'),
+          ] %}
+          {% if prefix == 'saldo' or positions_summary[prefix ~ '_count'] %}
+          <tr class="{{ 'table-warning' if prefix == 'saldo' else 'table-light' }} fw-bold {{ row_class }}" data-summary-row="{{ prefix }}">
+            <td colspan="9" class="text-end">{{ label }}</td>
 
-            <td class="text-end col-net{% if not show_col_net %} d-none{% endif %}">
-              {{ "{:,.2f}".format(matched_entries | sum(attribute='price_net')).replace(',', 'X').replace('.', ',').replace('X', '.') }} €
+            <td class="text-end col-net{% if not show_col_net %} d-none{% endif %}" data-summary-value="net">
+              {{ "{:,.2f}".format(positions_summary[prefix ~ '_net']).replace(',', 'X').replace('.', ',').replace('X', '.') }} €
             </td>
-            <td class="text-end col-vat{% if not show_col_vat %} d-none{% endif %}">
-              {{ "{:,.2f}".format(matched_entries | sum(attribute='price_vat')).replace(',', 'X').replace('.', ',').replace('X', '.') }} €
+            <td class="text-end col-vat{% if not show_col_vat %} d-none{% endif %}" data-summary-value="vat">
+              {{ "{:,.2f}".format(positions_summary[prefix ~ '_vat']).replace(',', 'X').replace('.', ',').replace('X', '.') }} €
             </td>
             <td class="text-end col-vatrate{% if not show_col_vatrate %} d-none{% endif %}">–</td>
             <td class="col-payment{% if not show_col_payment %} d-none{% endif %}">–</td>
             <td class="col-invoice-number{% if not show_col_invoice_number %} d-none{% endif %}">–</td>
-            <td class="text-end col-gross{% if not show_col_gross %} d-none{% endif %}">
-              {{ "{:,.2f}".format(matched_entries | sum(attribute='price_gross')).replace(',', 'X').replace('.', ',').replace('X', '.') }} €
+            <td class="text-end col-gross{% if not show_col_gross %} d-none{% endif %}" data-summary-value="gross">
+              {{ "{:,.2f}".format(positions_summary[prefix ~ '_gross']).replace(',', 'X').replace('.', ',').replace('X', '.') }} €
             </td>
           </tr>
+          {% endif %}
+          {% endfor %}
         </tfoot>
+        {% endif %}
       </table>
     </div>
+	</div>{# Ende statisticsBlockPositionsContent #}
   </div>
 </div>
+
+{% macro invoice_amount_summary(summary, summary_id, caption, ambiguous=false) %}
+{% if summary.count %}
+<div class="mt-3 statistics-invoice-summary{% if ambiguous %} statistics-invoice-summary-ambiguous{% endif %}">
+  <div class="fw-bold{% if ambiguous %} text-warning-emphasis{% endif %}">{{ caption }}</div>
+  <div class="table-responsive">
+    <table class="table table-sm table-bordered w-100 ms-auto mb-0{% if ambiguous %} border-warning{% endif %}"
+           data-statistics-summary="{{ summary_id }}" style="min-width:36rem;max-width:52rem;">
+      <thead class="table-light">
+        <tr><th style="width:40%;">Bezeichnung</th><th class="text-end">Netto</th><th class="text-end">MwSt.</th><th class="text-end">Brutto</th></tr>
+      </thead>
+      <tbody>
+        {% for label, prefix, row_class in [
+          ('Positive Rechnungsbeträge', 'positive', 'statistics-summary-positive'),
+          ('Negative Rechnungsbeträge', 'negative', 'statistics-summary-negative'),
+          ('Rechnungssaldo', 'saldo', 'statistics-summary-saldo'),
+        ] %}
+        {% if prefix == 'saldo' or summary[prefix ~ '_count'] %}
+        <tr class="{{ 'table-warning fw-bold' if prefix == 'saldo' else '' }} {{ row_class }}" data-summary-row="{{ prefix }}">
+          <th scope="row"{% if prefix == 'saldo' %} class="fw-bold"{% endif %}>{{ label }}</th>
+          <td class="text-end text-nowrap" data-summary-value="net">{{ "{:,.2f}".format(summary[prefix ~ '_net']).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</td>
+          <td class="text-end text-nowrap" data-summary-value="vat">{{ "{:,.2f}".format(summary[prefix ~ '_vat']).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</td>
+          <td class="text-end text-nowrap" data-summary-value="gross">{{ "{:,.2f}".format(summary[prefix ~ '_gross']).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</td>
+        </tr>
+        {% endif %}
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endif %}
+{% endmacro %}
 
 {% if training_mode %}
 <!-- Bereich B: zugehörige Rechnungen, ausschließlich read-only -->
 <div class="card mt-4">
   <div class="card-body">
-    <h5 class="fw-bold mb-1">B. Zugehörige Rechnungen ({{ related_invoice_rows|length }})</h5>
+    <h5 class="fw-bold mb-1" id="statisticsBlockInvoicesHeading"
+        role="button" tabindex="0" data-statistics-block-toggle="invoices"
+        data-bs-toggle="collapse" data-bs-target="#statisticsBlockInvoicesContent"
+        aria-expanded="{{ 'false' if 'invoices' in collapsed_block_ids else 'true' }}"
+        aria-controls="statisticsBlockInvoicesContent">
+      B. Zugehörige Rechnungen ({{ related_invoice_rows|length }})
+      <i class="bi bi-chevron-down statistics-block-arrow" aria-hidden="true"></i>
+    </h5>
+    <div id="statisticsBlockInvoicesContent" data-statistics-block="invoices"
+         class="collapse{% if 'invoices' not in collapsed_block_ids %} show{% endif %}"
+         role="region" aria-labelledby="statisticsBlockInvoicesHeading">
     {% if ambiguous_invoice_rows %}
     <div class="text-warning fw-semibold mb-2">{{ ambiguous_invoice_rows|length }} mehrdeutige Zuordnung(en) gesondert gekennzeichnet.</div>
     {% endif %}
     <p class="text-muted small">
-      Vollständige Rechnungsbeträge zur Information, keine gemeinsame Einnahmensumme.
+      Vollständige Rechnungsbeträge zur Information. Die arithmetische Belegsumme ist keine
+      automatisch eindeutige Einnahmen- oder Abrechnungssumme.
       Zeitraum und Filter werden ausschließlich über die Sprünge in Bereich A angewendet.
     </p>
     <div class="table-responsive">
@@ -658,6 +841,104 @@
         </tbody>
       </table>
     </div>
+    {{ invoice_amount_summary(
+      training_invoice_summary,
+      'training-invoices',
+      'Arithmetische Summe aller angezeigten Rechnungen – keine eindeutige Einnahmen- oder Abrechnungssumme'
+    ) }}
+    {% if ambiguous_invoice_rows %}
+    {{ invoice_amount_summary(
+      training_ambiguous_invoice_summary,
+      'training-invoices-ambiguous',
+      'Davon mehrdeutige Zuordnungen – informative Teilsumme, bereits im Saldo enthalten und nicht erneut zu addieren',
+      true
+    ) }}
+    {% endif %}
+    <p class="text-muted small mt-2 mb-0">
+      Die Rechnungssummen können von den Sprungsummen abweichen, da Ausbildungskurse über Kursrechnungen abgerechnet werden.
+      Mehrdeutige Zuordnungen und Anzahlungen sind gesondert zu beachten.
+    </p>
+    </div>{# Ende statisticsBlockInvoicesContent #}
+  </div>
+</div>
+{% endif %}
+
+{% if not training_mode %}
+<!-- Eindeutige Rechnungsübersicht im allgemeinen Modus -->
+<div class="card mt-4" id="generalInvoiceOverview">
+  <div class="card-body">
+    <h5 class="fw-bold mb-1" id="statisticsBlockInvoicesHeading"
+        role="button" tabindex="0" data-statistics-block-toggle="invoices"
+        data-bs-toggle="collapse" data-bs-target="#statisticsBlockInvoicesContent"
+        aria-expanded="{{ 'false' if 'invoices' in collapsed_block_ids else 'true' }}"
+        aria-controls="statisticsBlockInvoicesContent">
+      Rechnungen ({{ invoice_count }})
+      <i class="bi bi-chevron-down statistics-block-arrow" aria-hidden="true"></i>
+    </h5>
+    <div id="statisticsBlockInvoicesContent" data-statistics-block="invoices"
+         class="collapse{% if 'invoices' not in collapsed_block_ids %} show{% endif %}"
+         role="region" aria-labelledby="statisticsBlockInvoicesHeading">
+    <p class="text-muted small">
+      Vollständige Rechnungsbeträge zur Information. Sie können auch nicht gefilterte Positionen enthalten
+      und werden nicht erneut zur Statistik-Gesamtsumme addiert.
+    </p>
+    <div class="table-responsive">
+      <table class="table table-sm table-striped align-middle" id="generalInvoiceTable">
+        <thead class="table-light">
+          <tr>
+            <th>Nr.</th><th>Rechnungsnummer</th><th>Datum</th><th>Person</th>
+            <th>Rechnungsart</th><th class="text-end">Netto</th><th class="text-end">MwSt.</th>
+            <th class="text-end">Brutto</th><th>Zahlungsstatus</th><th>Positionen / Hinweise</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for r in invoice_overview_rows %}
+          <tr data-invoice-id="{{ r.invoice_id }}">
+            <td>{{ loop.index }}</td>
+            <td>{{ r.invoice_number }}</td>
+            <td>
+              {{ r.invoice_date_label }}
+              {% if r.service_date_label %}<div class="small text-muted">Leistung: {{ r.service_date_label }}</div>{% endif %}
+            </td>
+            <td>{{ r.person_name }}</td>
+            <td>{{ r.invoice_kind }}</td>
+            <td class="text-end">{{ "{:,.2f}".format(r.net).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</td>
+            <td class="text-end">{{ "{:,.2f}".format(r.vat).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</td>
+            <td class="text-end">{{ "{:,.2f}".format(r.gross).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</td>
+            <td>{{ r.invoice_status }}{% if r.payment_method %}<div class="small text-muted">{{ r.payment_method }}</div>{% endif %}</td>
+            <td class="small">
+              <strong>{{ r.invoice_title }}</strong>
+              {% if r.item_desc %}<div>{{ r.item_desc }}</div>{% endif %}
+              {% for p in r.manual_positions %}
+              <div class="text-muted">
+                {{ p.item_desc }}:
+                {{ "{:,.2f}".format(p.quantity|default('1.00')|float).replace(',', 'X').replace('.', ',').replace('X', '.') }}
+                {{ p.manual_unit or '' }} ×
+                {{ "{:,.2f}".format(p.unit_price_gross|default('0.00')|float).replace(',', 'X').replace('.', ',').replace('X', '.') }} € =
+                {{ "{:,.2f}".format(p.gross|default('0.00')|float).replace(',', 'X').replace('.', ',').replace('X', '.') }} €
+                (MwSt {{ "{:,.2f}".format(p.vat_rate|default('0.00')|float).replace(',', 'X').replace('.', ',').replace('X', '.') }} %)
+              </div>
+              {% endfor %}
+              <div>{{ r.assignment_note }}</div>
+              {% if r.coverage_note %}<div class="text-muted">{{ r.coverage_note }}</div>{% endif %}
+              {% if r.entry_ids_csv %}<div class="text-muted">Entry-IDs: {{ r.entry_ids_csv }}</div>{% endif %}
+            </td>
+          </tr>
+          {% else %}
+          <tr><td colspan="10" class="text-muted">Keine Rechnungen im aktuellen Filter.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {{ invoice_amount_summary(
+      invoice_overview_summary,
+      'general-invoices',
+      'Summe der vollständigen angezeigten Rechnungen'
+    ) }}
+    <p class="text-muted small mt-2 mb-0">
+      Die Rechnungsübersicht weist vollständige Belege aus und entspricht daher nicht zwingend der gefilterten Positionssumme.
+    </p>
+    </div>{# Ende statisticsBlockInvoicesContent #}
   </div>
 </div>
 {% endif %}
@@ -667,7 +948,17 @@
 <!-- ========================================================= -->
 <div class="card mt-4">
   <div class="card-body">
-    <h5 class="fw-bold mb-3">Zusatzpositionen – Schirmmiete</h5>
+    <h5 class="fw-bold mb-3" id="statisticsBlockRentalHeading"
+        role="button" tabindex="0" data-statistics-block-toggle="rental"
+        data-bs-toggle="collapse" data-bs-target="#statisticsBlockRentalContent"
+        aria-expanded="{{ 'false' if 'rental' in collapsed_block_ids else 'true' }}"
+        aria-controls="statisticsBlockRentalContent">
+      Zusatzpositionen – Schirmmiete
+      <i class="bi bi-chevron-down statistics-block-arrow" aria-hidden="true"></i>
+    </h5>
+    <div id="statisticsBlockRentalContent" data-statistics-block="rental"
+         class="collapse{% if 'rental' not in collapsed_block_ids %} show{% endif %}"
+         role="region" aria-labelledby="statisticsBlockRentalHeading">
 
     {% if extra_rental_items and extra_rental_items|length > 0 %}
     <div class="table-responsive">
@@ -706,20 +997,31 @@
           </tr>
           {% endfor %}
         </tbody>
-        <tfoot>
-          <tr class="table-light fw-bold">
-            <td colspan="7" class="text-end">Summe</td>
-            <td class="text-end col-net d-none">{{ "{:,.2f}".format(extra_rental_sum_net).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</td>
-            <td class="text-end col-vat d-none">{{ "{:,.2f}".format(extra_rental_sum_vat).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</td>
+        {% if extra_rental_summary.count %}
+        <tfoot data-statistics-summary="rental">
+          {% for label, prefix, row_class in [
+            ('Positive Beträge', 'positive', 'statistics-summary-positive'),
+            ('Negative Beträge', 'negative', 'statistics-summary-negative'),
+            ('Saldo', 'saldo', 'statistics-summary-saldo'),
+          ] %}
+          {% if prefix == 'saldo' or extra_rental_summary[prefix ~ '_count'] %}
+          <tr class="{{ 'table-warning' if prefix == 'saldo' else 'table-light' }} fw-bold {{ row_class }}" data-summary-row="{{ prefix }}">
+            <td colspan="7" class="text-end">{{ label }}</td>
+            <td class="text-end col-net d-none" data-summary-value="net">{{ "{:,.2f}".format(extra_rental_summary[prefix ~ '_net']).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</td>
+            <td class="text-end col-vat d-none" data-summary-value="vat">{{ "{:,.2f}".format(extra_rental_summary[prefix ~ '_vat']).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</td>
             <td class="text-end col-vatrate d-none">–</td>
-            <td class="text-end col-gross">{{ "{:,.2f}".format(extra_rental_sum_gross).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</td>
+            <td class="text-end col-gross" data-summary-value="gross">{{ "{:,.2f}".format(extra_rental_summary[prefix ~ '_gross']).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</td>
           </tr>
+          {% endif %}
+          {% endfor %}
         </tfoot>
+        {% endif %}
       </table>
     </div>
     {% else %}
       <div class="text-muted">Keine Schirmmiete-Zusatzpositionen im aktuellen Filter.</div>
     {% endif %}
+    </div>{# Ende statisticsBlockRentalContent #}
   </div>
 </div>
 
@@ -728,7 +1030,17 @@
 <!-- ========================================================= -->
 <div class="card mt-4">
   <div class="card-body">
-    <h5 class="fw-bold mb-3">Zusatzpositionen – Organisationspauschale</h5>
+    <h5 class="fw-bold mb-3" id="statisticsBlockOrgaHeading"
+        role="button" tabindex="0" data-statistics-block-toggle="orga"
+        data-bs-toggle="collapse" data-bs-target="#statisticsBlockOrgaContent"
+        aria-expanded="{{ 'false' if 'orga' in collapsed_block_ids else 'true' }}"
+        aria-controls="statisticsBlockOrgaContent">
+      Zusatzpositionen – Organisationspauschale
+      <i class="bi bi-chevron-down statistics-block-arrow" aria-hidden="true"></i>
+    </h5>
+    <div id="statisticsBlockOrgaContent" data-statistics-block="orga"
+         class="collapse{% if 'orga' not in collapsed_block_ids %} show{% endif %}"
+         role="region" aria-labelledby="statisticsBlockOrgaHeading">
 
     {% if extra_orga_items and extra_orga_items|length > 0 %}
     <div class="table-responsive">
@@ -767,20 +1079,31 @@
           </tr>
           {% endfor %}
         </tbody>
-        <tfoot>
-          <tr class="table-light fw-bold">
-            <td colspan="7" class="text-end">Summe</td>
-            <td class="text-end col-net d-none">{{ "{:,.2f}".format(extra_orga_sum_net).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</td>
-            <td class="text-end col-vat d-none">{{ "{:,.2f}".format(extra_orga_sum_vat).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</td>
+        {% if extra_orga_summary.count %}
+        <tfoot data-statistics-summary="orga">
+          {% for label, prefix, row_class in [
+            ('Positive Beträge', 'positive', 'statistics-summary-positive'),
+            ('Negative Beträge', 'negative', 'statistics-summary-negative'),
+            ('Saldo', 'saldo', 'statistics-summary-saldo'),
+          ] %}
+          {% if prefix == 'saldo' or extra_orga_summary[prefix ~ '_count'] %}
+          <tr class="{{ 'table-warning' if prefix == 'saldo' else 'table-light' }} fw-bold {{ row_class }}" data-summary-row="{{ prefix }}">
+            <td colspan="7" class="text-end">{{ label }}</td>
+            <td class="text-end col-net d-none" data-summary-value="net">{{ "{:,.2f}".format(extra_orga_summary[prefix ~ '_net']).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</td>
+            <td class="text-end col-vat d-none" data-summary-value="vat">{{ "{:,.2f}".format(extra_orga_summary[prefix ~ '_vat']).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</td>
             <td class="text-end col-vatrate d-none">–</td>
-            <td class="text-end col-gross">{{ "{:,.2f}".format(extra_orga_sum_gross).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</td>
+            <td class="text-end col-gross" data-summary-value="gross">{{ "{:,.2f}".format(extra_orga_summary[prefix ~ '_gross']).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</td>
           </tr>
+          {% endif %}
+          {% endfor %}
         </tfoot>
+        {% endif %}
       </table>
     </div>
     {% else %}
       <div class="text-muted">Keine Orga-Zusatzpositionen im aktuellen Filter.</div>
     {% endif %}
+    </div>{# Ende statisticsBlockOrgaContent #}
   </div>
 </div>
 {% endif %}  {# Ende: nicht extra_position_no_results #}
@@ -793,44 +1116,62 @@
 
 <script>
 (function () {
+  // Nur die leere "alle"-Option und IDs sind gegenseitig exklusiv.
+  // Strg-/Shift-Mehrfachauswahl bleibt die native Browser-Bedienung.
+  document.querySelectorAll("select.statistics-id-multi").forEach(select => {
+    const allOption = select.querySelector('option[value=""]');
+    if (!allOption) return;
+
+    allOption.addEventListener("click", () => {
+      Array.from(select.options).forEach(option => {
+        if (option !== allOption) option.selected = false;
+      });
+      allOption.selected = true;
+    });
+
+    select.addEventListener("change", () => {
+      const hasIds = Array.from(select.selectedOptions)
+        .some(option => option.value !== "");
+      allOption.selected = !hasIds;
+    });
+  });
+})();
+</script>
+
+<script>
+(function () {
   const input = document.getElementById("personAutocomplete");
   const select = document.getElementById("personSelect");
+  const summary = document.getElementById("personSelectionSummary");
 
   if (!input || !select) return;
 
-  const options = Array.from(select.options)
-    .filter(o => o.value !== "")
-    .map(o => ({
-      id: o.value,
-      name: o.textContent.trim(),
-      name_lc: (o.dataset.name || "").toLowerCase()
-    }));
+  const options = Array.from(select.options).filter(option => option.value !== "");
 
-  // Vorausfüllen, wenn Person bereits gewählt ist
-  const selected = select.options[select.selectedIndex];
-  if (selected && selected.value) {
-    input.value = selected.textContent.trim();
+  function updateSummary() {
+    if (!summary) return;
+    const selected = Array.from(select.selectedOptions)
+      .filter(option => option.value !== "");
+    summary.textContent = selected.length
+      ? `Ausgewählt: ${selected.map(option => option.textContent.trim()).join(", ")}`
+      : "Keine Auswahl = alle Personen";
   }
 
-  input.addEventListener("input", () => {
-    const q = input.value.toLowerCase().trim();
+  function filterOptions() {
+    const query = input.value.toLowerCase().trim();
+    options.forEach(option => {
+      const name = (option.dataset.name || "").toLowerCase();
+      option.style.display = !query || name.includes(query) ? "" : "none";
+    });
+  }
 
-    // Reset
-    select.selectedIndex = 0;
-
-    if (!q) return;
-
-    const match = options.find(p => p.name_lc.includes(q));
-    if (match) {
-      select.value = match.id;
-    }
-  });
-
-  // Wenn Dropdown manuell geändert wird → Input synchronisieren
-  select.addEventListener("change", () => {
-    const opt = select.options[select.selectedIndex];
-    input.value = opt && opt.value ? opt.textContent.trim() : "";
-  });
+  // Filtern ändert bewusst weder selectedIndex noch select.value.
+  // Auch ausgeblendete, ausgewählte Personen bleiben selektiert und werden
+  // über die Zusammenfassung sichtbar und beim Formular-Submit übermittelt.
+  input.addEventListener("input", filterOptions);
+  select.addEventListener("change", updateSummary);
+  updateSummary();
+  filterOptions();
 })();
 </script>
 
@@ -839,6 +1180,74 @@
 
 <!-- ✅ Sortierlogik -->
 {% block scripts %}
+
+<script>
+/* Statistikblöcke: Bootstrap Collapse + wiederholte collapsed-Parameter. */
+(function () {
+  if (!window.bootstrap || !window.bootstrap.Collapse) return;
+
+  const blockOrder = {{ collapsible_block_ids|tojson }};
+  const collapsed = new Set({{ collapsed_block_ids|tojson }});
+  const contents = Array.from(document.querySelectorAll("[data-statistics-block]"));
+  const triggers = Array.from(document.querySelectorAll("[data-statistics-block-toggle]"));
+  const hiddenContainer = document.getElementById("statisticsCollapsedInputs");
+
+  function syncState() {
+    blockOrder.forEach(blockId => {
+      const expanded = !collapsed.has(blockId);
+      triggers
+        .filter(trigger => trigger.dataset.statisticsBlockToggle === blockId)
+        .forEach(trigger => trigger.setAttribute("aria-expanded", String(expanded)));
+    });
+
+    if (hiddenContainer) {
+      hiddenContainer.replaceChildren();
+      blockOrder.forEach(blockId => {
+        if (!collapsed.has(blockId)) return;
+        const input = document.createElement("input");
+        input.type = "hidden";
+        input.name = "collapsed";
+        input.value = blockId;
+        hiddenContainer.appendChild(input);
+      });
+    }
+
+    // Reload und die vorhandene PDF-URL-Logik lesen denselben aktuellen Zustand.
+    const params = new URLSearchParams(window.location.search);
+    params.delete("collapsed");
+    blockOrder.forEach(blockId => {
+      if (collapsed.has(blockId)) params.append("collapsed", blockId);
+    });
+    const query = params.toString();
+    const nextUrl = window.location.pathname + (query ? "?" + query : "") + window.location.hash;
+    window.history.replaceState(window.history.state, "", nextUrl);
+  }
+
+  contents.forEach(content => {
+    const blockId = content.dataset.statisticsBlock;
+    if (!blockOrder.includes(blockId)) return;
+
+    content.addEventListener("show.bs.collapse", () => {
+      collapsed.delete(blockId);
+      syncState();
+    });
+    content.addEventListener("hide.bs.collapse", () => {
+      collapsed.add(blockId);
+      syncState();
+    });
+  });
+
+  triggers.forEach(trigger => {
+    trigger.addEventListener("keydown", event => {
+      if (!["Enter", " ", "Spacebar"].includes(event.key)) return;
+      event.preventDefault();
+      if (!event.repeat) trigger.click();
+    });
+  });
+
+  syncState();
+})();
+</script>
 
 <script>
 /* -------------------------

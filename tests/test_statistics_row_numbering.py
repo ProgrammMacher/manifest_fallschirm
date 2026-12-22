@@ -228,17 +228,16 @@ def test_statistics_tables_have_running_row_numbers(numbering_app):
 
     assert len(segments) == 3
     expected = [4, 2, 2]
-    for seg, count in zip(segments, expected):
+    for seg, count, colspan in zip(segments, expected, (9, 7, 7)):
         assert '<th style="width: 3.5rem;">Nr.</th>' in seg
         # Nr.-Spalte ist nicht sortierbar
         assert '<th style="width: 3.5rem;" class="sortable"' not in seg
         _assert_sequence(seg, count)
         assert _header_th_count(seg) == _first_row_td_count(seg)
-
-    # Footer-Colspans um die Nr.-Spalte erweitert
-    assert 'colspan="9" class="text-end">Summe' in segments[0]
-    assert 'colspan="7" class="text-end">Summe' in segments[1]
-    assert 'colspan="7" class="text-end">Summe' in segments[2]
+        # Footer-Colspans bleiben erhalten; negative Nullzeilen sind ausgeblendet.
+        for label in ("Positive Beträge", "Saldo"):
+            assert f'colspan="{colspan}" class="text-end">{label}' in seg
+        assert "Negative Beträge" not in seg
 
 
 def test_pdf_tables_have_running_row_numbers(numbering_app, monkeypatch):
@@ -269,7 +268,10 @@ def test_pdf_tables_have_running_row_numbers(numbering_app, monkeypatch):
     detail_seg = _segment(html, '<table class="detail-table">')
     assert '<th style="width: 3.5%;">Nr.</th>' in detail_seg
     _assert_sequence(detail_seg, 4)
-    assert 'colspan="9" class="text-end">Summe' in detail_seg
+    summary_seg = _segment(html, 'data-statistics-summary="positions"')
+    for label in ("Positive Beträge", "Saldo"):
+        assert label in summary_seg
+    assert "Negative Beträge" not in summary_seg
 
     # Zusatzpositionen Schirmmiete (2)
     rental_seg = _segment(html, "Zusatzpositionen Schirmmiete")
