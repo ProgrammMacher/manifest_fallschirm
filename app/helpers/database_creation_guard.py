@@ -11,6 +11,8 @@ import ctypes
 import os
 from pathlib import Path
 
+from app.helpers.database_paths import backup_dir, resolve_data_dir
+
 
 class DatabaseCreationCancelled(RuntimeError):
     """Der Nutzer hat die Neuanlage einer leeren Datenbank abgelehnt."""
@@ -19,7 +21,10 @@ class DatabaseCreationCancelled(RuntimeError):
 _MARKER_FILES = ("upgrade_report.txt", "migration_notice.json")
 
 
-def existing_installation_markers(database_path: str) -> list[str]:
+def existing_installation_markers(
+    database_path: str,
+    data_dir: str | Path | None = None,
+) -> list[str]:
     """Liefert vorhandene Hinweise auf eine bereits verwendete Installation.
 
     Bewusst nur bestehende Marker, keine neue Installationsdatei:
@@ -27,13 +32,13 @@ def existing_installation_markers(database_path: str) -> list[str]:
     - upgrade_report.txt,
     - migration_notice.json.
     """
-    data_dir = Path(database_path).resolve().parent
+    resolved_data_dir = resolve_data_dir(database_path, data_dir)
     markers: list[str] = []
-    backup_dir = data_dir / "backup"
-    if backup_dir.is_dir():
-        markers.append(str(backup_dir))
+    backup_path = backup_dir(resolved_data_dir)
+    if backup_path.is_dir():
+        markers.append(str(backup_path))
     for filename in _MARKER_FILES:
-        marker = data_dir / filename
+        marker = resolved_data_dir / filename
         if marker.is_file():
             markers.append(str(marker))
     return markers
@@ -57,14 +62,19 @@ def _ask_user(message: str, *, messagebox=None) -> bool:
     return result == 6  # IDYES
 
 
-def confirm_create_missing_database(database_path: str, *, confirm=None) -> None:
+def confirm_create_missing_database(
+    database_path: str,
+    *,
+    data_dir: str | Path | None = None,
+    confirm=None,
+) -> None:
     """Bricht ab, wenn eine bestehende Installation ihre DB verloren hat.
 
     Ohne Marker (Erstinstallation) wird ohne Dialog fortgefahren.
     Mit Markern muss der Nutzer die Neuanlage bestätigen; Nein/X lösen
     ``DatabaseCreationCancelled`` aus.
     """
-    markers = existing_installation_markers(database_path)
+    markers = existing_installation_markers(database_path, data_dir)
     if not markers:
         return
 

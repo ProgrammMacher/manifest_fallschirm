@@ -20,7 +20,9 @@ def fresh_app(tmp_path, monkeypatch):
     monkeypatch.setenv("MANIFEST_SECRET_KEY", "test-secret")
 
     from app import create_app
+    from app.helpers import upgrade_review
 
+    monkeypatch.setattr(upgrade_review, "database_candidates", lambda *_args: [])
     app = create_app()
     app.config.update(TESTING=True)
     return app
@@ -78,3 +80,15 @@ def test_admin_database_index_reachable_on_fresh_install(fresh_app):
 
         response = client.get("/admin/database/")
         assert response.status_code == 200
+
+
+def test_fresh_install_uses_new_database_path_and_data_dir(fresh_app):
+    from pathlib import Path
+
+    runtime_home = Path(os.environ["MANIFEST_RUNTIME_HOME"])
+    data_dir = runtime_home / "data"
+    database = data_dir / "database" / "manifest.db"
+
+    assert Path(fresh_app.config["DATA_DIR"]) == data_dir
+    assert Path(fresh_app.config["DATABASE_PATH"]) == database
+    assert database.is_file()

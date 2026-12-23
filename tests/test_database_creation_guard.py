@@ -9,7 +9,7 @@ import pytest
 def guard_paths(tmp_path):
     data_dir = tmp_path / "runtime" / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
-    return data_dir, data_dir / "manifest.db"
+    return data_dir, data_dir / "database" / "manifest.db"
 
 
 def test_existing_installation_markers_detect_backup_report_and_notice(guard_paths):
@@ -107,7 +107,7 @@ def test_create_app_existing_database_does_not_show_dialog(tmp_path, monkeypatch
 def test_create_app_missing_database_with_markers_respects_no(tmp_path, monkeypatch):
     runtime_home = tmp_path / "runtime"
     runtime_home.mkdir()
-    database = runtime_home / "data" / "manifest.db"
+    database = runtime_home / "data" / "database" / "manifest.db"
     monkeypatch.setenv("MANIFEST_RUNTIME_HOME", str(runtime_home))
     monkeypatch.setenv("MANIFEST_DB_PATH", str(database))
     monkeypatch.setenv("MANIFEST_ENV", "dev")
@@ -117,19 +117,20 @@ def test_create_app_missing_database_with_markers_respects_no(tmp_path, monkeypa
 
     create_app_app = create_app()
     _dispose_database(create_app_app)
-    (database.parent / "backup").mkdir(exist_ok=True)
+    (runtime_home / "data" / "backup").mkdir(exist_ok=True)
     database.unlink()
 
     monkeypatch.setattr("app.helpers.database_creation_guard._ask_user", lambda *_args: False)
     with pytest.raises(DatabaseCreationCancelled):
         create_app()
     assert not database.exists()
+    assert not (database.parent / "backup").exists()
 
 
 def test_create_app_missing_database_with_markers_allows_yes(tmp_path, monkeypatch):
     runtime_home = tmp_path / "runtime"
     runtime_home.mkdir()
-    database = runtime_home / "data" / "manifest.db"
+    database = runtime_home / "data" / "database" / "manifest.db"
     monkeypatch.setenv("MANIFEST_RUNTIME_HOME", str(runtime_home))
     monkeypatch.setenv("MANIFEST_DB_PATH", str(database))
     monkeypatch.setenv("MANIFEST_ENV", "dev")
@@ -138,10 +139,11 @@ def test_create_app_missing_database_with_markers_allows_yes(tmp_path, monkeypat
 
     first_app = create_app()
     _dispose_database(first_app)
-    (database.parent / "backup").mkdir(exist_ok=True)
+    (runtime_home / "data" / "backup").mkdir(exist_ok=True)
     database.unlink()
 
     monkeypatch.setattr("app.helpers.database_creation_guard._ask_user", lambda *_args: True)
     app = create_app()
     assert database.is_file()
+    assert not (database.parent / "backup").exists()
     _dispose_database(app)

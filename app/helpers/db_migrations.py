@@ -12,6 +12,7 @@ from alembic.migration import MigrationContext
 from sqlalchemy import inspect, text
 from sqlalchemy.exc import OperationalError
 from app import db
+from app.helpers.database_paths import backup_dir, resolve_data_dir, upgrade_report_path
 
 
 def run_safe_startup_migrations(db_path: str, migrations_dir: str, *,
@@ -48,10 +49,11 @@ def run_safe_startup_migrations(db_path: str, migrations_dir: str, *,
                 "das automatische Upgrade ist deaktiviert."
             )
 
-        backup_dir = Path(db_path).resolve().parent / "backup"
-        backup_dir.mkdir(parents=True, exist_ok=True)
+        data_dir = resolve_data_dir(db_path, current_app.config.get("DATA_DIR"))
+        startup_backup_dir = backup_dir(data_dir)
+        startup_backup_dir.mkdir(parents=True, exist_ok=True)
         name = f"{Path(db_path).stem}_{datetime.now():%Y%m%d_%H%M%S_%f}.db"
-        candidate = backup_dir / name
+        candidate = startup_backup_dir / name
         with candidate.open("xb"):
             pass
         backup_path = candidate
@@ -132,7 +134,7 @@ def run_safe_startup_migrations(db_path: str, migrations_dir: str, *,
             else:
                 report.append("- keine")
         report.append("\nStartup-SQL-Prüfungen wurden ausgeführt.")
-        report_path = Path(db_path).resolve().parent / "upgrade_report.txt"
+        report_path = upgrade_report_path(data_dir)
         migration_event = None
         queued_migration_event_id = None
         if applied or data_changed or schema_changed:

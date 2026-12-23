@@ -81,6 +81,10 @@ def test_admin_database_page_renders_backup_archive_and_import_dates(
     assert "06.12.2026 um 10:04" in body
     assert "05.12.2026 um 09:03" in body
     assert "backup.db" in body
+    assert "2026" in body
+    assert "success" in body
+    assert 'id="dbBackupFileDetails" class="collapse' in body
+    assert 'data-bs-target="#dbBackupFileDetails"' in body
 
 
 def test_local_datetime_filter_handles_iso_and_invalid_strings(database_admin_app):

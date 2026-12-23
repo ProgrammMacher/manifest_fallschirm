@@ -77,6 +77,7 @@ Name: "{commonappdata}\ManifestFallschirm"; Permissions: users-modify
 Name: "{commonappdata}\ManifestFallschirm\secrets"; Permissions: users-modify
 Name: "{commonappdata}\ManifestFallschirm\logs"; Permissions: users-modify
 Name: "{commonappdata}\ManifestFallschirm\data"; Permissions: users-modify
+Name: "{commonappdata}\ManifestFallschirm\data\database"; Permissions: users-modify
 Name: "{commonappdata}\ManifestFallschirm\uploads"; Permissions: users-modify
 Name: "{commonappdata}\ManifestFallschirm\session_data"; Permissions: users-modify
 

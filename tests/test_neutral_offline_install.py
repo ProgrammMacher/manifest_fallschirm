@@ -16,7 +16,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 def _create_isolated_app(runtime_home: Path, monkeypatch, *, auto_upgrade: str = "0"):
     runtime_home.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("MANIFEST_RUNTIME_HOME", str(runtime_home))
-    monkeypatch.setenv("MANIFEST_DB_PATH", str(runtime_home / "data" / "manifest.db"))
+    monkeypatch.setenv("MANIFEST_DB_PATH", str(runtime_home / "data" / "database" / "manifest.db"))
     monkeypatch.setenv(
         "MANIFEST_SECRETS_PATH",
         str(runtime_home / "secrets" / "auth_config.json"),
@@ -339,6 +339,34 @@ def test_full_backup_restore_replaces_seed_with_complete_operating_database(
         db.engine.dispose(close=True)
 
 
+def test_side_directories_stay_outside_active_database_dir(fresh_install_app):
+    from app.helpers.db_operations import (
+        _runtime_paths,
+        create_database_backup,
+        create_year_archive,
+    )
+
+    data_dir = Path(os.environ["MANIFEST_RUNTIME_HOME"]) / "data"
+    active_dir = data_dir / "database"
+    with fresh_install_app.app_context():
+        active_db, resolved_data_dir, backup_dir, archive_dir, temp_dir = _runtime_paths()
+        assert active_db == active_dir / "manifest.db"
+        assert resolved_data_dir == data_dir
+        assert backup_dir == data_dir / "backup"
+        assert archive_dir == data_dir / "archive"
+        assert temp_dir == data_dir / "temp"
+
+        backup_file = create_database_backup(created_by="test")
+        archive_file = create_year_archive(2026, created_by="test")
+
+    assert backup_file.parent == data_dir / "backup"
+    assert archive_file.parent == data_dir / "archive"
+    assert backup_file.is_file()
+    assert archive_file.is_file()
+    for dirname in ("backup", "archive", "temp"):
+        assert not (active_dir / dirname).exists()
+
+
 def test_offline_build_allowlists_neutral_seed_but_not_local_runtime_files():
     sensitive_names = {
         "manifest.db",
@@ -422,6 +450,18 @@ def test_offline_build_allowlists_neutral_seed_but_not_local_runtime_files():
     assert "pyinstaller" not in workflow.lower()
     assert "github.run_number" in workflow and "github.run_attempt" in workflow
     assert "app/services/neutral_install_seed.pyc" in workflow
+
+
+def test_installer_creates_database_subdirectory_with_user_write_permissions():
+    iss_text = (
+        PROJECT_ROOT / "installer/inno/manifest_offline_setup.iss"
+    ).read_text(encoding="utf-8")
+
+    assert (
+        r'Name: "{commonappdata}\ManifestFallschirm\data\database"; '
+        r'Permissions: users-modify'
+    ) in iss_text
+    assert r"data\database\manifest.db" not in iss_text
 
 
 def test_bundled_runtime_is_self_contained_no_venv_at_first_start():

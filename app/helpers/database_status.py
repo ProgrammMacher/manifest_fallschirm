@@ -8,15 +8,16 @@ from __future__ import annotations
 
 import os
 
-STANDARD_DB_FILENAME = "manifest.db"
-STANDARD_DB_DIRNAME = os.path.join("ManifestFallschirm", "data")
+from app.helpers.database_paths import (
+    STANDARD_DB_DIRNAME,
+    STANDARD_DB_FILENAME,
+    program_data_database_path,
+)
 
 
 def standard_database_path(environ: dict | None = None) -> str:
     """Standarddatenbank der installierten Anwendung (ProgramData)."""
-    env = environ or os.environ
-    programdata = str(env.get("PROGRAMDATA", "") or "").strip() or r"C:\ProgramData"
-    return os.path.abspath(os.path.join(programdata, STANDARD_DB_DIRNAME, STANDARD_DB_FILENAME))
+    return os.path.abspath(str(program_data_database_path(environ)))
 
 
 def active_database_info(database_path: str, manifest_env: str = "",

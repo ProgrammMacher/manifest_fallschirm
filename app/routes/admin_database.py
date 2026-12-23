@@ -23,6 +23,7 @@ from app.helpers.app_settings import (
     get_last_import,
 )
 from app.helpers.database_status import active_database_info, standard_database_path
+from app.helpers.database_paths import development_database_path
 from app.security.admin import db_admin_denied_message, redirect_to_admin_login
 
 # ✅ Blueprint-Name MUSS exakt so heißen
@@ -45,7 +46,7 @@ def _active_db_path() -> str:
     db_uri = str(current_app.config.get("SQLALCHEMY_DATABASE_URI", "") or "")
     if db_uri.startswith("sqlite:///"):
         return os.path.abspath(db_uri[len("sqlite:///"):])
-    return os.path.abspath(os.path.join(PROJECT_ROOT, "data", "manifest.db"))
+    return os.path.abspath(str(development_database_path(PROJECT_ROOT)))
 
 
 def _standard_db_path() -> str:

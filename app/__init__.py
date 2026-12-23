@@ -179,10 +179,11 @@ def create_app(*, selected_database: str | None = None, project_development: boo
     # Datenbankpfad (SQLite)
     # ---------------------------------------------------------
     PROJECT_DATA_DIR = os.path.join(PROJECT_ROOT, "data")
-    DATA_DIR = _ensure_writable_dir(
-        os.path.join(RUNTIME_HOME_ROOT, "data"),
-        PROJECT_DATA_DIR,
-    )
+    RUNTIME_DATA_DIR = os.path.join(RUNTIME_HOME_ROOT, "data")
+    if project_development:
+        DATA_DIR = _ensure_writable_dir(PROJECT_DATA_DIR, RUNTIME_DATA_DIR)
+    else:
+        DATA_DIR = _ensure_writable_dir(RUNTIME_DATA_DIR, PROJECT_DATA_DIR)
 
     env_db_path = os.environ.get("MANIFEST_DB_PATH", "").strip()
     if env_db_path and not os.path.isabs(env_db_path) and env_db_path != ":memory:":
@@ -200,6 +201,8 @@ def create_app(*, selected_database: str | None = None, project_development: boo
             and not project_development
         ),
     )
+    if db_path != ":memory:":
+        os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
 
     database_was_missing = db_path == ":memory:" or not os.path.exists(db_path)
 
@@ -226,6 +229,7 @@ def create_app(*, selected_database: str | None = None, project_development: boo
     app.config.update(
         SQLALCHEMY_DATABASE_URI=f"sqlite:///{db_path}",
         DATABASE_PATH=db_path,
+        DATA_DIR=DATA_DIR,
         RUNTIME_HOME_ROOT=RUNTIME_HOME_ROOT,
         SQLALCHEMY_TRACK_MODIFICATIONS=False,
 
@@ -434,7 +438,7 @@ def create_app(*, selected_database: str | None = None, project_development: boo
     if database_was_missing and not project_development and db_path != ":memory:":
         from app.helpers.database_creation_guard import confirm_create_missing_database
 
-        confirm_create_missing_database(db_path)
+        confirm_create_missing_database(db_path, data_dir=DATA_DIR)
     with app.app_context():
         if not database_was_missing:
             from app.helpers.db_migrations import run_safe_startup_migrations

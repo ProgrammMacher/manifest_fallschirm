@@ -12,23 +12,35 @@ from app.helpers.app_settings import (
     record_database_archive,
     record_import_result,
 )
+from app.helpers.database_paths import (
+    archive_dir,
+    backup_dir,
+    development_database_path,
+    resolve_data_dir,
+    temp_dir,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _runtime_paths() -> tuple[Path, Path, Path, Path, Path]:
+    configured_db = str(current_app.config.get("DATABASE_PATH", "") or "").strip()
     db_uri = str(current_app.config.get("SQLALCHEMY_DATABASE_URI", ""))
-    if db_uri.startswith("sqlite:///"):
+    if configured_db:
+        active_db = Path(configured_db)
+    elif db_uri.startswith("sqlite:///"):
         active_db = Path(db_uri[len("sqlite:///"):])
     else:
-        active_db = PROJECT_ROOT / "data" / "manifest.db"
+        active_db = development_database_path(PROJECT_ROOT)
 
-    data_dir = active_db.parent
-    backup_dir = data_dir / "backup"
-    archive_dir = data_dir / "archive"
-    temp_dir = data_dir / "temp"
-
-    return active_db, data_dir, backup_dir, archive_dir, temp_dir
+    data_dir = resolve_data_dir(active_db, current_app.config.get("DATA_DIR"))
+    return (
+        active_db,
+        data_dir,
+        backup_dir(data_dir),
+        archive_dir(data_dir),
+        temp_dir(data_dir),
+    )
 
 
 def _local_stamp() -> str:

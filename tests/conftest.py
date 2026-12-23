@@ -21,8 +21,16 @@ from urllib.parse import unquote, urlsplit
 import pytest
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-LIVE_DB_PATH = (PROJECT_ROOT / "data" / "manifest.db").resolve()
-_LIVE_DB_NORM = os.path.normcase(str(LIVE_DB_PATH))
+LIVE_DB_PATHS = (
+    (PROJECT_ROOT / "data" / "manifest.db").resolve(),
+    (PROJECT_ROOT / "data" / "database" / "manifest.db").resolve(),
+    Path(r"C:\ProgramData\ManifestFallschirm\data\manifest.db").resolve(),
+    Path(r"C:\ProgramData\ManifestFallschirm\data\database\manifest.db").resolve(),
+)
+# Kompatibilität für bestehende Isolationstests; geschützt sind alle vier Pfade.
+LIVE_DB_PATH = LIVE_DB_PATHS[0]
+_LIVE_DB_NORMS = {os.path.normcase(str(path)) for path in LIVE_DB_PATHS}
+LIVE_DB_PATH_LIST = ", ".join(str(path) for path in LIVE_DB_PATHS)
 STRICT_ROOT_ENV = "MANIFEST_TEST_ISOLATION_ROOT"
 _CONFIGURE_MONKEYPATCH: pytest.MonkeyPatch | None = None
 _STRICT_ROOT_CONFIGURED = False
@@ -98,18 +106,18 @@ def _normalize_target(database: Any) -> Path | None:
 
 
 def _is_live_database(database: Any) -> bool:
-    """True, wenn die Zielangabe auf die geschützte Echtdatenbank zeigt."""
+    """True, wenn die Zielangabe auf eine geschützte Echtdatenbank zeigt."""
     path = _normalize_target(database)
     if path is None:
         return False
-    return os.path.normcase(str(path)) == _LIVE_DB_NORM
+    return os.path.normcase(str(path)) in _LIVE_DB_NORMS
 
 
 def _assert_not_live_database(database: Any, context: str) -> None:
     if _is_live_database(database):
         raise LiveDatabaseProtectionError(
             "ABBRUCH: Automatischer Test/Prozess würde die geschützte "
-            f"Echtdatenbank öffnen ({LIVE_DB_PATH}). Kontext: {context}. "
+            f"Echtdatenbank öffnen ({database}). Kontext: {context}. "
             "Tests müssen In-Memory-, Temp- oder Fixture-Datenbanken verwenden."
         )
 
@@ -230,8 +238,11 @@ def _ambient_env_uses_live_database() -> bool:
 
     runtime_home = os.environ.get("MANIFEST_RUNTIME_HOME", "").strip()
     if runtime_home:
-        data_dir = Path(runtime_home) / "data" / "manifest.db"
-        if _is_live_database(data_dir):
+        candidates = (
+            Path(runtime_home) / "data" / "manifest.db",
+            Path(runtime_home) / "data" / "database" / "manifest.db",
+        )
+        if any(_is_live_database(candidate) for candidate in candidates):
             return True
 
     return False
@@ -268,7 +279,7 @@ def pytest_configure(config: pytest.Config) -> None:
         if _ambient_env_uses_live_database():
             raise LiveDatabaseProtectionError(
                 "ABBRUCH: Die Testumgebung zeigt auf die geschützte Echtdatenbank "
-                f"{LIVE_DB_PATH}."
+                f"{LIVE_DB_PATH_LIST}."
             )
         _configure_strict_isolation()
         _PINNED_STRICT_ROOT = _strict_isolation_root()
@@ -443,18 +454,35 @@ def _install_strict_app_guards(
 
     original_confirm_create = database_creation_guard.confirm_create_missing_database
 
-    def guarded_confirm_create(database_path: str, *, confirm=None) -> None:
+    def guarded_confirm_create(
+        database_path: str,
+        *,
+        data_dir=None,
+        confirm=None,
+    ) -> None:
         _assert_database_allowed(database_path, "confirm_create_missing_database")
+        if data_dir is not None:
+            _assert_within_strict_root(
+                data_dir,
+                "confirm_create_missing_database DATA_DIR",
+                allow_memory=False,
+            )
         if not _env_flag("MANIFEST_AUTO_CREATE_DB"):
             raise LiveDatabaseProtectionError(
                 "ABBRUCH: Fehlende DB bei MANIFEST_AUTO_CREATE_DB=0; "
                 "Initialisierung wurde vor Schema-/Seed-Ausführung gestoppt."
             )
-        if confirm is None and database_creation_guard.existing_installation_markers(database_path):
+        if confirm is None and database_creation_guard.existing_installation_markers(
+            database_path, data_dir
+        ):
             raise LiveDatabaseProtectionError(
                 "ABBRUCH: Interaktive DB-Erstellungsbestätigung ist in Tests verboten."
             )
-        return original_confirm_create(database_path, confirm=confirm)
+        return original_confirm_create(
+            database_path,
+            data_dir=data_dir,
+            confirm=confirm,
+        )
 
     monkeypatch.setattr(
         database_creation_guard,

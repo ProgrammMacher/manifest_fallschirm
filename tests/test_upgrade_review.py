@@ -70,7 +70,7 @@ def test_standard_programdata_database_wins_without_explicit_path(tmp_path, monk
     monkeypatch.setenv("PROGRAMFILES(X86)", str(tmp_path / "programfiles86"))
 
     legacy = project / "data" / "manifest.db"
-    standard = runtime / "data" / "manifest.db"
+    standard = runtime / "data" / "database" / "manifest.db"
     _database(legacy)
     _database(standard)
 
@@ -92,7 +92,7 @@ def test_standard_database_priority_keeps_manual_explicit_selection(tmp_path, mo
     monkeypatch.setenv("PROGRAMFILES(X86)", str(tmp_path / "programfiles86"))
 
     legacy = project / "data" / "manifest.db"
-    standard = runtime / "data" / "manifest.db"
+    standard = runtime / "data" / "database" / "manifest.db"
     _database(legacy)
     _database(standard)
 
@@ -101,6 +101,38 @@ def test_standard_database_priority_keeps_manual_explicit_selection(tmp_path, mo
     )
 
     assert Path(selected) == legacy.resolve()
+
+
+def test_existing_legacy_standard_database_prevents_empty_new_standard(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    runtime = tmp_path / "runtime"
+    monkeypatch.setenv("PROGRAMDATA", str(tmp_path / "ProgramData"))
+    monkeypatch.setenv("PROGRAMFILES", str(tmp_path / "programfiles"))
+    monkeypatch.setenv("PROGRAMFILES(X86)", str(tmp_path / "programfiles86"))
+    legacy_standard = runtime / "data" / "manifest.db"
+    _database(legacy_standard)
+
+    selected = upgrade_review.select_database_path(
+        str(project), str(runtime), str(runtime / "data"), None
+    )
+
+    assert Path(selected) == legacy_standard.resolve()
+    assert not (runtime / "data" / "database" / "manifest.db").exists()
+
+
+def test_project_development_legacy_database_prevents_empty_new_path(tmp_path):
+    project = tmp_path / "program"
+    runtime = tmp_path / "runtime"
+    legacy_development = project / "data" / "manifest.db"
+    _database(legacy_development)
+
+    selected = upgrade_review.select_database_path(
+        str(project), str(runtime), str(runtime / "data"), None,
+        project_development=True,
+    )
+
+    assert Path(selected) == legacy_development.resolve()
+    assert not (project / "data" / "database" / "manifest.db").exists()
 
 
 @pytest.mark.parametrize("project_exists", [False, True])
@@ -113,8 +145,8 @@ def test_project_development_start_ignores_other_databases_and_explicit_path(
     monkeypatch.setenv("PROGRAMDATA", str(programdata))
     monkeypatch.setenv("PROGRAMFILES", str(tmp_path / "programfiles"))
     monkeypatch.setenv("PROGRAMFILES(X86)", str(tmp_path / "programfiles86"))
-    local = project / "data" / "manifest.db"
-    other = programdata / "ManifestFallschirm" / "data" / "manifest.db"
+    local = project / "data" / "database" / "manifest.db"
+    other = programdata / "ManifestFallschirm" / "data" / "database" / "manifest.db"
     _database(other)
     if project_exists:
         _database(local)
@@ -316,7 +348,8 @@ def test_startup_upgrade_writes_report_and_preserves_customer_masters(tmp_path, 
     from flask_migrate import downgrade
 
     home = tmp_path / "home"
-    path = home / "data" / "manifest.db"
+    data_dir = home / "data"
+    path = data_dir / "database" / "manifest.db"
     monkeypatch.setenv("MANIFEST_RUNTIME_HOME", str(home))
     monkeypatch.setenv("MANIFEST_DB_PATH", str(path))
     monkeypatch.setenv("MANIFEST_AUTO_DB_UPGRADE", "1")
@@ -352,22 +385,25 @@ def test_startup_upgrade_writes_report_and_preserves_customer_masters(tmp_path, 
         assert get_pending_migration_notice(str(home), str(path)) == migration_event
         db.session.remove()
         db.engine.dispose()
-    report = (path.parent / "upgrade_report.txt").read_text(encoding="utf-8")
+    report_path = data_dir / "upgrade_report.txt"
+    report = report_path.read_text(encoding="utf-8")
     assert "Ursprungsversion: 20261203_special_status_active_only" in report
     assert "Zielversion: 20261219_loadentry_aff_single" in report
     assert "20261204_aircraft_payload" in report
     assert "20261205_legacy_archive_payload" in report
     assert "20261208_invoice_number_per_year" in report
     assert "Kundenspezial" in report and "Sonderpreis 0 EUR" in report
-    assert len(list((path.parent / "backup").glob("*.db"))) == 1
+    assert len(list((data_dir / "backup").glob("*.db"))) == 1
+    assert not (path.parent / "backup").exists()
+    assert not (path.parent / "upgrade_report.txt").exists()
     restarted = create_app()
     with restarted.app_context():
         assert restarted.config["PENDING_DATABASE_MIGRATION_NOTICE"] == migration_event
         assert restarted.config["DATABASE_MIGRATION_EVENT"] is None
         db.session.remove()
         db.engine.dispose()
-    history = (path.parent / "upgrade_report.txt").read_text(encoding="utf-8")
+    history = report_path.read_text(encoding="utf-8")
     assert history.startswith(report.rstrip())
     assert history.count("MANIFeST OU - Upgrade-Protokoll") == 2
     assert "20261204_aircraft_payload" in history
-    assert len(list((path.parent / "backup").glob("*.db"))) == 2
+    assert len(list((data_dir / "backup").glob("*.db"))) == 2

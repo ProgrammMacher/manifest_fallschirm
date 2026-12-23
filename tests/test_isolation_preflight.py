@@ -109,16 +109,20 @@ def test_sqlite_guard_blocks_live_and_outside_uris_without_connecting():
     assert guarded("file:///" + artificial_db.as_posix() + "?mode=ro") == "artificial-ok"
     assert calls == [str(artificial_db), "file:///" + artificial_db.as_posix() + "?mode=ro"]
 
-    blocked = (
-        str(isolation.LIVE_DB_PATH),
-        "file:" + str(isolation.LIVE_DB_PATH) + "?mode=ro",
-        "file:///" + isolation.LIVE_DB_PATH.as_posix(),
-        "file://localhost/" + isolation.LIVE_DB_PATH.as_posix(),
+    blocked = []
+    for live_path in isolation.LIVE_DB_PATHS:
+        blocked.extend((
+            str(live_path),
+            "file:" + str(live_path) + "?mode=ro",
+            "file:///" + live_path.as_posix(),
+            "file://localhost/" + live_path.as_posix(),
+        ))
+    blocked.extend((
         str(root.parent / "outside.db"),
         "relative-outside.db",
         "",
         None,
-    )
+    ))
     for target in blocked:
         with pytest.raises(isolation.LiveDatabaseProtectionError):
             guarded(target)
@@ -277,13 +281,14 @@ def test_app_uses_only_artificial_temp_database(monkeypatch):
 
             path_config = {
                 "DATABASE_PATH": str(configured),
+                "DATA_DIR": app.config["DATA_DIR"],
                 "engine_url_database": str(engine),
                 "RUNTIME_HOME_ROOT": app.config["RUNTIME_HOME_ROOT"],
                 "UPLOAD_FOLDER": app.config["UPLOAD_FOLDER"],
                 "SESSION_FILE_DIR": app.config["SESSION_FILE_DIR"],
                 "DATABASE_UPGRADE_REPORT": app.config.get("DATABASE_UPGRADE_REPORT"),
             }
-            for name in ("RUNTIME_HOME_ROOT", "UPLOAD_FOLDER", "SESSION_FILE_DIR"):
+            for name in ("DATA_DIR", "RUNTIME_HOME_ROOT", "UPLOAD_FOLDER", "SESSION_FILE_DIR"):
                 assert _inside(Path(path_config[name])), (name, path_config[name])
             report = path_config["DATABASE_UPGRADE_REPORT"]
             if report:
@@ -332,7 +337,7 @@ def test_app_uses_only_artificial_temp_database(monkeypatch):
     finally:
         connection.close()
 
-    backup_dir = db_path.parent / "backup"
+    backup_dir = Path(path_config["DATA_DIR"]) / "backup"
     backup_files = sorted(path.name for path in backup_dir.glob("*.db")) if backup_dir.is_dir() else []
     for name in backup_files:
         assert _inside(backup_dir / name)
@@ -345,5 +350,6 @@ def test_app_uses_only_artificial_temp_database(monkeypatch):
     result["all_checked_paths_inside_root"] = True
 
     output = root / "output" / "technical_app_isolation.json"
+    output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(result, indent=2), encoding="utf-8")
     assert _inside(output)

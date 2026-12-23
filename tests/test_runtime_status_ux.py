@@ -25,7 +25,7 @@ def runtime_app(tmp_path, monkeypatch):
 
 
 def _standard_db(tmp_path: Path) -> Path:
-    return tmp_path / "ProgramData" / "ManifestFallschirm" / "data" / "manifest.db"
+    return tmp_path / "ProgramData" / "ManifestFallschirm" / "data" / "database" / "manifest.db"
 
 
 def test_sidebar_shows_server_status_and_standard_database(runtime_app, tmp_path):
