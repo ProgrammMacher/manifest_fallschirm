@@ -20,7 +20,173 @@ from app.models.invoice import Invoice
 from app.models.invoice_item import InvoiceItem
 from app.models.load import Load
 from app.models.load_entry import LoadEntry
+from app.models.price_audit_log import PriceAuditLog
 from app.models.status_definition import StatusDefinition
+
+
+WORK_MATRIX_ACTIVATION_ACTION = "Zentrale Arbeitsmatrix ausdrücklich aktiviert"
+
+
+class PricingConfigurationError(ValueError):
+    """Fachlich ungültige oder mehrdeutige Preismatrix-Konfiguration."""
+
+
+def validate_price_period_dates(
+    valid_from: Optional[date],
+    valid_to: Optional[date],
+) -> None:
+    """Prüft den chronologischen Gültigkeitszeitraum einer Preisperiode."""
+    if valid_from is None:
+        raise PricingConfigurationError("Das Gültig-ab-Datum ist erforderlich.")
+    if valid_to is not None and valid_to < valid_from:
+        raise PricingConfigurationError(
+            "Das Gültig-bis-Datum darf nicht vor dem Gültig-ab-Datum liegen."
+        )
+
+
+def get_active_work_period() -> BillingPricePeriod:
+    """Liefert genau einen zentralen DB-Marker; die Bestätigung wird separat geprüft."""
+    periods = (
+        BillingPricePeriod.query
+        .filter(BillingPricePeriod.is_homebase_default.is_(True))
+        .order_by(BillingPricePeriod.id.asc())
+        .all()
+    )
+    if not periods:
+        raise PricingConfigurationError(
+            "Es ist keine zentrale Arbeitsmatrix aktiviert. "
+            "Bitte aktivieren Sie eine Preismatrix ausdrücklich in der Preisverwaltung."
+        )
+    if len(periods) > 1:
+        ids = ", ".join(str(period.id) for period in periods)
+        raise PricingConfigurationError(
+            "Es sind mehrere zentrale Arbeitsmatrizen markiert "
+            f"(IDs {ids}). Bitte aktivieren Sie genau eine Preismatrix ausdrücklich neu."
+        )
+    return periods[0]
+
+
+def is_work_period_confirmed(period_id: int) -> bool:
+    """Prüft Marker und letzte ausdrückliche Benutzeraktivierung gemeinsam."""
+    try:
+        normalized_id = int(period_id)
+    except (TypeError, ValueError):
+        return False
+    period = db.session.get(BillingPricePeriod, normalized_id)
+    if period is None or not period.is_homebase_default:
+        return False
+    latest_activation = (
+        PriceAuditLog.query
+        .filter_by(action=WORK_MATRIX_ACTIVATION_ACTION)
+        .order_by(PriceAuditLog.id.desc())
+        .first()
+    )
+    return bool(
+        latest_activation
+        and (latest_activation.new_value or "").strip() == str(normalized_id)
+    )
+
+
+def get_confirmed_active_work_period() -> BillingPricePeriod:
+    """Liefert nur die genau eine ausdrücklich bestätigte Arbeitsmatrix."""
+    period = get_active_work_period()
+    if not is_work_period_confirmed(period.id):
+        raise PricingConfigurationError(
+            f"Die markierte Preismatrix ID {period.id} ist noch nicht ausdrücklich "
+            "bestätigt. Bitte bestätigen Sie die Aktivierung in der Preisverwaltung."
+        )
+    return period
+
+
+def get_active_work_period_for_date(on_date: date) -> BillingPricePeriod:
+    """Liefert die bestätigte Arbeitsmatrix nur bei Gültigkeit am Fachdatum."""
+    if on_date is None:
+        raise PricingConfigurationError("Für die Preisbindung wird ein Fachdatum benötigt.")
+    period = get_confirmed_active_work_period()
+    if not period.is_active_on(on_date):
+        raise PricingConfigurationError(
+            f"Die bestätigte Arbeitsmatrix ID {period.id} ist für das gewählte Datum "
+            f"{on_date.strftime('%d.%m.%Y')} nicht gültig. "
+            "Bitte aktivieren Sie eine passende Preismatrix."
+        )
+    return period
+
+
+def get_load_work_period(load: Load) -> BillingPricePeriod:
+    """Liefert ausschließlich die am Load gespeicherte Matrix, niemals einen Ersatz."""
+    load_id = getattr(load, "id", None)
+    period_id = getattr(load, "pricing_model_id", None)
+    if period_id is None:
+        raise PricingConfigurationError(
+            f"Load {load_id if load_id is not None else '?'} hat keine gespeicherte "
+            "Matrix-ID. Es wird keine Ersatzmatrix automatisch ausgewählt."
+        )
+    try:
+        normalized_id = int(period_id)
+    except (TypeError, ValueError) as exc:
+        raise PricingConfigurationError(
+            f"Load {load_id if load_id is not None else '?'} hat eine ungültige Matrix-ID."
+        ) from exc
+    period = db.session.get(BillingPricePeriod, normalized_id)
+    if period is None:
+        raise PricingConfigurationError(
+            f"Die am Load {load_id if load_id is not None else '?'} gespeicherte "
+            f"Preismatrix ID {normalized_id} existiert nicht."
+        )
+    return period
+
+
+def activate_work_period(period_id: int, *, user: str) -> BillingPricePeriod:
+    """Aktiviert eine Matrix und protokolliert die Benutzerbestätigung atomar."""
+    actor = (user or "").strip()
+    if not actor:
+        raise PricingConfigurationError(
+            "Die Aktivierung erfordert einen eindeutigen Benutzer."
+        )
+    period = None
+    try:
+        with db.session.begin():
+            period = db.session.get(BillingPricePeriod, period_id)
+            if period is None:
+                raise PricingConfigurationError(
+                    "Die ausgewählte Preismatrix existiert nicht."
+                )
+            validate_price_period_dates(period.valid_from, period.valid_to)
+            previous_periods = (
+                BillingPricePeriod.query
+                .filter(BillingPricePeriod.is_homebase_default.is_(True))
+                .order_by(BillingPricePeriod.id.asc())
+                .all()
+            )
+
+            period_table = BillingPricePeriod.__table__
+            db.session.execute(
+                period_table.update()
+                .where(period_table.c.is_homebase_default.is_(True))
+                .values(is_homebase_default=False)
+            )
+            result = db.session.execute(
+                period_table.update()
+                .where(period_table.c.id == period_id)
+                .values(is_homebase_default=True)
+            )
+            if result.rowcount != 1:
+                raise PricingConfigurationError(
+                    "Die Arbeitsmatrix konnte nicht eindeutig aktiviert werden."
+                )
+            db.session.add(PriceAuditLog(
+                user=actor[:100],
+                action=WORK_MATRIX_ACTIVATION_ACTION,
+                old_value=(
+                    ", ".join(str(item.id) for item in previous_periods) or None
+                ),
+                new_value=str(period.id),
+                reason="Ausdrückliche Benutzeraktivierung in der Preisverwaltung",
+            ))
+    except Exception:
+        db.session.rollback()
+        raise
+    return period
 
 
 # ---------------------------------------------------------

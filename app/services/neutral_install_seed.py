@@ -372,6 +372,8 @@ def seed_neutral_installation() -> bool:
             orga_fee_eur=Decimal("0.00"),
             orga_fee_mode="period",
             orga_fee_vat_strategy="max_status",
+            # Auch die Startmatrix wird nicht automatisch aktiviert. Der Benutzer
+            # muss sie nach der Installation ausdrücklich in der UI aktivieren.
             is_homebase_default=False,
         )
         db.session.add(period)

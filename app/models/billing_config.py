@@ -375,6 +375,9 @@ class BillingPricePeriod(db.Model):
         server_default="max_status",
     )
 
+    # Historischer Spaltenname: fachlich der zentrale Aktivmarker der einen
+    # verbindlichen Arbeitsmatrix dieser Datenbank. Nur die ausdrückliche
+    # Aktivierungsfunktion darf diesen Marker wechseln.
     is_homebase_default = db.Column(
         db.Boolean,
         nullable=False,

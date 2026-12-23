@@ -39,6 +39,7 @@ from app.models.load import Load  # ✅ benötigt für Load.status Filter in inv
 from app.models.sepa_config import SepaConfig
 from app.models.sepa_export import SepaExport, SepaExportInvoice
 from app.services.billing_service import BillingService, _image_to_data_uri, _invoice_payment_label
+from app.services.pricing_service import PricingConfigurationError, get_load_work_period
 from app.services.membership_service import calculate_membership_contribution
 from app.services.invoice_state_service import (
     PAYMENT_STATE_LABELS,
@@ -854,6 +855,8 @@ def _assemble_split_preview_buckets(entries, *, preview_tandem_ku_enabled: bool,
                 "vat_rate": Decimal(str(calc.get("vat_rate") or "0.00")),
                 "ku_active": ku_active_for_entry,
             }
+        except PricingConfigurationError:
+            raise
         except Exception:
             preview_row = {
                 "entry": entry,
@@ -1115,20 +1118,8 @@ def _manual_active_courses() -> list[Course]:
 
 
 def _resolve_manual_invoice_period(service_date: date) -> BillingPricePeriod | None:
-    """Preisperiode für die Rechnungsstellung: aktives Preismodell (Session) bevorzugt,
-    sonst die zeitlich passende Periode mit Preisen zum Leistungsdatum."""
-    try:
-        pid = session.get("active_pricing_model_id")
-        if pid is not None:
-            period = db.session.get(BillingPricePeriod, int(pid))
-            if period is not None:
-                return period
-    except Exception:
-        pass
-    try:
-        return BillingService.get_active_price_period(day=service_date)
-    except Exception:
-        return None
+    """Bestätigte zentrale Matrix für neue manuelle Rechnungen zum Leistungsdatum."""
+    return BillingService.get_active_price_period(day=service_date)
 
 
 def _manual_course_options(service_date: date) -> list[dict]:
@@ -1917,10 +1908,11 @@ def course_invoices():
 
 
 def _membership_period(year: int) -> BillingPricePeriod:
-    # Maßgeblich ist die aktuell gültige Preisperiode (heute), nicht der 1. Januar des Beitragsjahrs.
+    # Maßgeblich ist die heute gültige, ausdrücklich bestätigte Zentralmatrix,
+    # nicht der 1. Januar des Beitragsjahrs und keine Session-Auswahl.
     period = BillingService.get_active_price_period(day=now_local().date())
     if period is None:
-        raise ValueError("Es wurde keine aktuell gültige Preisperiode mit Preismatrix gefunden.")
+        raise ValueError("Es ist keine bestätigte zentrale Arbeitsmatrix mit Preisen für das heutige Datum aktiviert.")
     return period
 
 
@@ -3026,6 +3018,12 @@ def persons_overview():
         open_entries = BillingService.get_open_entries_for_person(person.id)
         if not open_entries:
             continue
+        try:
+            for entry in open_entries:
+                get_load_work_period(entry.load)
+        except PricingConfigurationError as exc:
+            flash(f"Person {person.id}: {exc}", "danger")
+            continue
 
         current_statuses = {
             (getattr(entry, "status_code", "") or "").strip()
@@ -3058,6 +3056,8 @@ def persons_overview():
                     fallback_gross=Decimal(str(BillingService.calculate_price_for_entry(e) or "0.00")),
                 )
                 total_jump += Decimal(str(calc.get("effective_amount") or "0.00"))
+            except PricingConfigurationError:
+                raise
             except Exception:
                 pass
 
@@ -3095,17 +3095,8 @@ def persons_overview():
                 ld = e.load
                 if not ld:
                     continue
-                model_id = getattr(ld, "pricing_model_id", None)
-                if model_id:
-                    pid = int(model_id)
-                else:
-                    d0 = BillingService._entry_day(e)
-                    p0 = BillingService.get_active_price_period(
-                        day=d0
-                    )
-                    pid = p0.id if p0 else None
-                if pid is None:
-                    continue
+                period = get_load_work_period(ld)
+                pid = int(period.id)
                 ctx_map[pid].append(e)
 
             _orga_persons_merged: dict = {}
@@ -3154,6 +3145,8 @@ def persons_overview():
                     # Nur berechnen, wenn noch keine Orga-Rechnung existiert
                     if not invoice_nr:
                         orga_total += orga_amount
+        except PricingConfigurationError:
+            raise
         except Exception:
             pass
 
@@ -3223,6 +3216,12 @@ def person_billing(person_id):
     db.session.expire_all()  # Verhindert doppelte Anzeige durch ORM-Cache nach Rechnungserstellung
     person = Person.query.get_or_404(person_id)
     open_entries = BillingService.get_open_entries_for_person(person_id)
+    try:
+        for entry in open_entries:
+            get_load_work_period(entry.load)
+    except PricingConfigurationError as exc:
+        flash(str(exc), "danger")
+        return redirect(url_for("billing.invoice_list"))
     default_tandem_kleinunternehmer = _person_tandem_ku_default(person)
     default_video_kleinunternehmer = _person_video_ku_default(person)
     default_aff_teacher_kleinunternehmer = _person_aff_teacher_ku_default(person)
@@ -3340,19 +3339,8 @@ def person_billing(person_id):
             if not ld:
                 continue
 
-            model_id = getattr(ld, "pricing_model_id", None)
-            if model_id:
-                pid = int(model_id)
-            else:
-                d0 = BillingService._entry_day(e)
-                p0 = BillingService.get_active_price_period(
-                    day=d0
-                )
-                pid = p0.id if p0 else None
-
-            if pid is None:
-                continue
-
+            period = get_load_work_period(ld)
+            pid = int(period.id)
             ctx_map[pid].append(e)
 
         # Perioden-Gruppen mit identischer Orga-Config (gleicher Betrag + Modus) zusammenführen,
@@ -3471,6 +3459,8 @@ def person_billing(person_id):
             orga_amount = Decimal("0.00")
             orga_mode = "multi"
 
+    except PricingConfigurationError:
+        raise
     except Exception:
         pass
 
@@ -3587,6 +3577,13 @@ def create_invoice_for_person(person_id):
 
     # Vorschau-Eingabe validieren: nur Tandem-/Mitflieger-Einträge dürfen Vorkasse/Gutschein nutzen.
     open_entries_for_precheck = BillingService.get_open_entries_for_person(person_id)
+    try:
+        for entry in open_entries_for_precheck:
+            get_load_work_period(entry.load)
+    except PricingConfigurationError as exc:
+        db.session.rollback()
+        flash(str(exc), "danger")
+        return redirect(url_for("billing.person_billing", person_id=person_id))
     allow_prepaid = _entries_allow_prepaid_voucher(open_entries_for_precheck)
     parsed_prepaid, prepaid_error = _parse_prepaid_amount(
         prepaid_voucher_raw,

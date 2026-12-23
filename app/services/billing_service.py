@@ -14,7 +14,7 @@ import io
 from flask import render_template  # ✅ Punkt 2.1: Template serverseitig rendern
 
 from sqlalchemy.orm import joinedload
-from sqlalchemy import or_, func  # ✅ FIX: für korrekten OR-Filter und case-insensitive Status-Lookups
+from sqlalchemy import func  # case-insensitive Status-Lookups
 
 from app import db
 from app.models.invoice import Invoice
@@ -31,6 +31,11 @@ from app.models.billing_config import (
 )
 from app.models.pricing_special_status import PricingSpecialStatusPrice
 from app.helpers.status_code import normalize_status_code
+from app.services.pricing_service import (
+    PricingConfigurationError,
+    get_active_work_period_for_date,
+    get_load_work_period,
+)
 from app.constants import (
     STUDENT_STATUSES,
     TANDEM_GUEST_STATUSES,
@@ -128,8 +133,9 @@ class BillingService:
         from app.models.billing_config import BillingPricePeriod
         period = BillingPricePeriod.query.filter_by(id=period_id).first()
         if period is None:
-            # Fallback: keine Periode gefunden
-            return (0, "period", 19)
+            raise PricingConfigurationError(
+                f"Die gespeicherte Preismatrix ID {period_id} existiert nicht."
+            )
         amount = float(period.orga_fee_eur or 0)
         mode = period.orga_fee_mode or "period"
         # VAT-Strategie: max_status (Standard) → 19%, sonst 7%
@@ -425,30 +431,19 @@ class BillingService:
         return config
 
     # ---------------------------------------------------------
-    # Aktive Preisperiode (FIX: korrektes ODER)
+    # Bestätigte zentrale Preisperiode für neue matrixgebundene Vorgänge
     # ---------------------------------------------------------
     @staticmethod
     def get_active_price_period(
         *, day: date
     ) -> Optional[BillingPricePeriod]:
-        """Liefert die zeitlich passende Preisperiode, die Preise enthält."""
-        periods = (
-            BillingPricePeriod.query
-            .filter(BillingPricePeriod.valid_from <= day)
-            .filter(or_(
-                BillingPricePeriod.valid_to.is_(None),
-                BillingPricePeriod.valid_to >= day
-            ))
-            .order_by(BillingPricePeriod.valid_from.desc())
-            .all()
-        )
-
-        for period in periods:
-            exists = BillingPrice.query.filter_by(period_id=period.id).first()
-            if exists:
-                return period
-
-        return None
+        """Liefert die bestätigte zentrale Matrix mit Preisen für ein Fachdatum."""
+        try:
+            period = get_active_work_period_for_date(day)
+        except PricingConfigurationError:
+            return None
+        exists = BillingPrice.query.filter_by(period_id=period.id).first()
+        return period if exists else None
 
     # ---------------------------------------------------------
     # Preis für einen Sprung
@@ -494,21 +489,7 @@ class BillingService:
             load = getattr(entry, "load", None)
             if not load:
                 return "gross"
-            model_id = getattr(load, "pricing_model_id", None)
-            if model_id:
-                period_obj = BillingPricePeriod.query.get(int(model_id))
-            else:
-                dt = (
-                    getattr(load, "actual_time", None)
-                    or getattr(load, "scheduled_time", None)
-                    or getattr(load, "created_at", None)
-                    or getattr(entry, "created_at", None)
-                    or _local_now_naive()
-                )
-                period_obj = BillingService.get_active_price_period(day=dt.date())
-
-        if not period_obj:
-            return "gross"
+            period_obj = get_load_work_period(load)
 
         price_row = (
             BillingPrice.query
@@ -547,8 +528,8 @@ class BillingService:
         """
         Preisermittlung für einen einzelnen LoadEntry.
 
-        - Primär: über fest am Load gespeichertes Preismodell (pricing_model_id).
-        - Fallback: zeitlich gültige Periode am Tag des Loads (Legacy-Altbestände).
+        Ausschließlich über die fest am Load gespeicherte Matrix-ID. Fehlt diese
+        oder ist ungültig, wird ein Konfigurationsfehler statt eines Ersatzes gemeldet.
         """
         load = getattr(entry, "load", None)
         if not load:
@@ -564,26 +545,9 @@ class BillingService:
             if snapshot_price is not None:
                 return Decimal(str(snapshot_price))
 
-        # Tag aus Load-Zeit ableiten (Fachregel: actual_time primär)
-        dt = (
-            getattr(load, "actual_time", None)
-            or getattr(load, "scheduled_time", None)
-            or getattr(load, "created_at", None)
-            or getattr(entry, "created_at", None)
-            or _local_now_naive()
-        )
-        day = dt.date()
-
-        # ✅ Primär: fest gebundenes Preismodell am Load
-        model_id = getattr(load, "pricing_model_id", None)
-        if model_id:
-            period = BillingPricePeriod.query.get(int(model_id))
-        else:
-            # ✅ Fallback für Altbestände
-            period = BillingService.get_active_price_period(day=day)
-
-        if not period:
-            return Decimal("0.00")
+        # Fest am Load gespeicherte Matrix; fehlende/ungültige Bindungen werden
+        # ausdrücklich gemeldet und niemals durch eine andere Matrix ersetzt.
+        period = get_load_work_period(load)
 
         if special_status_id is not None:
             special_price = PricingSpecialStatusPrice.query.filter_by(
@@ -892,24 +856,8 @@ class BillingService:
                 if not ld:
                     continue
 
-                model_id = getattr(ld, "pricing_model_id", None)
-                try:
-                    pid = int(model_id) if model_id else None
-                except Exception:
-                    pid = None
-
-                if pid is None:
-                    try:
-                        d0 = BillingService._entry_day(e)
-                        p0 = BillingService.get_active_price_period(day=d0)
-                        pid = p0.id if p0 else None
-                    except Exception:
-                        pid = None
-
-                if pid is None:
-                    continue
-
-                ctx_map[int(pid)].append(e)
+                period = get_load_work_period(ld)
+                ctx_map[int(period.id)].append(e)
 
             orga_merged: Dict[Tuple[Decimal, str], List[Any]] = {}
             for pid, entries_ctx in ctx_map.items():
@@ -1338,18 +1286,8 @@ class BillingService:
             if not ld:
                 continue
 
-            model_id = getattr(ld, "pricing_model_id", None)
-            if model_id:
-                pid = int(model_id)
-            else:
-                d0 = BillingService._entry_day(e)
-                p0 = BillingService.get_active_price_period(day=d0)
-                pid = p0.id if p0 else None
-
-            if pid is None:
-                continue
-
-            ctx_map[int(pid)].append(e)
+            period = get_load_work_period(ld)
+            ctx_map[int(period.id)].append(e)
 
         return ctx_map
 
@@ -1433,6 +1371,8 @@ class BillingService:
                     fallback_gross=Decimal(str(BillingService.calculate_price_for_entry(entry) or "0.00")),
                 )
                 amount = Decimal(str(calc.get("effective_amount") or "0.00"))
+            except PricingConfigurationError:
+                raise
             except Exception:
                 amount = Decimal("0.00")
 

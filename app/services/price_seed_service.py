@@ -38,7 +38,9 @@ class PriceSeedService:
                 valid_from=valid_from,
                 valid_to=valid_to,
                 orga_fee_eur=orga_fee,
-                is_homebase_default=is_homebase_default,
+                # Legacy-Parameter bewusst ignorieren: Nur die ausdrückliche
+                # Benutzeraktivierung darf eine Matrix als Arbeitsmatrix markieren.
+                is_homebase_default=False,
             )
             db.session.add(period)
             db.session.flush()
@@ -69,7 +71,8 @@ class PriceSeedService:
             valid_from=valid_from,
             valid_to=valid_to,
             orga_fee=orga_fee,
-            is_homebase_default=is_homebase_default,
+            # Der Legacy-Parameter wird nicht als Aktivierung übernommen.
+            is_homebase_default=False,
         )
 
         # ✅ Seed-Daten (könnt ihr später aus einer externen Vorlage/JSON laden)

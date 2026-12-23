@@ -50,6 +50,95 @@
       color: #0b5ed7;
     }
 
+    .price-input-line {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 0.25rem;
+      white-space: nowrap;
+    }
+    .price-input-line .form-control {
+      width: 7rem;
+      min-width: 7rem;
+      font-weight: 600;
+    }
+    .net-price {
+      color: #6c757d;
+      font-size: 0.72rem;
+      font-weight: 400;
+      white-space: nowrap;
+    }
+    .net-price[hidden] {
+      display: none;
+    }
+
+    /* KU-Einstellung und MwSt bleiben auch bei breiter Preistabelle sichtbar. */
+    .ku-payout-column,
+    .vat-column {
+      position: sticky;
+      z-index: 2;
+      background: #fff;
+      background-clip: padding-box;
+      box-shadow: -1px 0 0 #dee2e6;
+    }
+    .pricing-jump-table {
+      border-collapse: separate !important;
+      border-spacing: 0 !important;
+    }
+    .ku-payout-column {
+      right: 210px !important;
+      width: 190px;
+      min-width: 190px;
+      max-width: 190px;
+    }
+    .vat-column {
+      right: 120px !important;
+      width: 120px;
+      min-width: 120px;
+      max-width: 120px;
+    }
+    thead .ku-payout-column,
+    thead .vat-column {
+      z-index: 3;
+      background: #f8f9fa;
+    }
+    .ku-heading-line {
+      position: relative;
+      right: 36px;
+      display: block;
+      line-height: 1.15;
+      white-space: nowrap;
+    }
+    .ku-mixed-settings {
+      min-width: 150px;
+      text-align: left;
+    }
+    .ku-mixed-title {
+      display: block;
+      margin-bottom: 0.2rem;
+      font-size: 0.75rem;
+      font-weight: 600;
+    }
+    .ku-height-setting {
+      display: flex;
+      align-items: center;
+      gap: 0.25rem;
+      margin-top: 0.15rem;
+    }
+    .ku-height-setting label {
+      min-width: 42px;
+      margin: 0;
+      color: #6c757d;
+      font-size: 0.7rem;
+    }
+    .ku-height-setting .form-select {
+      width: 108px;
+      min-width: 108px;
+      padding-top: 0.15rem;
+      padding-bottom: 0.15rem;
+      font-size: 0.72rem;
+    }
+
     /* "Nicht zulässig" (NZ): eindeutig von Zahlenfeldern und negativen Preisen unterscheidbar */
     .pricing-not-allowed {
       display: block;
@@ -72,134 +161,104 @@
     }
   </style>
 
-  {# ===================================================== #}
-  {# AKTUELLER KONTEXT – IMMER SICHTBAR #}
-  {# ===================================================== #} 
-  <div class="alert alert-secondary mb-3">
-    <div class="fw-bold mb-1">
-      Preismatrix (Zeitraum)
-    </div>
-    <div class="text-muted">
-      Angezeigte Preisperiode:
-      {% if selected_period %}
-        <strong>{{ selected_period.name }}</strong>
-        {% if selected_period.valid_to %}
-          ({{ selected_period.valid_from }} – {{ selected_period.valid_to }})
+  {# Angezeigte Matrix und zentrale Arbeitsmatrix bleiben getrennt sichtbar. #}
+  <div class="alert alert-secondary py-2 px-3 mb-2 small">
+    <div class="row g-2">
+      <div class="col-lg-6">
+        <div class="fw-bold">Angezeigte Preismatrix</div>
+        {% if selected_period %}
+          <div>
+            <span class="badge bg-secondary">ID {{ selected_period.id }}</span>
+            <strong>{{ selected_period.name }}</strong>
+          </div>
+          <div class="text-muted">
+            {% if selected_period.valid_to %}
+              {{ selected_period.valid_from.strftime('%d.%m.%Y') }} – {{ selected_period.valid_to.strftime('%d.%m.%Y') }}
+            {% else %}
+              ab {{ selected_period.valid_from.strftime('%d.%m.%Y') }}, unbefristet
+            {% endif %}
+          </div>
         {% else %}
-          (ab {{ selected_period.valid_from }}, unbefristet)
-        {% endif %}
-        {% if selected_period_id == active_work_period_id %}
-          <span class="badge bg-primary ms-2">
-            aktive Arbeitsmatrix für neue Loads
-          </span>
-        {% else %}
-          <span class="badge bg-secondary ms-2">
-            zur Anzeige und Bearbeitung geöffnet
-          </span>
-        {% endif %}
-      {% else %}
-        <strong>Keine Preisperiode ausgewählt</strong>
-      {% endif %}
-      {% if active_work_period and selected_period_id != active_work_period_id %}
-      <div class="mt-1">
-        Aktive Arbeitsmatrix für neue Loads:
-        <strong>{{ active_work_period.name }}</strong>
-        {% if active_work_period.valid_to %}
-          ({{ active_work_period.valid_from }} – {{ active_work_period.valid_to }})
-        {% else %}
-          (ab {{ active_work_period.valid_from }}, unbefristet)
+          <div class="text-muted">Keine Preismatrix ausgewählt.</div>
         {% endif %}
       </div>
-      {% endif %}
-      <div class="mt-1">
-        Gilt global für alle Flugplätze und alle Flugzeuge bei neu angelegten Loads.
+      <div class="col-lg-6">
+        <div class="fw-bold">Zentral aktive Arbeitsmatrix</div>
+        {% if active_work_period %}
+          <div>
+            <span class="badge bg-primary">ID {{ active_work_period.id }}</span>
+            <strong>{{ active_work_period.name }}</strong>
+            {% if active_work_period_confirmed %}
+              <span class="badge bg-success">bestätigt</span>
+            {% else %}
+              <span class="badge bg-warning text-dark">Bestätigung ausstehend</span>
+            {% endif %}
+          </div>
+          <div class="text-muted">
+            {% if active_work_period.valid_to %}
+              {{ active_work_period.valid_from.strftime('%d.%m.%Y') }} – {{ active_work_period.valid_to.strftime('%d.%m.%Y') }}
+            {% else %}
+              ab {{ active_work_period.valid_from.strftime('%d.%m.%Y') }}, unbefristet
+            {% endif %}
+          </div>
+        {% else %}
+          <div class="text-danger">{{ active_work_period_error }}</div>
+        {% endif %}
       </div>
     </div>
   </div>
 
-  {# ===================================================== #}
-  {# WARNUNG: aktive Matrix war abgelaufen (Backend hat schon umgestellt) #}
-  {# ===================================================== #}
-  {% if expired_warning %}
-    <div class="alert alert-warning mb-4">
-      <div class="fw-bold">Achtung: Preismatrix abgelaufen</div>
-      <div>
-        Die zuvor aktive Preismatrix <strong>{{ expired_name }}</strong> war am <strong>{{ expired_on }}</strong> abgelaufen.
-        Bitte prüfen und bei Bedarf eine andere Preismatrix als Arbeitsmatrix setzen.
-      </div>
-    </div>
-  {% endif %}
-
-  {# ===================================================== #}
-  {# KEINE AKTIVE MATRIX VERFÜGBAR (global) #}
-  {# ===================================================== #}
-  {% if no_active_matrix %}
-    <div class="alert alert-danger mb-4">
-      <div class="fw-bold">Keine aktive Preismatrix verfügbar</div>
-      <div>
-        Es gibt derzeit keine Preismatrix mit Preisen, die heute gültig ist.
-        Bitte zuerst eine Preismatrix aus einer bestehenden Vorlage kopieren (unten).
-      </div>
+  {% if (selected_period_id and active_work_period_id and selected_period_id != active_work_period_id)
+     or (active_work_period and not active_work_period_confirmed)
+     or (active_work_period_confirmed and not active_work_period_valid_today)
+     or (active_work_period_confirmed and not active_work_period_has_prices) %}
+    <div class="alert alert-warning py-2 px-3 mb-2 small">
+      {% if selected_period_id and active_work_period_id and selected_period_id != active_work_period_id %}
+        Angezeigte und zentrale Matrix sind unterschiedlich.
+      {% endif %}
+      {% if active_work_period and not active_work_period_confirmed %}
+        Aktivierung von ID {{ active_work_period.id }} ausstehend.
+      {% endif %}
+      {% if active_work_period_confirmed and not active_work_period_valid_today %}
+        ID {{ active_work_period.id }} ist heute nicht gültig.
+      {% endif %}
+      {% if active_work_period_confirmed and not active_work_period_has_prices %}
+        ID {{ active_work_period.id }} enthält keine Preise.
+      {% endif %}
     </div>
   {% endif %}
 
 	{# ===================================================== #}
 	{# Auswahl Periode für alle Flugplätze gültig #}
 	{# ===================================================== #}
-	<form method="get" class="row g-2 mb-4">
-	  <div class="col-md-4">
-		<label class="form-label">Preismatrix</label>
-		<div class="form-control-plaintext">
-      Gilt global für alle Flugplätze und alle Flugzeuge bei neu angelegten Loads.
-		</div>
-	  </div>
-
-	  <div class="col-md-6">
-		<label class="form-label">Preismatrix (gültig)</label>
-    <select name="period_id" class="form-select" {% if not global_priced_period_ids %}disabled{% endif %}>
-			{% for p in periods %}
-        {% if p.id in priced_period_ids %}
-        <option value="{{ p.id }}" {% if p.id == selected_period_id %}selected{% endif %}>
-          {{ p.name }}
-          ({{ p.valid_from.strftime('%d.%m.%Y') }}
-          {% if p.valid_to %}
-           – {{ p.valid_to.strftime('%d.%m.%Y') }}
-          {% else %}
-           – offen
-          {% endif %})
-          · ID {{ p.id }}
-          {% if p.id in valid_today_ids %}
-            · aktivierbar
-          {% elif p.id in expired_period_ids %}
-            · abgelaufen
-          {% else %}
-            · zukünftig
-          {% endif %}
-        </option>
-			  {% endif %}
-			{% endfor %}
-		</select>
-
-		<div class="form-text">
-      Es werden alle Preismatrizen mit Preisen angezeigt.
-      Als aktive Arbeitsmatrix für neue Loads wird aber nur eine aktuell gültige Preismatrix gesetzt.
-		  Preise mit dem Wert 0 sind gültig und werden bewusst nicht herausgefiltert.
-		</div>
-
-		{% if expired_periods_exist %}
-		  <div class="form-text text-muted">
-			Hinweis: Abgelaufene Preismatrizen bleiben als Vorlage erhalten,
-			sind aber nicht als Arbeitsmatrix aktivierbar.
-		  </div>
-		{% endif %}
-	  </div>
-
-	  <div class="col-md-2 d-flex align-items-end">
-    <button class="btn btn-primary w-100" {% if not global_priced_period_ids %}disabled{% endif %}>
-		  Als Arbeitsmatrix setzen
-		</button>
-	  </div>
-	</form>
+  <div class="row g-2 mb-2 align-items-end">
+    <form method="get" class="col-lg-9">
+      <label class="form-label" for="pricing-period-selector">Preismatrix</label>
+      <select id="pricing-period-selector" name="period_id" class="form-select"
+              onchange="this.form.submit()" {% if not periods %}disabled{% endif %}>
+        {% for p in periods %}
+          <option value="{{ p.id }}" {% if p.id == selected_period_id %}selected{% endif %}>
+            ID {{ p.id }} · {{ p.name }}
+            ({{ p.valid_from.strftime('%d.%m.%Y') }}{% if p.valid_to %} – {{ p.valid_to.strftime('%d.%m.%Y') }}{% else %} – offen{% endif %})
+            · {% if p.is_active_on(today) %}heute gültig{% else %}außerhalb der heutigen Gültigkeit{% endif %}
+            {% if p.id == active_work_period_id %}· {% if active_work_period_confirmed %}zentral aktiv{% else %}Marker, Bestätigung ausstehend{% endif %}{% endif %}
+          </option>
+        {% endfor %}
+      </select>
+    </form>
+    <div class="col-lg-3">
+      {% if selected_period_id and (selected_period_id != active_work_period_id or not active_work_period_confirmed) %}
+        <form method="post" action="{{ url_for('pricing.activate_pricing_matrix') }}"
+              onsubmit="return confirm('Preismatrix ID {{ selected_period_id }} wirklich als zentrale Arbeitsmatrix aktivieren? Bestehende Loads und Rechnungen bleiben unverändert.');">
+          <input type="hidden" name="period_id" value="{{ selected_period_id }}">
+          <input type="hidden" name="confirm_activation" value="1">
+          <button class="btn btn-warning w-100">Als Arbeitsmatrix aktivieren</button>
+        </form>
+      {% elif selected_period_id %}
+        <button class="btn btn-outline-success w-100" disabled>Zentral aktiv und bestätigt (ID {{ selected_period_id }})</button>
+      {% endif %}
+    </div>
+  </div>
   {% if selected_period_id %}
   <form method="get" class="mb-3">
     <input type="hidden" name="period_id" value="{{ selected_period_id }}">
@@ -214,7 +273,7 @@
   </form>
   {% endif %}
 
-  {% if not selected_period_id or no_active_matrix %}
+  {% if not selected_period_id %}
   <section class="mb-4" aria-labelledby="special-status-management-heading">
     <div class="d-flex align-items-center justify-content-between gap-3 mb-2">
       <div>
@@ -345,6 +404,15 @@
 	{# Preismatrix aus bestehender Matrix kopieren #}
 	{# ===================================================== #}
 	<div class="card mb-4 border-primary">
+	  <div class="card-header d-flex flex-wrap align-items-center gap-2">
+		<button class="btn btn-outline-primary btn-sm" type="button"
+			data-bs-toggle="collapse" data-bs-target="#copy-pricing-matrix"
+			aria-expanded="false" aria-controls="copy-pricing-matrix">
+		  Preismatrix kopieren
+		</button>
+		<span class="small text-muted">Die Kopie bleibt zunächst inaktiv und wird nicht automatisch aktiviert.</span>
+	  </div>
+	  <div id="copy-pricing-matrix" class="collapse">
 	  <div class="card-body">
 		<h5 class="card-title">Neue Preismatrix aus bestehender Preismatrix kopieren</h5>
 		<form method="post" action="{{ url_for('pricing.copy_from_matrix') }}" class="row g-3">		  
@@ -409,6 +477,7 @@
 		  </div>
 		{% endif %}
 	  </div>
+	  </div>
 	</div>
 
 	{# ===================================================== #}
@@ -453,7 +522,7 @@
 	  </div>
 	{% endif %}
 
-  {% if selected_period_id and not no_active_matrix %}
+  {% if selected_period_id %}
 
   {% if used_price_keys %}
   <div class="alert alert-warning mb-3">
@@ -474,21 +543,6 @@
       <i class="bi bi-printer"></i> Preisliste PDF / Druck
     </a>
 
-    <form method="post" action="{{ url_for('pricing.seed_prices') }}">
-      
-      <input type="hidden" name="period_id" value="{{ selected_period_id }}">
-      <button class="btn btn-outline-primary">Seed ergänzen</button>
-    </form>
-
-    <form method="post" action="{{ url_for('pricing.normalize_prices') }}">     
-      <input type="hidden" name="period_id" value="{{ selected_period_id }}">
-      <button class="btn btn-outline-warning">Kanonisieren</button>
-    </form>
-
-    <form method="post" action="{{ url_for('pricing.reset_prices') }}">      
-      <input type="hidden" name="period_id" value="{{ selected_period_id }}">
-      <button class="btn btn-outline-danger">Reset</button>
-    </form>
   </div>
 
   <!-- Speichern -->
@@ -509,7 +563,7 @@
 
     <!-- Sprungpreise -->
     <div class="table-responsive">
-      <table class="table table-bordered align-middle">
+      <table class="table table-bordered align-middle pricing-jump-table">
         <thead class="table-light">
           <tr>
             <th>Status</th>
@@ -517,8 +571,8 @@
             {% for h in heights %}
               <th class="text-end">{{ h }} m</th>
             {% endfor %}
-            <th class="text-end">Kleinunternehmer erhält</th>
-            <th class="text-end">MwSt %</th>
+            <th class="text-end ku-payout-column" aria-label="Kleinunternehmer erhält"><span class="ku-heading-line">Kleinunternehmer</span><span class="ku-heading-line">erhält</span></th>
+            <th class="text-end vat-column">MwSt %</th>
           </tr>
         </thead>
         <tbody>
@@ -541,12 +595,30 @@
             {% for h in heights %}
             {% set price_key = code ~ '|' ~ h %}
             {% set is_locked_price = price_key in used_price_keys %}
-            <td class="text-end">
+            {% set net_price = row.net_prices.get(h) %}
+            <td class="text-end"
+                data-price-cell
+                data-status-code="{{ code }}"
+                data-height="{{ h }}"
+                {% if row.shows_ku_credit_payout_basis %}data-ku-net-status="1"{% endif %}>
               {% if h in row.prices_active %}
-              <input name="price_{{ code }}_{{ h }}"
-                     class="form-control form-control-sm text-end{% if is_locked_price %} pricing-locked-input{% endif %}"
-                     value="{{ "{:,.2f}".format(row.prices[h]).replace(',', 'X').replace('.', ',').replace('X', '.') }}"
-                     {% if is_locked_price %}readonly aria-readonly="true" title="Dieser Einheitspreis wurde bereits in einer Rechnung verwendet und ist gesperrt."{% endif %}>
+              <div class="price-input-line">
+                <input name="price_{{ code }}_{{ h }}"
+                       class="form-control form-control-sm text-end{% if is_locked_price %} pricing-locked-input{% endif %}"
+                       value="{{ "{:,.2f}".format(row.prices[h]).replace(',', 'X').replace('.', ',').replace('X', '.') }}"
+                       data-gross-price
+                       data-status-code="{{ code }}"
+                       data-height="{{ h }}"
+                       {% if is_locked_price %}readonly aria-readonly="true" title="Dieser Einheitspreis wurde bereits in einer Rechnung verwendet und ist gesperrt."{% endif %}>
+                {% if row.shows_ku_credit_payout_basis %}
+                <span class="net-price"
+                      data-net-price
+                      title="Nur informative Berechnung; die KU-Abrechnungsregel bleibt unverändert."
+                      {% if net_price is none %}hidden{% endif %}>
+                  {%- if net_price is not none %} ({{ '{:,.2f}'.format(net_price).replace(',', 'X').replace('.', ',').replace('X', '.') }} € netto){% endif -%}
+                </span>
+                {% endif %}
+              </div>
               {% if is_locked_price %}
               <div class="pricing-locked-hint">Bereits in Rechnung verwendet</div>
               {% endif %}
@@ -560,30 +632,54 @@
                     data-field="price"
                     onclick="activatePricingCell(this)"
                     onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();activatePricingCell(this);}">NZ</span>
+              {% if row.shows_ku_credit_payout_basis %}
+              <span class="net-price" data-net-price hidden></span>
+              {% endif %}
               {% endif %}
             </td>
             {% endfor %}
 
             {% if row.shows_ku_credit_payout_basis %}
-            <td class="text-end">
+            <td class="text-end ku-payout-column">
               <span class="pricing-info-inline">
+                {% if row.ku_basis_details %}
+                <span class="ku-mixed-settings" data-ku-mixed-settings>
+                  <span class="ku-mixed-title">{{ row.ku_basis_label }}</span>
+                  {% for detail in row.ku_basis_details %}
+                  <span class="ku-height-setting">
+                    <label for="ku_credit_basis_{{ code }}_{{ detail.height_m }}">{{ detail.height_m }} m</label>
+                    <select id="ku_credit_basis_{{ code }}_{{ detail.height_m }}"
+                            name="ku_credit_basis_{{ code }}_{{ detail.height_m }}"
+                            class="form-select form-select-sm"
+                            data-ku-basis-height="{{ detail.height_m }}"
+                            title="Gespeicherte KU-Auszahlungsgrundlage für {{ detail.height_m }} m">
+                      <option value="gross" {% if detail.basis == 'gross' %}selected{% endif %}>Bruttopreis</option>
+                      <option value="net" {% if detail.basis == 'net' %}selected{% endif %}>Nettopreis</option>
+                    </select>
+                  </span>
+                  {% endfor %}
+                </span>
+                {% else %}
                 <select name="ku_credit_basis_{{ code }}" class="form-select form-select-sm" style="width:150px" title="Legt fest, ob für Kleinunternehmer-Gutschriften der hinterlegte Bruttopreis oder der daraus berechnete Nettopreis verwendet wird. Die Umsatzsteuer auf der Gutschrift bleibt immer 0 %.">
                   <option value="gross" {% if row.ku_credit_payout_basis == 'gross' %}selected{% endif %}>Bruttopreis</option>
                   <option value="net" {% if row.ku_credit_payout_basis == 'net' %}selected{% endif %}>Nettopreis</option>
                 </select>
+                {% endif %}
                 <span class="pricing-info-icon" data-bs-toggle="tooltip" data-bs-placement="top" title="Legt fest, ob für Kleinunternehmer der hinterlegte Bruttopreis oder der daraus berechnete Nettopreis verwendet wird.&#10;&#10;Bruttopreis:&#10;Der hinterlegte Preis wird vollständig übernommen.&#10;&#10;Nettopreis:&#10;Der hinterlegte Preis wird um die MwSt. bereinigt.&#10;&#10;Die Gutschrift weist weiterhin immer 0 % MwSt. aus." tabindex="0" role="button" aria-label="Weitere Informationen zu Kleinunternehmer-Gutschrift">
                   ⓘ
                 </span>
               </span>
             </td>
             {% else %}
-            <td></td>
+            <td class="ku-payout-column"></td>
             {% endif %}
-            <td class="text-end">
+            <td class="text-end vat-column">
               <input name="vat_{{ code }}"
                      class="form-control form-control-sm text-end{% if is_locked_vat %} pricing-locked-input{% endif %}"
                      style="width:90px"
                      value="{{ "{:.2f}".format(row.vat_rate).replace('.', ',') }}"
+                     data-vat-rate
+                     data-status-code="{{ code }}"
                      {% if is_locked_vat %}readonly aria-readonly="true" title="Die MwSt für diesen Status wurde bereits in Rechnungen verwendet. Lege bei Bedarf eine neue Preismatrix an."{% endif %}>
               {% if is_locked_vat %}
               <div class="pricing-locked-hint">Bereits in Rechnung verwendet, ggf. neue Preismatrix anlegen</div>
@@ -962,6 +1058,94 @@
 {% block scripts %}
   {{ super() }}
   <script>
+    // Reine Anzeigehilfe: exakte Dezimalrechnung ohne Speichern oder Serveraufruf.
+    function parseDecimalParts(raw) {
+      var value = String(raw == null ? '' : raw).trim().replace(/€/g, '').replace(/\s/g, '');
+      if (!value || value.length > 40) return null;
+      if (value.indexOf(',') >= 0) {
+        value = value.replace(/\./g, '').replace(',', '.');
+      }
+      if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(value)) return null;
+      var negative = value.charAt(0) === '-';
+      value = value.replace(/^[+-]/, '');
+      var parts = value.split('.');
+      var fraction = parts.length > 1 ? parts[1] : '';
+      var digits = (parts[0] + fraction).replace(/^0+(?=\d)/, '');
+      if (!digits) digits = '0';
+      var units = BigInt(digits);
+      return { units: negative ? -units : units, scale: fraction.length };
+    }
+
+    function roundRatioHalfUp(numerator, denominator) {
+      if (denominator <= 0n) return null;
+      var negative = numerator < 0n;
+      var absolute = negative ? -numerator : numerator;
+      var quotient = absolute / denominator;
+      var remainder = absolute % denominator;
+      if (remainder * 2n >= denominator) quotient += 1n;
+      return negative ? -quotient : quotient;
+    }
+
+    function calculateNetCents(gross, vat) {
+      if (!gross || !vat || vat.units <= 0n) return null;
+      var grossScale = 10n ** BigInt(gross.scale);
+      var vatScale = 10n ** BigInt(vat.scale);
+      // gross / (1 + vat / 100), anschließend auf Cent gerundet.
+      var numerator = gross.units * 10000n * vatScale;
+      var denominator = grossScale * (100n * vatScale + vat.units);
+      var cents = roundRatioHalfUp(numerator, denominator);
+      if (cents === null) return null;
+      return {
+        cents: cents,
+        negativeZero: gross.units < 0n && cents === 0n
+      };
+    }
+
+    function formatCents(cents, negativeZero) {
+      var negative = cents < 0n || negativeZero === true;
+      var absolute = cents < 0n ? -cents : cents;
+      var euros = absolute / 100n;
+      var fraction = String(absolute % 100n).padStart(2, '0');
+      var grouped = euros.toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+      return (negative ? '-' : '') + grouped + ',' + fraction;
+    }
+
+    function findVatInput(code) {
+      var inputs = document.querySelectorAll('[data-vat-rate]');
+      for (var index = 0; index < inputs.length; index += 1) {
+        if (inputs[index].getAttribute('data-status-code') === code) return inputs[index];
+      }
+      return null;
+    }
+
+    function updateNetHint(input) {
+      var cell = input.closest('[data-price-cell]');
+      if (!cell || cell.getAttribute('data-ku-net-status') !== '1') return;
+      var hint = cell.querySelector('[data-net-price]');
+      if (!hint) return;
+      var code = cell.getAttribute('data-status-code');
+      var vatInput = findVatInput(code);
+      var gross = parseDecimalParts(input.value);
+      var vat = vatInput ? parseDecimalParts(vatInput.value) : null;
+      var net = calculateNetCents(gross, vat);
+      if (net === null) {
+        hint.textContent = '';
+        hint.hidden = true;
+        return;
+      }
+      hint.textContent = ' (' + formatCents(net.cents, net.negativeZero) + ' € netto)';
+      hint.hidden = false;
+    }
+
+    function updateNetHintsForStatus(code) {
+      var inputs = document.querySelectorAll('[data-gross-price]');
+      for (var index = 0; index < inputs.length; index += 1) {
+        if (inputs[index].getAttribute('data-status-code') === code) {
+          updateNetHint(inputs[index]);
+        }
+      }
+    }
+
     document.addEventListener('DOMContentLoaded', function () {
       var tooltipTriggerList = [].slice.call(document.querySelectorAll('[data-bs-toggle="tooltip"]'));
       tooltipTriggerList.forEach(function (tooltipTriggerEl) {
@@ -976,6 +1160,19 @@
           if (nameInput) nameInput.focus();
         });
       }
+      var grossInputs = document.querySelectorAll('[data-gross-price]');
+      for (var index = 0; index < grossInputs.length; index += 1) {
+        updateNetHint(grossInputs[index]);
+      }
+    });
+
+    document.addEventListener('input', function (event) {
+      var target = event.target;
+      if (target.matches('[data-gross-price]')) {
+        updateNetHint(target);
+      } else if (target.matches('[data-vat-rate]')) {
+        updateNetHintsForStatus(target.getAttribute('data-status-code'));
+      }
     });
 
     // "Nicht zulässig" (NZ) -> Klick aktiviert die Zelle zu einem leeren Preisfeld.
@@ -985,11 +1182,12 @@
       var field = el.getAttribute('data-field');
       var height = el.getAttribute('data-height');
       var name;
+      var code = null;
       if (field === 'special') {
         var sid = el.getAttribute('data-special-id');
         name = 'special_status_price_' + sid + '_' + height;
       } else {
-        var code = el.getAttribute('data-code');
+        code = el.getAttribute('data-code');
         name = 'price_' + code + '_' + height;
       }
       var input = document.createElement('input');
@@ -1000,7 +1198,36 @@
       input.setAttribute('autocomplete', 'off');
       input.setAttribute('inputmode', 'text');
       input.value = '';
-      el.replaceWith(input);
+
+      if (field === 'special') {
+        el.replaceWith(input);
+        input.focus();
+        return;
+      }
+
+      input.setAttribute('data-gross-price', '');
+      input.setAttribute('data-status-code', code);
+      input.setAttribute('data-height', height);
+      var cell = el.closest('[data-price-cell]');
+      if (!cell || cell.getAttribute('data-ku-net-status') !== '1') {
+        el.replaceWith(input);
+        input.focus();
+        return;
+      }
+
+      var line = document.createElement('div');
+      line.className = 'price-input-line';
+      var hint = cell.querySelector('[data-net-price]');
+      if (!hint) {
+        hint = document.createElement('span');
+        hint.className = 'net-price';
+        hint.setAttribute('data-net-price', '');
+        hint.hidden = true;
+      }
+      line.appendChild(input);
+      line.appendChild(hint);
+      el.replaceWith(line);
+      updateNetHint(input);
       input.focus();
     }
   </script>

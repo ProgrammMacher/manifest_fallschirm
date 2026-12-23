@@ -166,8 +166,8 @@ def ensure_pricing_model_available_for_load(pricing_model_id: int) -> None:
     )
     if not row:
         raise ValueError(
-            "Für das aktuell aktive Preismodell existieren keine Preise. "
-            "Bitte unter 'Preismatrix' Preise pflegen oder ein anderes Preismodell aktiv setzen."
+            "Für die bestätigte zentrale Arbeitsmatrix existieren keine Preise. "
+            "Bitte unter 'Preismatrix' Preise pflegen oder eine andere Matrix ausdrücklich aktivieren."
         )
 
 

@@ -61,7 +61,13 @@ from app.services.jump_balance import (
     _course_statuses,
     classic_status_course_map,
 )
-from app.services.pricing_service import _active_status_defs_canonical
+from app.services.pricing_service import (
+    PricingConfigurationError,
+    _active_status_defs_canonical,
+    get_active_work_period_for_date,
+    get_confirmed_active_work_period,
+    get_load_work_period,
+)
 from app.services.load_rules import (
     CompleteLoadValidationResult,
     LoadValidationState,
@@ -221,39 +227,19 @@ def lock_reason(load: Load) -> Optional[str]:
 
 # ------------------------------------------------------------
 # ============================================================
-# ✅ MINIMALE PREISMATRIX-ABSICHERUNG (Backend)
-# Ziel:
-# - Ein Load darf nur angelegt werden, wenn es für den Flugplatz am Load-Datum
-#   mindestens eine gültige Preismatrix (Preisperiode) gibt, zu der Preise existieren.
-# - Damit können keine Loads entstehen, die später "keine Preise finden".
+# ✅ ZENTRALE PREISMATRIX-ABSICHERUNG (Backend)
+# Neue Loads verwenden ausschließlich die ausdrücklich bestätigte Arbeitsmatrix,
+# die am Load-Datum gültig ist und Preise enthält. Session-Werte oder eine
+# automatisch ausgewählte Ersatzmatrix sind nicht zulässig.
 # ============================================================
-def ensure_pricematrix_available_for_load(airfield_id: int, on_date: date) -> None:
-    """
-    Prüft minimal:
-      - Existiert mindestens eine BillingPricePeriod, die am on_date gültig ist
-      - UND gibt es dafür mindestens einen BillingPrice für den airfield_id
-    Wenn nicht: ValueError mit Nutzertext.
-    """
-    # gültige Perioden am Tag (valid_from <= date <= valid_to bzw. valid_to NULL)
-    # und dazu mindestens ein Preis für diesen Flugplatz
-    row = (
-        db.session.query(BillingPricePeriod.id)
-        .join(BillingPrice, BillingPrice.period_id == BillingPricePeriod.id)
-        .filter(BillingPricePeriod.valid_from <= on_date)
-        .filter(
-            (BillingPricePeriod.valid_to.is_(None)) |
-            (BillingPricePeriod.valid_to >= on_date)
-        )
-        .order_by(BillingPricePeriod.valid_from.desc())  # "neueste" gültige zuerst
-        .limit(1)
-        .first()
-    )
-
-    if not row:
-        raise ValueError(
-            "Für diesen Flugplatz gibt es am gewählten Datum keine gültige Preismatrix mit Preisen. "
-            "Bitte unter „Preismatrix“ eine gültige Preismatrix auswählen oder eine neue aus Vorlage kopieren."
-        )
+def ensure_pricematrix_available_for_load(
+    airfield_id: int, on_date: date
+) -> BillingPricePeriod:
+    """Liefert die bestätigte zentrale Matrix mit Preisen für das Load-Datum."""
+    # airfield_id bleibt aus Kompatibilität in der Signatur; Preise gelten global.
+    period = get_active_work_period_for_date(on_date)
+    ensure_pricing_model_available_for_load(period.id)
+    return period
 
 
 # ============================================================
@@ -265,17 +251,10 @@ def ensure_pricematrix_available_for_load(airfield_id: int, on_date: date) -> No
 # ============================================================
 
 def get_active_pricing_model_id() -> Optional[int]:
-    """
-    Liefert das aktuell aktive Preismodell (BillingPricePeriod.id),
-    das über /pricing/ gesetzt wurde.
-
-    Quelle:
-    - Session-Wert "active_pricing_model_id"
-    """
-    mid = session.get("active_pricing_model_id")
+    """Liefert die ID der ausdrücklich bestätigten zentralen Arbeitsmatrix."""
     try:
-        return int(mid) if mid is not None else None
-    except Exception:
+        return get_confirmed_active_work_period().id
+    except PricingConfigurationError:
         return None
 
 
@@ -1179,8 +1158,6 @@ def api_person_search():
         filtered_persons = []
         if course_code is not None:
             period_id = pricing_model_id
-            if height_m is not None and period_id is None:
-                period_id = session.get("active_pricing_model_id")
 
             # Die Höhenfreigabe ist für alle Personen identisch und wird daher
             # nur einmal pro Anfrage ausgewertet. Erst danach wird begrenzt.
@@ -1436,22 +1413,10 @@ def _entry_height_matrix_check(
     unzulässig; ein Preis von 0 € ist zulässig. Fehlt die Konfiguration für den
     Status vollständig, wird dies ausdrücklich gemeldet statt still erlaubt.
     """
-    dt = (
-        getattr(load, "actual_time", None)
-        or getattr(load, "scheduled_time", None)
-        or getattr(load, "created_at", None)
-    )
-    if dt is None:
-        return True, ""
-    day = dt.date() if hasattr(dt, "date") else dt
-    period = None
-    model_id = getattr(load, "pricing_model_id", None)
-    if model_id:
-        period = db.session.get(BillingPricePeriod, int(model_id))
-    if period is None:
-        period = BillingService.get_active_price_period(day=day)
-    if period is None:
-        return True, ""
+    try:
+        period = get_load_work_period(load)
+    except PricingConfigurationError as exc:
+        return False, str(exc)
     if special_status_id is not None:
         rows = PricingSpecialStatusPrice.query.filter_by(
             period_id=period.id, special_status_id=int(special_status_id)
@@ -1548,12 +1513,6 @@ def api_status_list():
     allowed_codes_for_height = None
     if height_m is not None:
         period_id = request.args.get("pricing_model_id", type=int)
-        if period_id is None:
-            try:
-                mid = session.get("active_pricing_model_id")
-                period_id = int(mid) if mid is not None else None
-            except Exception:
-                period_id = None
         if period_id is not None:
             rows = (
                 db.session.query(BillingPrice.status_code)
@@ -1772,22 +1731,16 @@ def api_height_list():
     Query-Parameter:
       - status_code        (normaler Status; wird wie in der Matrix normalisiert)
       - special_status_id  (optional; für Sonderstatus-Overrides)
-      - pricing_model_id   (optional; sonst session["active_pricing_model_id"])
+      - pricing_model_id   (Matrix-ID des jeweiligen Loads)
 
     Rückgabe: aufsteigende Liste von Höhen (int). Eine Höhe ist nur zulässig,
     wenn eine passende BillingPrice-Zeile (bzw. Sonderpreis-Zeile) existiert.
+    Ohne ausdrückliche Matrix-ID wird keine Ersatzmatrix angenommen.
     """
     status_raw = (request.args.get("status_code") or "").strip()
     special_status_id = request.args.get("special_status_id", type=int)
-    pricing_model_id = request.args.get("pricing_model_id", type=int)
+    period_id = request.args.get("pricing_model_id", type=int)
 
-    period_id = pricing_model_id
-    if period_id is None:
-        try:
-            mid = session.get("active_pricing_model_id")
-            period_id = int(mid) if mid is not None else None
-        except Exception:
-            period_id = None
     if period_id is None:
         return jsonify([])
 
@@ -1923,64 +1876,15 @@ def new_load():
         # ✅ PREISMATRIX-ABSICHERUNG (AUTO) – bleibt erhalten
         # ------------------------------------------------------------
         try:
-            ensure_pricematrix_available_for_load(default_airfield_id, planned_dt.date())
+            work_period = ensure_pricematrix_available_for_load(
+                default_airfield_id, planned_dt.date()
+            )
         except ValueError as e:
             flash(str(e), "danger")
-            # Direkt zur Preismatrix-Seite für diesen Flugplatz springen
             return redirect(url_for("pricing.pricing_matrix"))
 
-        # ------------------------------------------------------------
-        # ✅ D.1: PREISMODELL-FREEZE pro Load
-        # - Preismodell wird über /pricing/ gesetzt: session["active_pricing_model_id"]
-        # - Fallback (Alt/Robust): wenn nicht gesetzt oder nicht passend, nehmen wir das
-        #   "beste" gültige Modell am Tag für den Flugplatz (wie bisherige Logik).
-        # ------------------------------------------------------------
-        pricing_model_id = None
-
-        # 1) Primär: explizit gesetztes aktives Preismodell aus /pricing/
-        try:
-            mid = session.get("active_pricing_model_id")
-            pricing_model_id = int(mid) if mid is not None else None
-        except Exception:
-            pricing_model_id = None
-
-        # 2) Validierung: existieren Preise für dieses Modell?
-        if pricing_model_id is not None:
-            exists_price = (
-                db.session.query(BillingPrice.id)
-                .filter(BillingPrice.period_id == pricing_model_id)
-                .limit(1)
-                .first()
-            )
-            if not exists_price:
-                # Fallback: Session-Modell hat keine Preise -> wir wählen automatisch ein gültiges
-                pricing_model_id = None
-
-        # 3) Fallback: bestes gültiges Modell am Datum ermitteln
-        if pricing_model_id is None:
-            row = (
-                db.session.query(BillingPricePeriod.id)
-                .join(BillingPrice, BillingPrice.period_id == BillingPricePeriod.id)
-                .filter(BillingPricePeriod.valid_from <= planned_dt.date())
-                .filter(
-                    (BillingPricePeriod.valid_to.is_(None)) |
-                    (BillingPricePeriod.valid_to >= planned_dt.date())
-                )
-                .order_by(BillingPricePeriod.valid_from.desc())
-                .limit(1)
-                .first()
-            )
-            if row:
-                pricing_model_id = int(row[0])
-                session["active_pricing_model_id"] = pricing_model_id
-
-        # Wenn wir trotz Absicherung nichts gefunden haben: sicher abbrechen
-        if pricing_model_id is None:
-            flash(
-                "Kein Preismodell gefunden/gesetzt. Bitte unter „Preismatrix“ ein Preismodell aktiv setzen.",
-                "danger"
-            )
-            return redirect(url_for("pricing.pricing_matrix"))
+        # Verbindliche Matrix-ID ausschließlich aus der bestätigten Zentralauswahl.
+        pricing_model_id = work_period.id
 
         # ✅ Nummerierung NUR nach Flugplatz + actual_time.date()
         next_number = next_load_number_for_day(
@@ -2054,7 +1958,9 @@ def new_load():
         # ✅ PREISMATRIX-ABSICHERUNG (MANUELL)
         # ------------------------------------------------------------
         try:
-            ensure_pricematrix_available_for_load(airfield_id, planned_dt.date())
+            work_period = ensure_pricematrix_available_for_load(
+                airfield_id, planned_dt.date()
+            )
         except ValueError as e:
             flash(str(e), "danger")
             return redirect(url_for("pricing.pricing_matrix"))
@@ -2065,51 +1971,8 @@ def new_load():
             planned_dt.date()
         )
 
-        # ------------------------------------------------------------
-        # ✅ D.2: PREISMODELL-FREEZE pro Load (MANUELL)
-        # ------------------------------------------------------------
-        pricing_model_id = None
-        try:
-            mid = session.get("active_pricing_model_id")
-            pricing_model_id = int(mid) if mid is not None else None
-        except Exception:
-            pricing_model_id = None
-
-        # Validierung: existieren Preise für dieses Session-Modell?
-        if pricing_model_id is not None:
-            exists_price = (
-                db.session.query(BillingPrice.id)
-                .filter(BillingPrice.period_id == pricing_model_id)
-                .limit(1)
-                .first()
-            )
-            if not exists_price:
-                pricing_model_id = None
-
-        # Fallback: bestes gültiges Modell am Datum ermitteln
-        if pricing_model_id is None:
-            row = (
-                db.session.query(BillingPricePeriod.id)
-                .join(BillingPrice, BillingPrice.period_id == BillingPricePeriod.id)
-                .filter(BillingPricePeriod.valid_from <= planned_dt.date())
-                .filter(
-                    (BillingPricePeriod.valid_to.is_(None)) |
-                    (BillingPricePeriod.valid_to >= planned_dt.date())
-                )
-                .order_by(BillingPricePeriod.valid_from.desc())
-                .limit(1)
-                .first()
-            )
-            if row:
-                pricing_model_id = int(row[0])
-                session["active_pricing_model_id"] = pricing_model_id
-
-        if pricing_model_id is None:
-            flash(
-                "Kein aktives Preismodell gesetzt. Bitte zuerst unter „Preismatrix“ ein Preismodell aktiv setzen.",
-                "danger"
-            )
-            return redirect(url_for("pricing.pricing_matrix"))
+        # Verbindliche Matrix-ID ausschließlich aus der bestätigten Zentralauswahl.
+        pricing_model_id = work_period.id
 
         load = Load(
             airfield_id=airfield_id,
@@ -4800,25 +4663,14 @@ def _selected_statistics_extra_types(args) -> list[str]:
 
 
 def _statistics_effective_period_id(load, matched_entries=None) -> int | None:
-    """Preismodell-ID eines Loads (pricing_model_id, sonst tagesaktuelles Modell)."""
+    """Allein die am Load gespeicherte Matrix-ID, niemals eine Ersatzmatrix."""
     model_id = getattr(load, "pricing_model_id", None)
-    if model_id:
-        try:
-            return int(model_id)
-        except Exception:
-            pass
-    for entry in (matched_entries or []):
-        try:
-            day = BillingService._entry_day(entry)
-            period = BillingService.get_active_price_period(day=day)
-        except Exception:
-            period = None
-        if period is not None:
-            try:
-                return int(period.id)
-            except Exception:
-                return None
-    return None
+    if model_id is None:
+        return None
+    try:
+        return int(model_id)
+    except (TypeError, ValueError):
+        return None
 
 
 def _extra_position_filter_person_and_load_ids(

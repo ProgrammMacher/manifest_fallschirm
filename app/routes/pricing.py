@@ -8,7 +8,7 @@ import os
 import base64
 import re
 
-from flask import Blueprint, request, render_template, redirect, url_for, flash, session, current_app, make_response
+from flask import Blueprint, request, render_template, redirect, url_for, flash, session, current_app, make_response, abort
 from sqlalchemy import or_, text
 
 from app import db, now_local
@@ -42,7 +42,7 @@ from app.models.pricing_special_status import (
     PricingSpecialStatusPrice,
 )
 from app.helpers.pdf_runtime import ensure_weasyprint_pdf_runtime
-from app.services.billing_service import _image_to_data_uri
+from app.services.billing_service import BillingService, _image_to_data_uri
 
 # Service-Layer: extrahierte DB-Query-Helpers
 from app.services.pricing_service import (
@@ -60,6 +60,11 @@ from app.services.pricing_service import (
     _orga_price_is_used_by_invoices,
     _used_price_key_tokens,
     _used_vat_status_codes,
+    PricingConfigurationError,
+    activate_work_period,
+    get_active_work_period,
+    is_work_period_confirmed,
+    validate_price_period_dates,
 )
 
 
@@ -125,6 +130,36 @@ def _dec(raw: Optional[str], default: Decimal = Decimal("0.00")) -> Decimal:
         return Decimal(s)
     except InvalidOperation:
         return default
+
+
+def _informative_net_price_map(
+    code: str,
+    prices: Dict[int, Decimal],
+    prices_active: Set[int],
+    vat_rate: Optional[Decimal],
+) -> Dict[int, Decimal]:
+    """Informative Nettopreise ausschließlich für die vier KU-Status.
+
+    Die Berechnung und Rundung entspricht bewusst der vorhandenen
+    Abrechnungsfunktion. Fehlende Preise und 0 % MwSt erzeugen keinen Hinweis.
+    """
+    if not is_ku_credit_payout_applicable_status(code) or vat_rate is None:
+        return {}
+    vat = Decimal(str(vat_rate))
+    if vat <= 0:
+        return {}
+
+    net_prices: Dict[int, Decimal] = {}
+    for height_m in sorted(prices_active):
+        gross = prices.get(height_m)
+        if gross is None:
+            continue
+        net, _vat = BillingService.split_gross_into_net_and_vat(
+            gross=Decimal(str(gross)),
+            vat_rate=vat,
+        )
+        net_prices[int(height_m)] = net
+    return net_prices
 
 
 def _is_nz(raw: Optional[str]) -> bool:
@@ -436,6 +471,59 @@ def _used_course_codes_for_period(period_id: Optional[int]) -> Set[str]:
     return {code for code in found if code in known}
 
 
+def _course_rows_for_period(
+    period_id: int,
+    *,
+    include_inactive_historical: bool = False,
+) -> List[dict]:
+    """Gemeinsame Kursdaten für HTML-Verwaltung und PDF-Dokumentation.
+
+    Die Verwaltung erhält weiterhin nur aktive Kurse. Für das PDF werden
+    zusätzlich inaktive Kurse aufgenommen, sofern die ausgewählte Periode einen
+    gespeicherten Kurspreis enthält. Ein gespeicherter Preis von 0,00 € gilt
+    dabei ausdrücklich als eingerichtet.
+    """
+    course_price_map = _course_price_map(period_id)
+    used_course_codes = _used_course_codes_for_period(period_id)
+    courses = _active_courses_ordered()
+
+    if include_inactive_historical and course_price_map:
+        active_course_ids = {int(course.id) for course in courses}
+        historical_course_ids = [
+            course_id for course_id in course_price_map
+            if course_id not in active_course_ids
+        ]
+        if historical_course_ids:
+            courses.extend(
+                Course.query
+                .filter(
+                    Course.is_active.is_(False),
+                    Course.id.in_(historical_course_ids),
+                )
+                .order_by(Course.sort_order.asc(), Course.id.asc())
+                .all()
+            )
+
+    rows: List[dict] = []
+    for course in courses:
+        course_price = course_price_map.get(int(course.id))
+        has_price = (
+            course_price is not None and course_price.price_eur is not None
+        )
+        if not course.is_active and not has_price:
+            continue
+        rows.append({
+            "code": course.code,
+            "name": course.name,
+            "price": course_price.price_eur if has_price else None,
+            "vat_rate": course_price.vat_rate if has_price else None,
+            "has_price": has_price,
+            "is_active": bool(course.is_active),
+            "locked": course.code in used_course_codes,
+        })
+    return rows
+
+
 def _parse_course_decimal(raw: Optional[str]):
     """
     Strikte Dezimalprüfung für Kursfelder.
@@ -609,6 +697,46 @@ def _find_inconsistent_ku_payout_basis(period_id: int, statuses: Optional[Dict[s
     return inconsistencies
 
 
+def _ku_payout_basis_map(period_id: int) -> Dict[str, List[dict]]:
+    """Gespeicherte KU-Basis je Status und Höhe für HTML und PDF."""
+    rows = (
+        BillingPrice.query
+        .filter_by(period_id=period_id)
+        .order_by(
+            BillingPrice.status_code.asc(),
+            BillingPrice.height_m.asc(),
+            BillingPrice.id.asc(),
+        )
+        .all()
+    )
+    grouped: Dict[str, List[dict]] = {}
+    for price_row in rows:
+        code = normalize_status_code(price_row.status_code)
+        if not is_ku_credit_payout_applicable_status(code):
+            continue
+        basis = (price_row.ku_credit_payout_basis or "").strip().lower()
+        grouped.setdefault(code, []).append({
+            "height_m": int(price_row.height_m),
+            "basis": basis,
+            "label": {
+                "gross": "Bruttopreis",
+                "net": "Nettopreis",
+            }.get(basis, "nicht eingerichtet"),
+        })
+    return grouped
+
+
+def _ku_basis_display(bases: List[dict]) -> Tuple[Optional[str], List[dict]]:
+    """Einheitliche Bezeichnung oder detaillierte Höhenangaben liefern."""
+    if not bases:
+        return None, []
+    labels = sorted({item["label"] for item in bases})
+    if len(labels) == 1 and labels[0] in {"Bruttopreis", "Nettopreis"}:
+        return labels[0], []
+    label = "Unterschiedlich je Höhe" if len(labels) > 1 else labels[0]
+    return label, bases
+
+
 # ---------------------------------------------------------
 # GET: Preismatrix
 # ---------------------------------------------------------
@@ -646,90 +774,60 @@ def pricing_matrix():
 
     expired_periods_exist = bool(expired_ids)
 
-    # Auswahl: Nutzer will „Arbeitsmatrix setzen“
-    requested_period_id = request.args.get("period_id", type=int)
+    # Der DB-Marker wird unabhängig von Gültigkeit und Preisbestand angezeigt.
+    # So bleibt auch eine Abweichung zwischen angezeigter und gespeicherter
+    # Matrix sichtbar, bis der Benutzer ausdrücklich eine andere Matrix aktiviert.
+    active_work_period_id: Optional[int] = None
+    active_work_period: Optional[BillingPricePeriod] = None
+    active_work_period_error: Optional[str] = None
+    active_work_period_confirmed = False
+    try:
+        active_work_period = get_active_work_period()
+        active_work_period_id = active_work_period.id
+        active_work_period_confirmed = is_work_period_confirmed(active_work_period.id)
+    except PricingConfigurationError as exc:
+        active_work_period_error = str(exc)
 
+    active_work_period_valid_today = bool(
+        active_work_period and active_work_period.is_active_on(today)
+    )
+    active_work_period_has_prices = bool(
+        active_work_period_id in global_priced_period_ids
+    )
+
+    # GET dient ausschließlich der Anzeige/Bearbeitung und verändert niemals
+    # den Aktivmarker. Ohne explizite Auswahl wird lediglich eine bepreisete
+    # Matrix zur Bearbeitung geöffnet; das ist keine Arbeitsmatrix-Auswahl.
+    requested_period_id = request.args.get("period_id", type=int)
     selected_period_id: Optional[int] = None
     selected_period: Optional[BillingPricePeriod] = None
-
     explicit_request = requested_period_id is not None
 
     if requested_period_id is not None:
-        p = period_by_id.get(requested_period_id)
-        if not p:
-            flash("Die gewählte Preismatrix existiert nicht. Bitte eine gültige Preismatrix auswählen.", "warning")
-        elif requested_period_id not in global_priced_period_ids:
+        selected_period = period_by_id.get(requested_period_id)
+        if selected_period is None:
             flash(
-                "Die gewählte Preismatrix enthält noch keine Preise. "
-                "Bitte zuerst Preise pflegen oder aus einer Vorlage kopieren.",
+                "Die gewählte Preismatrix existiert nicht. "
+                "Bitte eine gültige Preismatrix auswählen.",
                 "warning",
             )
         else:
-            selected_period_id = requested_period_id
-            selected_period = p
-            # Nur zeitlich gültige Matrizen dürfen als Arbeitsmatrix aktiv werden.
-            if _period_is_active_today(p, today):
-                session["active_pricing_model_id"] = selected_period_id
-            else:
-                flash(
-                    f"Hinweis: „{p.name}“ ist derzeit nicht zeitlich gültig und wird nur zur Bearbeitung angezeigt.",
-                    "info",
-                )
+            selected_period_id = selected_period.id
+    elif not explicit_request:
+        selected_period = next(
+            (p for p in periods if p.id in global_priced_period_ids),
+            None,
+        )
+        if selected_period is not None:
+            selected_period_id = selected_period.id
 
-    if selected_period_id is None and not explicit_request:
-        # Vorrang: bereits gesetztes aktives Preismodell aus der Session beibehalten.
-        session_active_id = None
-        try:
-            mid = session.get("active_pricing_model_id")
-            session_active_id = int(mid) if mid is not None else None
-        except Exception:
-            session_active_id = None
-
-        if (
-            session_active_id is not None
-            and session_active_id in valid_today_ids
-            and session_active_id in global_priced_period_ids
-        ):
-            selected_period_id = session_active_id
-            selected_period = period_by_id.get(session_active_id)
-        # Fallback: erste zeitlich gültige Periode (global)
-        elif valid_today_ids:
-            for p in periods:
-                if p.id in valid_today_ids:
-                    selected_period_id = p.id
-                    selected_period = p
-                    session["active_pricing_model_id"] = selected_period_id
-                    break
-        else:
-            flash(
-                "Es gibt aktuell keine zeitlich gültige Preismatrix mit Preisen. "
-                "Bitte zuerst eine Preismatrix anlegen oder kopieren.",
-                "danger",
-            )
-
-    active_work_period_id: Optional[int] = None
-    active_work_period: Optional[BillingPricePeriod] = None
-    try:
-        mid = session.get("active_pricing_model_id")
-        active_work_period_id = int(mid) if mid is not None else None
-    except Exception:
-        active_work_period_id = None
-
-    if (
-        active_work_period_id is not None
-        and active_work_period_id in valid_today_ids
-        and active_work_period_id in global_priced_period_ids
-    ):
-        active_work_period = period_by_id.get(active_work_period_id)
-    else:
-        active_work_period_id = None
-
-    no_active_matrix = selected_period_id is None
+    no_active_matrix = not active_work_period_confirmed
 
     # Matrix / Preise nur laden, wenn gesetzt
     statuses = _active_status_defs_canonical()
     matrix: Dict[str, dict] = {}
     prices_map: Dict[Tuple[str, int], BillingPrice] = {}
+    ku_bases_by_code: Dict[str, List[dict]] = {}
     used_price_keys: Set[str] = set()
     used_vat_codes: Set[str] = set()
     orga_price_locked = False
@@ -739,6 +837,7 @@ def pricing_matrix():
 
     if selected_period_id:
         prices_map = _load_prices_map(selected_period_id)
+        ku_bases_by_code = _ku_payout_basis_map(selected_period_id)
         used_price_keys = _used_price_key_tokens(selected_period_id)
         used_vat_codes = _used_vat_status_codes(selected_period_id)
         orga_price_locked = _orga_price_is_used_by_invoices(selected_period_id)
@@ -832,17 +931,30 @@ def pricing_matrix():
             if bp:
                 row["prices"][h] = bp.price_eur
                 row["prices_active"].add(h)
-                if row["shows_ku_credit_payout_basis"] and bp.ku_credit_payout_basis in {"gross", "net"}:
-                    row["ku_credit_payout_basis"] = bp.ku_credit_payout_basis
             elif code == PARTNER_TOPUP_CODE:
                 fallback_bp = prices_map.get((MEMBER_TOPUP_CODE, int(h)))
                 row["prices"][h] = fallback_bp.price_eur if fallback_bp else Decimal("0.00")
                 if fallback_bp:
                     row["prices_active"].add(h)
-                if row["shows_ku_credit_payout_basis"] and fallback_bp and fallback_bp.ku_credit_payout_basis in {"gross", "net"}:
-                    row["ku_credit_payout_basis"] = fallback_bp.ku_credit_payout_basis
             else:
                 row["prices"][h] = Decimal("0.00")
+        ku_bases = ku_bases_by_code.get(code, [])
+        ku_basis_label, ku_basis_details = _ku_basis_display(ku_bases)
+        row["ku_basis_label"] = ku_basis_label
+        row["ku_basis_details"] = ku_basis_details
+        row["ku_payout_bases"] = ku_bases
+        if ku_basis_label == "Bruttopreis":
+            row["ku_credit_payout_basis"] = "gross"
+        elif ku_basis_label == "Nettopreis":
+            row["ku_credit_payout_basis"] = "net"
+        elif ku_bases:
+            row["ku_credit_payout_basis"] = ku_bases[-1]["basis"] or "gross"
+        row["net_prices"] = _informative_net_price_map(
+            code,
+            row["prices"],
+            row["prices_active"],
+            vat_rate,
+        )
         matrix[code] = row
 
     special_matrix = []
@@ -891,25 +1003,13 @@ def pricing_matrix():
     if selected_period_id:
         orga = _load_orga_for_period(selected_period_id)
 
-    # --- Ausbildungskurse: Kursdefinitionen + Kurspreise der gewählten Periode ---
+    # --- Ausbildungskurse: gemeinsame Datenlogik für Verwaltung und PDF ---
     course_rows = []
-    missing_course_prices = False
     if selected_period_id:
-        cprice_map = _course_price_map(selected_period_id)
-        used_course_codes = _used_course_codes_for_period(selected_period_id)
-        for course in _active_courses_ordered():
-            cp = cprice_map.get(int(course.id))
-            has_price = cp is not None and cp.price_eur is not None
-            if not has_price:
-                missing_course_prices = True
-            course_rows.append({
-                "code": course.code,
-                "name": course.name,
-                "price": cp.price_eur if cp is not None else None,
-                "vat_rate": cp.vat_rate if cp is not None else None,
-                "has_price": has_price,
-                "locked": course.code in used_course_codes,
-            })
+        course_rows = _course_rows_for_period(selected_period_id)
+    missing_course_prices = any(
+        not row["has_price"] for row in course_rows
+    )
 
     return render_template(
         "billing/index.html",
@@ -919,6 +1019,10 @@ def pricing_matrix():
         selected_period=selected_period,
         active_work_period_id=active_work_period_id,
         active_work_period=active_work_period,
+        active_work_period_error=active_work_period_error,
+        active_work_period_confirmed=active_work_period_confirmed,
+        active_work_period_valid_today=active_work_period_valid_today,
+        active_work_period_has_prices=active_work_period_has_prices,
         matrix=matrix,
         special_matrix=special_matrix,
         course_rows=course_rows,
@@ -931,7 +1035,7 @@ def pricing_matrix():
         orga_rules=orga_rules,
         priced_period_ids=global_priced_period_ids,      # alle Matrizen mit Preisen (für Bearbeitung)
         global_priced_period_ids=global_priced_period_ids,
-        valid_today_ids=valid_today_ids,                 # nur aktivierbare Arbeitsmatrizen
+        valid_today_ids=valid_today_ids,                 # nur Statusanzeige "heute gültig"
         expired_period_ids=expired_ids,
         period_is_expired=period_is_expired,
         today=today,
@@ -1093,34 +1197,68 @@ def _price_list_filename(period_name) -> str:
 
 @bp_pricing.route("/price-list.pdf", methods=["GET"])
 def price_list_pdf():
-    periods = BillingPricePeriod.query.order_by(BillingPricePeriod.valid_from.desc()).all()
-    global_priced_period_ids = _global_priced_period_ids()
-
+    # Der Export ist immer an die ausdrücklich ausgewählte Matrix gebunden.
+    # Niemals stillschweigend auf die zentral aktive Arbeitsmatrix ausweichen.
     period_id = request.args.get("period_id", type=int)
-    if period_id is None:
-        try:
-            mid = session.get("active_pricing_model_id")
-            period_id = int(mid) if mid is not None else None
-        except Exception:
-            period_id = None
+    if period_id is None or period_id <= 0:
+        abort(
+            400,
+            description=(
+                "Für den PDF-Export ist eine gültige period_id erforderlich. "
+                "Bitte die Preismatrix ausdrücklich auswählen."
+            ),
+        )
 
-    if period_id is None and periods:
-        for p in periods:
-            if p.id in global_priced_period_ids:
-                period_id = p.id
-                break
-
-    if period_id is None:
-        flash("Keine Preismatrix verfuegbar fuer den PDF-Export.", "warning")
-        return redirect(url_for("pricing.pricing_matrix"))
-
-    selected_period = BillingPricePeriod.query.get(period_id)
-    if not selected_period or period_id not in global_priced_period_ids:
-        flash("Die gewaehlte Preismatrix enthaelt keine Preise.", "warning")
-        return redirect(url_for("pricing.pricing_matrix"))
+    selected_period = db.session.get(BillingPricePeriod, period_id)
+    if selected_period is None:
+        abort(
+            404,
+            description=(
+                f"Die Preismatrix mit der ID {period_id} wurde nicht gefunden."
+            ),
+        )
 
     statuses = _active_status_defs_canonical()
     prices_map = _load_prices_map(period_id)
+    # Aktive Status entsprechen der HTML-Verwaltung. Deaktivierte oder nicht
+    # mehr bekannte Status werden nur bei einem Preis in dieser Matrix ergänzt.
+    pdf_statuses = dict(statuses)
+    priced_status_codes = {code for code, _height in prices_map}
+    historical_statuses = (
+        StatusDefinition.query
+        .order_by(
+            StatusDefinition.sort_order.asc(),
+            StatusDefinition.valid_from.desc(),
+            StatusDefinition.id.desc(),
+        )
+        .all()
+    )
+    for status in historical_statuses:
+        code = normalize_status_code(status.code)
+        if code in pdf_statuses or code not in priced_status_codes:
+            continue
+        pdf_statuses[code] = status
+    for code in sorted(priced_status_codes):
+        if code not in pdf_statuses:
+            pdf_statuses[code] = None
+
+    # Gespeicherte historische Höhen gehen nicht durch die aktuelle Auswahlliste
+    # verloren. Ohne solche Preise bleibt die Darstellung wie in der HTML-Ansicht.
+    jump_price_codes = {
+        code for code in priced_status_codes
+        if not _is_excluded_from_jump_matrix(code)
+    }
+    pdf_heights = sorted(
+        set(VALID_HEIGHTS).union(
+            int(height_m)
+            for code, height_m in prices_map
+            if code in jump_price_codes
+        )
+    )
+
+    # Gemeinsame KU-Daten für die HTML-ähnliche Spalte im PDF.
+    ku_bases_by_code = _ku_payout_basis_map(period_id)
+
     try:
         used_price_keys = _used_price_key_tokens(period_id)
         special_locked_keys = _used_special_status_price_keys(period_id)
@@ -1128,7 +1266,10 @@ def price_list_pdf():
         used_price_keys = set()
         special_locked_keys = set()
 
-    codes_for_matrix = [c for c in statuses.keys() if not _is_excluded_from_jump_matrix(c)]
+    codes_for_matrix = [
+        code for code in pdf_statuses
+        if not _is_excluded_from_jump_matrix(code)
+    ]
 
     # Gleiche Sortierung wie pricing_matrix()-View
     def move_after(code_list, code_to_move, after_code):
@@ -1162,7 +1303,8 @@ def price_list_pdf():
 
     matrix_rows: List[dict] = []
     for code in codes_for_matrix:
-        sd = statuses.get(code)
+        sd = pdf_statuses.get(code)
+        is_active = code in statuses or code == PARTNER_TOPUP_CODE
         if sd is not None:
             label = _clean_label(code, sd.label or code)
             vat_rate = sd.vat_rate if sd.vat_rate is not None else Decimal("0.00")
@@ -1176,11 +1318,11 @@ def price_list_pdf():
             )
         else:
             label = code
-            vat_rate = Decimal("0.00")
+            vat_rate = None
 
         prices_by_height: Dict[int, Decimal] = {}
         prices_active: set = set()
-        for h in VALID_HEIGHTS:
+        for h in pdf_heights:
             bp = prices_map.get((code, int(h)))
             if bp:
                 prices_by_height[h] = Decimal(str(bp.price_eur or "0.00"))
@@ -1195,55 +1337,95 @@ def price_list_pdf():
             else:
                 prices_by_height[h] = Decimal("0.00")
 
+        ku_bases = ku_bases_by_code.get(code, [])
+        ku_basis_label, ku_basis_details = _ku_basis_display(ku_bases)
+
         matrix_rows.append(
             {
                 "code": code,
                 "label": label,
-                "vat_rate": Decimal(str(vat_rate or "0.00")),
+                "is_active": is_active,
+                "vat_rate": (
+                    Decimal(str(vat_rate)) if vat_rate is not None else None
+                ),
                 "prices": prices_by_height,
                 "prices_active": prices_active,
+                "net_prices": _informative_net_price_map(
+                    code,
+                    prices_by_height,
+                    prices_active,
+                    vat_rate,
+                ),
+                "shows_ku_credit_payout_basis": (
+                    is_ku_credit_payout_applicable_status(code)
+                ),
+                "ku_basis_label": ku_basis_label,
+                "ku_basis_details": ku_basis_details,
             }
         )
 
-    special_prices = PricingSpecialStatusPrice.query.filter_by(
-        period_id=period_id
-    ).all()
+    special_prices = (
+        PricingSpecialStatusPrice.query
+        .filter_by(period_id=period_id)
+        .order_by(
+            PricingSpecialStatusPrice.special_status_id.asc(),
+            PricingSpecialStatusPrice.height_m.asc(),
+            PricingSpecialStatusPrice.id.asc(),
+        )
+        .all()
+    )
     special_prices_map = {
         (int(row.special_status_id), int(row.height_m)): Decimal(
-            str(row.price_eur or "0.00")
+            str(row.price_eur if row.price_eur is not None else "0.00")
         )
         for row in special_prices
     }
+    # Auch historische Höhen außerhalb der aktuellen Auswahlliste dürfen nicht
+    # aus der Dokumentation gespeicherter Sonderpreiszeilen verschwinden.
+    special_heights = sorted(
+        set(pdf_heights).union(
+            int(row.height_m) for row in special_prices
+        )
+    )
     special_status_rows = []
-    for special_status in (
+    special_statuses = (
         PricingSpecialStatus.query
-        .filter(PricingSpecialStatus.is_active.is_(True))
-        .order_by(PricingSpecialStatus.name.asc())
+        .order_by(
+            PricingSpecialStatus.is_active.desc(),
+            PricingSpecialStatus.name.asc(),
+            PricingSpecialStatus.id.asc(),
+        )
         .all()
-    ):
+    )
+    for special_status in special_statuses:
         prices_by_height = {
             height_m: special_prices_map.get(
                 (special_status.id, int(height_m)),
                 Decimal("0.00"),
             )
-            for height_m in VALID_HEIGHTS
+            for height_m in special_heights
         }
         prices_active = {
             height_m
-            for height_m in VALID_HEIGHTS
+            for height_m in special_heights
             if (special_status.id, int(height_m)) in special_prices_map
         }
-        if prices_active:
-            special_status_rows.append({
-                "name": special_status.name,
-                "prices": prices_by_height,
-                "prices_active": prices_active,
-                "locked_heights": {
-                    height_m
-                    for height_m in VALID_HEIGHTS
-                    if (special_status.id, int(height_m)) in special_locked_keys
-                },
-            })
+        # Nur Definitionen mit einem Preis in genau dieser Matrix gehören in
+        # deren Dokumentation. Der Aktivstatus ändert daran nichts.
+        if not prices_active:
+            continue
+        special_status_rows.append({
+            "name": special_status.name,
+            "description": special_status.description,
+            "is_active": bool(special_status.is_active),
+            "prices": prices_by_height,
+            "prices_active": prices_active,
+            "locked_heights": {
+                height_m
+                for height_m in special_heights
+                if (special_status.id, int(height_m)) in special_locked_keys
+            },
+        })
 
     orga_rules = {
         r.status_code: bool(r.apply_orga)
@@ -1253,6 +1435,21 @@ def price_list_pdf():
     config = BillingConfig.query.first()
     canopy_rent = _build_canopy_rent_config(config)
     orga = _load_orga_for_period(period_id)
+    orga_configured = (
+        _get_orga_cfg_db(period_id) is not None
+        or selected_period.orga_fee_eur is not None
+    )
+
+    # Nur als kompakter Hinweis bei tatsächlich abweichenden Höhenregeln.
+    # Die Einzelwerte stehen direkt in der Spalte "Kleinunternehmer erhält".
+    payout_basis_inconsistencies = _find_inconsistent_ku_payout_basis(
+        period_id, pdf_statuses
+    )
+
+    course_rows = _course_rows_for_period(
+        period_id,
+        include_inactive_historical=True,
+    )
 
     static_img_dir = os.path.join(current_app.root_path, "static", "img")
     logo_filename = getattr(config, "logo_filename", None) or "Head_Logo.png"
@@ -1262,13 +1459,17 @@ def price_list_pdf():
     html = render_template(
         "billing/pricing_list_pdf.html",
         selected_period=selected_period,
-        heights=VALID_HEIGHTS,
+        heights=pdf_heights,
         matrix_rows=matrix_rows,
         special_status_rows=special_status_rows,
+        special_heights=special_heights,
+        payout_basis_inconsistencies=payout_basis_inconsistencies,
+        course_rows=course_rows,
         used_price_keys=used_price_keys,
         orga_rules=orga_rules,
         canopy_rent=canopy_rent,
         orga=orga,
+        orga_configured=orga_configured,
         billing_config=config,
         logo_data_uri=logo_data_uri,
         generated_at_local=generated_at_local,
@@ -1507,12 +1708,11 @@ def save_prices():
 
                 # MwSt-Satz aktualisieren (StatusDefinition)
                 vat_val = _dec(request.form.get(f"vat_{code}"), default=Decimal("0.00"))
-                sd = (
-                    StatusDefinition.query
-                    .filter_by(code=code, is_active=True)
-                    .order_by(StatusDefinition.valid_from.desc())
-                    .first()
-                )
+                # Denselben kanonischen Datensatz wie in der HTML-Anzeige
+                # aktualisieren – auch bei historischen Codes wie AFF-LEHRER.
+                sd = statuses.get(code)
+                if not isinstance(sd, StatusDefinition):
+                    sd = None
                 if (
                     sd is None
                     and code in TRAINING_STATUSES_ORDERED
@@ -1540,11 +1740,17 @@ def save_prices():
                     else:
                         sd.vat_rate = vat_val
 
-                # Preise je Höhe
+                # Preise je Höhe. Das bisherige Status-Select bleibt der
+                # Standard; gemischte Höhen können eigene Felder mitliefern.
+                payout_basis: Optional[str]
                 if is_ku_credit_payout_applicable_status(code):
-                    payout_basis = (request.form.get(f"ku_credit_basis_{code}") or "gross").strip().lower()
-                    if payout_basis not in {"gross", "net"}:
-                        payout_basis = "gross"
+                    raw_payout_basis = request.form.get(f"ku_credit_basis_{code}")
+                    if raw_payout_basis is None:
+                        payout_basis = None
+                    else:
+                        payout_basis = raw_payout_basis.strip().lower()
+                        if payout_basis not in {"gross", "net"}:
+                            payout_basis = "gross"
                 else:
                     payout_basis = "gross"
 
@@ -1602,9 +1808,23 @@ def save_prices():
                         if bp is not None
                         else "gross"
                     )
+                    raw_height_basis = (
+                        request.form.get(f"ku_credit_basis_{code}_{h}")
+                        if is_ku_credit_payout_applicable_status(code)
+                        else None
+                    )
+                    if raw_height_basis is not None:
+                        payout_basis_for_height = raw_height_basis.strip().lower()
+                        if payout_basis_for_height not in {"gross", "net"}:
+                            payout_basis_for_height = "gross"
+                    elif payout_basis is not None:
+                        payout_basis_for_height = payout_basis
+                    else:
+                        # Ohne KU-Feld die vorhandene Höhenregel nicht überschreiben.
+                        payout_basis_for_height = old_basis
 
                     is_locked_change = token in used_price_tokens and (
-                        price_val != old_price or payout_basis != old_basis
+                        price_val != old_price or payout_basis_for_height != old_basis
                     )
 
                     if is_locked_change:
@@ -1615,7 +1835,7 @@ def save_prices():
                         # Keeper auf kanonische Schreibweise vereinheitlichen + aktualisieren.
                         bp.status_code = code
                         bp.price_eur = price_val
-                        bp.ku_credit_payout_basis = payout_basis
+                        bp.ku_credit_payout_basis = payout_basis_for_height
                     else:
                         db.session.add(
                             BillingPrice(
@@ -1623,7 +1843,7 @@ def save_prices():
                                 status_code=code,
                                 height_m=int(h),
                                 price_eur=price_val,
-                                ku_credit_payout_basis=payout_basis,
+                                ku_credit_payout_basis=payout_basis_for_height,
                             )
                         )
 
@@ -1956,6 +2176,32 @@ def save_prices():
     return redirect(url_for("pricing.pricing_matrix", period_id=period_id))
 
 # ---------------------------------------------------------
+# POST: Arbeitsmatrix ausdrücklich aktivieren
+# ---------------------------------------------------------
+@bp_pricing.route("/activate", methods=["POST"])
+def activate_pricing_matrix():
+    period_id = request.form.get("period_id", type=int)
+    if not period_id:
+        flash("Keine Preismatrix zur Aktivierung angegeben.", "danger")
+        return redirect(url_for("pricing.pricing_matrix"))
+    if request.form.get("confirm_activation") != "1":
+        flash("Bitte bestätigen Sie die Aktivierung ausdrücklich.", "warning")
+        return redirect(url_for("pricing.pricing_matrix", period_id=period_id))
+
+    try:
+        period = activate_work_period(period_id, user=_admin_actor())
+        flash(
+            f"Preismatrix ID {period.id} („{period.name}“) ist jetzt die zentrale "
+            "Arbeitsmatrix dieser Datenbank; die Bestätigung wurde protokolliert. "
+            "Bestehende Loads und Rechnungen wurden nicht verändert.",
+            "success",
+        )
+    except Exception as exc:
+        flash(f"Aktivierung fehlgeschlagen: {exc}", "danger")
+    return redirect(url_for("pricing.pricing_matrix", period_id=period_id))
+
+
+# ---------------------------------------------------------
 # POST: neue Preisperiode
 # ---------------------------------------------------------
 @bp_pricing.route("/period/new", methods=["POST"])
@@ -1966,7 +2212,6 @@ def period_new():
     orga_fee_eur = (request.form.get("orga_fee_eur") or "").strip() or None
     orga_fee_mode = (request.form.get("orga_fee_mode") or "period").strip()
     orga_fee_vat_strategy = (request.form.get("orga_fee_vat_strategy") or "max_status").strip()
-    is_homebase_default = bool(request.form.get("is_homebase_default"))
 
     if not name or not valid_from:
         flash("Name und gültig ab sind Pflicht.", "danger")
@@ -1978,33 +2223,39 @@ def period_new():
     except Exception:
         flash("Datum ungültig (Format TT.MM.JJJJ oder YYYY-MM-DD).", "danger")
         return redirect(url_for("pricing.pricing_matrix"))
+    try:
+        validate_price_period_dates(vf, vt)
+    except PricingConfigurationError as exc:
+        flash(str(exc), "danger")
+        return redirect(url_for("pricing.pricing_matrix"))
 
     try:
-        period = BillingPricePeriod(
-            name=name,
-            valid_from=vf,
-            valid_to=vt,
-            is_homebase_default=is_homebase_default,
-        )
-        db.session.add(period)
-        db.session.commit()
-
-        # optional: Orga direkt setzen
-        if orga_fee_eur is not None:
-            amount = _dec(orga_fee_eur, default=Decimal("0.00"))
-            _upsert_orga_cfg_db(
-                period_id=period.id,
-                amount=amount,
-                mode=orga_fee_mode,
-                vat_strategy=orga_fee_vat_strategy,
+        with db.session.begin():
+            period = BillingPricePeriod(
+                name=name,
+                valid_from=vf,
+                valid_to=vt,
+                # Neuanlagen werden niemals implizit zur Arbeitsmatrix.
+                is_homebase_default=False,
             )
+            db.session.add(period)
+            db.session.flush()
 
-        flash("Preisperiode angelegt.", "success")
-        return redirect(url_for("pricing.pricing_matrix", period_id=period.id))
+            if orga_fee_eur is not None:
+                amount = _dec(orga_fee_eur, default=Decimal("0.00"))
+                _upsert_orga_cfg_db(
+                    period_id=period.id,
+                    amount=amount,
+                    mode=orga_fee_mode,
+                    vat_strategy=orga_fee_vat_strategy,
+                )
     except Exception as e:
         db.session.rollback()
         flash(f"Fehler beim Speichern: {e}", "danger")
         return redirect(url_for("pricing.pricing_matrix"))
+
+    flash("Preisperiode angelegt. Sie ist noch nicht als Arbeitsmatrix aktiviert.", "success")
+    return redirect(url_for("pricing.pricing_matrix", period_id=period.id))
 
 
 # ---------------------------------------------------------
@@ -2033,15 +2284,21 @@ def copy_from_matrix():
     except Exception:
         flash("Datum ungültig (Format TT.MM.JJJJ oder YYYY-MM-DD).", "danger")
         return redirect(url_for("pricing.pricing_matrix"))
+    try:
+        validate_price_period_dates(vf, vt)
+    except PricingConfigurationError as exc:
+        flash(str(exc), "danger")
+        return redirect(url_for("pricing.pricing_matrix", period_id=source_period_id))
 
     # ✅ GLOBAL-MODUS: Preismatrix gilt flugplatzunabhängig
-
-    source_period = BillingPricePeriod.query.get_or_404(source_period_id)
-    _ = source_period  # sicherstellen dass die Periode existiert
-
     try:
-        # ✅ WICHTIG: innerhalb begin_nested() KEIN db.session.commit() aufrufen!
-        with db.session.begin_nested():
+        # Quelle lesen und sämtliche Kopierschreibzugriffe in einer echten
+        # äußeren Transaktion: Erfolg committed, jeder Fehler rollt alles zurück.
+        with db.session.begin():
+            source_period = db.session.get(BillingPricePeriod, source_period_id)
+            if source_period is None:
+                raise PricingConfigurationError("Die Vorlage-Preismatrix existiert nicht.")
+
             new_period = BillingPricePeriod(
                 name=name,
                 valid_from=vf,
@@ -2049,6 +2306,9 @@ def copy_from_matrix():
                 is_homebase_default=False,
                 membership_fee_normal=source_period.membership_fee_normal,
                 membership_fee_reduced=source_period.membership_fee_reduced,
+                orga_fee_eur=source_period.orga_fee_eur,
+                orga_fee_mode=source_period.orga_fee_mode,
+                orga_fee_vat_strategy=source_period.orga_fee_vat_strategy,
             )
             db.session.add(new_period)
             db.session.flush()
@@ -2072,8 +2332,8 @@ def copy_from_matrix():
                 .all()
             )
 
-            # Orga-Config aus der Vorlage-Periode (falls vorhanden)
-            src_cfg = _get_orga_cfg_db(source_period_id)
+            # Orga-Config inklusive Legacy-Fallback aus der Vorlage-Periode
+            src_cfg = _load_orga_for_period(source_period_id)
 
             # Ausbildungskurse: Kurspreise der Vorlage-Periode übernehmen (falls vorhanden).
             src_course_prices = (
@@ -2089,6 +2349,7 @@ def copy_from_matrix():
                         status_code=p.status_code,
                         height_m=int(p.height_m),
                         price_eur=p.price_eur,
+                        ku_credit_payout_basis=p.ku_credit_payout_basis,
                     )
                 )
 
@@ -2127,8 +2388,8 @@ def copy_from_matrix():
                     vat_strategy=src_cfg["vat_strategy"],
                 )
 
-        # ✅ Erfolgs-Flash/Redirect NACH dem Context-Manager (Transaktion ist sauber abgeschlossen)
-        flash("Preismatrix wurde aus Vorlage kopiert.", "success")
+        # Erfolgs-Flash/Redirect erst nach dem Commit der äußeren Transaktion.
+        flash("Preismatrix wurde vollständig kopiert und ist noch nicht aktiviert.", "success")
         return redirect(url_for("pricing.pricing_matrix", period_id=new_period.id))
 
     except Exception as e:
@@ -2140,7 +2401,7 @@ def copy_from_matrix():
 # ---------------------------------------------------------
 # POST: Seed (global tolerant)
 # ---------------------------------------------------------
-@bp_pricing.route("/seed", methods=["POST"])
+# HTTP-Endpunkt deaktiviert; die Funktion bleibt intern aufrufbar.
 def seed_prices():
     period_id = request.form.get("period_id", type=int)
     overwrite = bool(request.form.get("overwrite"))
@@ -2174,7 +2435,7 @@ def seed_prices():
 # ---------------------------------------------------------
 # POST: Reset (global tolerant)
 # ---------------------------------------------------------
-@bp_pricing.route("/reset", methods=["POST"])
+# HTTP-Endpunkt deaktiviert; die Funktion bleibt intern aufrufbar.
 def reset_prices():
     period_id = request.form.get("period_id", type=int)
 
@@ -2191,7 +2452,7 @@ def reset_prices():
 # ---------------------------------------------------------
 # POST: Normalize (global tolerant)
 # ---------------------------------------------------------
-@bp_pricing.route("/normalize", methods=["POST"])
+# HTTP-Endpunkt deaktiviert; die Funktion bleibt intern aufrufbar.
 def normalize_prices():
     period_id = request.form.get("period_id", type=int)
 
@@ -2261,6 +2522,13 @@ def period_delete():
         return redirect(url_for("pricing.pricing_matrix"))
 
     period = BillingPricePeriod.query.get_or_404(period_id)
+    if period.is_homebase_default:
+        flash(
+            "Die zentral aktive Arbeitsmatrix kann nicht gelöscht werden. "
+            "Bitte aktivieren Sie zuerst eine andere Matrix ausdrücklich.",
+            "danger",
+        )
+        return redirect(url_for("pricing.pricing_matrix", period_id=period_id))
 
     special_history = (
         LoadEntry.query

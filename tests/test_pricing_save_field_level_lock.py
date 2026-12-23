@@ -184,6 +184,112 @@ def _post_matrix(client, data):
     return client.post("/pricing/save", data=data, follow_redirects=False)
 
 
+@pytest.mark.parametrize("path", ["/pricing/seed", "/pricing/normalize", "/pricing/reset"])
+def test_manual_maintenance_endpoints_are_disabled_without_data_changes(app_with_pricing_db, path):
+    from app.models.billing_config import BillingPrice, BillingPricePeriod
+    from app.models.invoice_item import InvoiceItem
+
+    app = app_with_pricing_db
+    client = app.test_client()
+    with client.session_transaction() as sess:
+        sess["is_admin"] = True
+
+    def snapshot():
+        with app.app_context():
+            return {
+                "prices": [
+                    (row.id, row.period_id, row.status_code, row.height_m,
+                     row.price_eur, row.ku_credit_payout_basis)
+                    for row in BillingPrice.query.order_by(BillingPrice.id).all()
+                ],
+                "periods": [
+                    (row.id, row.name, row.valid_from, row.valid_to)
+                    for row in BillingPricePeriod.query.order_by(BillingPricePeriod.id).all()
+                ],
+                "invoice_items": [
+                    (row.id, row.amount, row.unit_price_gross,
+                     row.price_source_eur, row.description)
+                    for row in InvoiceItem.query.order_by(InvoiceItem.id).all()
+                ],
+            }
+
+    before = snapshot()
+    response = client.post(
+        path,
+        data={"period_id": "1", "overwrite": "1"},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 404
+    assert snapshot() == before
+
+
+def test_maintenance_buttons_are_removed_but_pdf_and_lock_notice_remain(app_with_pricing_db):
+    app = app_with_pricing_db
+    client = app.test_client()
+    with client.session_transaction() as sess:
+        sess["is_admin"] = True
+
+    response = client.get("/pricing/?period_id=1")
+
+    assert response.status_code == 200
+    html = response.get_data(as_text=True)
+    assert "Preisliste PDF / Druck" in html
+    assert 'href="/pricing/price-list.pdf?period_id=1"' in html
+    assert "Verwendete Einheitspreise sind gesperrt" in html
+    assert "Seed ergänzen" not in html
+    assert "Kanonisieren" not in html
+    assert ">Reset</button>" not in html
+    assert 'action="/pricing/seed"' not in html
+    assert 'action="/pricing/normalize"' not in html
+    assert 'action="/pricing/reset"' not in html
+
+
+def test_price_seed_service_remains_directly_usable(app_with_pricing_db):
+    from app import db
+    from app.models.billing_config import BillingPrice, BillingPricePeriod
+    from app.services.price_seed_service import PriceSeedService
+
+    app = app_with_pricing_db
+    with app.app_context():
+        period = db.session.get(BillingPricePeriod, 1)
+        result = PriceSeedService.seed_prices_for_period(
+            period_name=period.name,
+            valid_from=period.valid_from,
+            valid_to=period.valid_to,
+            orga_fee=period.orga_fee_eur,
+            is_homebase_default=period.is_homebase_default,
+            overwrite=False,
+        )
+
+        assert result["prices_created"] > 0
+        assert result["prices_updated"] == 0
+        assert Decimal(str(
+            BillingPrice.query.filter_by(
+                period_id=period.id,
+                status_code="TD",
+                height_m=3000,
+            ).one().price_eur
+        )) == Decimal("60.00")
+
+
+def test_price_reset_service_remains_directly_usable(app_with_pricing_db):
+    from app import db
+    from app.models.billing_config import BillingPrice, BillingPricePeriod
+    from app.services.price_seed_service import PriceSeedService
+
+    app = app_with_pricing_db
+    with app.app_context():
+        before = BillingPrice.query.filter_by(period_id=1).count()
+        assert before > 0
+
+        deleted = PriceSeedService.reset_prices_for_period(period_id=1)
+
+        assert deleted == before
+        assert BillingPrice.query.filter_by(period_id=1).count() == 0
+        assert db.session.get(BillingPricePeriod, 1) is not None
+
+
 def test_pricing_save_keeps_locked_fields_but_saves_canopy_rent(app_with_pricing_db):
     from app import db
     from app.models.billing_config import BillingConfig, BillingPrice
@@ -308,18 +414,24 @@ def test_pricing_save_persists_unlocked_status_in_same_submit(app_with_pricing_d
 
 def test_new_load_uses_aircraft_default_height_and_keeps_manual_height(app_with_pricing_db):
     from app.models.aircraft import Aircraft
+    from app.models.billing_config import BillingPricePeriod
     from app.models.flugplatz import Flugplatz
     from app.models.load import Load
+    from app.services.pricing_service import activate_work_period
 
     app = app_with_pricing_db
     client = app.test_client()
 
     with app.app_context():
+        period_id = BillingPricePeriod.query.one().id
         airfield = Flugplatz.query.first()
         aircraft = Aircraft.query.first()
         airfield_id = airfield.id
         aircraft_id = aircraft.id
         default_height = aircraft.default_height
+
+    with app.app_context():
+        activate_work_period(period_id, user="pytest")
 
     response = client.get("/loads/split?new=1")
     assert response.status_code == 200

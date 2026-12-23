@@ -43,10 +43,12 @@
     .header-right {
       display: table-cell;
       vertical-align: top;
+      overflow-wrap: anywhere;
+      word-break: break-word;
     }
 
-    .header-left { width: 70%; }
-    .header-right { width: 30%; text-align: right; }
+    .header-left { width: 68%; padding-right: 4mm; }
+    .header-right { width: 32%; text-align: right; }
 
     .logo {
       max-height: 30px;
@@ -59,12 +61,16 @@
       font-size: 15pt;
       line-height: 1.05;
       color: #111827;
+      overflow-wrap: anywhere;
     }
 
     .meta {
       font-size: 8pt;
       color: #374151;
       margin: 0;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      word-break: break-word;
     }
 
     .summary {
@@ -79,31 +85,46 @@
     }
 
     .summary-item {
-      white-space: nowrap;
+      white-space: normal;
+      overflow-wrap: anywhere;
     }
 
     .summary-item strong {
       font-weight: 700;
     }
 
+    .pdf-section {
+      margin: 0 0 5px;
+    }
+
     h2 {
       margin: 6px 0 3px;
       font-size: 10pt;
       color: #0f172a;
+      break-after: avoid;
+      page-break-after: avoid;
+      overflow-wrap: anywhere;
     }
 
     table {
       width: 100%;
       border-collapse: collapse;
-      margin-bottom: 4px;
+      margin-bottom: 0;
       table-layout: fixed;
       font-size: 7.8pt;
+    }
+
+    thead { display: table-header-group; }
+    tr {
+      break-inside: avoid;
+      page-break-inside: avoid;
     }
 
     th, td {
       border: 1px solid var(--line);
       padding: 2px 3px;
       vertical-align: top;
+      overflow-wrap: anywhere;
       word-break: break-word;
     }
 
@@ -121,6 +142,79 @@
     .text-center { text-align: center; }
     .small { font-size: 7pt; }
     .muted { color: var(--muted); }
+    .gross-price {
+      color: #111827;
+      font-size: 8.4pt;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    td.cell-used .gross-price { color: inherit; }
+    .net-price {
+      display: inline-block;
+      color: var(--muted);
+      font-size: 6.4pt;
+      font-weight: 400;
+      white-space: nowrap;
+    }
+    td.cell-used .net-price { color: inherit; }
+    .vat-value {
+      color: var(--muted);
+      font-size: 7.4pt;
+      white-space: nowrap;
+    }
+    .ku-heading-line {
+      display: block;
+      line-height: 1.15;
+      white-space: nowrap;
+    }
+    .ku-cell { font-size: 7.2pt; }
+    .ku-value {
+      display: block;
+      font-weight: 700;
+      color: #111827;
+      white-space: normal;
+      overflow-wrap: normal;
+      word-break: normal;
+    }
+    .ku-detail {
+      display: block;
+      margin-top: 1px;
+      color: var(--muted);
+      font-size: 6.8pt;
+      white-space: normal;
+      overflow-wrap: normal;
+      word-break: normal;
+    }
+    .status-flag {
+      display: inline-block;
+      margin-left: 4px;
+      color: var(--brand);
+      font-size: 6.5pt;
+      font-weight: 700;
+    }
+    .section-note {
+      margin: 2px 0 3px;
+      font-size: 7pt;
+      color: var(--muted);
+      overflow-wrap: anywhere;
+    }
+    .empty-value { color: var(--muted); font-style: italic; }
+    .global-label {
+      margin-top: 2px;
+      font-size: 7pt;
+      font-weight: 700;
+      color: var(--brand);
+    }
+    .company-details { margin-top: 2px; font-size: 7.5pt; }
+    .warning-box {
+      margin: 2px 0 4px;
+      border: 1px solid #e5b8bd;
+      background: #fff5f5;
+      padding: 2mm 2.5mm;
+      font-size: 7.5pt;
+      break-inside: avoid;
+    }
+    .warning-box ul { margin: 2px 0 0 16px; padding: 0; }
 
     .status-cell strong {
       display: block;
@@ -169,16 +263,37 @@
   </style>
 </head>
 <body>
+  {% macro money(value) -%}
+    {%- if value is none -%}
+      <span class="empty-value">nicht eingerichtet</span>
+    {%- else -%}
+      <span class="gross-price">{{- '{:,.2f}'.format(value).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</span>
+    {%- endif -%}
+  {%- endmacro %}
+  {% macro net_money(value) -%}
+    {%- if value is not none -%}
+      <span class="net-price">({{ '{:,.2f}'.format(value).replace(',', 'X').replace('.', ',').replace('X', '.') }} € netto)</span>
+    {%- endif -%}
+  {%- endmacro %}
+  {% macro vat(value) -%}
+    {%- if value is none -%}
+      <span class="empty-value">nicht eingerichtet</span>
+    {%- else -%}
+      <span class="vat-value">{{- '{:.2f}'.format(value).replace('.', ',') }} %</span>
+    {%- endif -%}
+  {%- endmacro %}
+
   <div class="header">
     <div class="header-left">
       <h1>Preisliste</h1>
-      <div class="meta"><strong>Preisperiode:</strong> {{ selected_period.name }}</div>
-      <div class="meta"><strong>Gueltigkeit:</strong>
-        {{ selected_period.valid_from.strftime('%d.%m.%Y') }}
+      <div class="meta"><strong>Matrix-ID:</strong> {{ selected_period.id }}</div>
+      <div class="meta"><strong>Preismatrix:</strong> {{ selected_period.name }}</div>
+      <div class="meta"><strong>Gültigkeitsbeginn:</strong> {{ selected_period.valid_from.strftime('%d.%m.%Y') }}</div>
+      <div class="meta"><strong>Gültigkeitsende:</strong>
         {% if selected_period.valid_to %}
-          bis {{ selected_period.valid_to.strftime('%d.%m.%Y') }}
+          {{ selected_period.valid_to.strftime('%d.%m.%Y') }}
         {% else %}
-          bis offen
+          unbefristet
         {% endif %}
       </div>
       <div class="meta"><strong>Erstellt:</strong> {{ generated_at_local.strftime('%d.%m.%Y %H:%M') }} Uhr</div>
@@ -186,154 +301,280 @@
     <div class="header-right">
       {% if logo_data_uri %}
         <img src="{{ logo_data_uri }}" alt="Logo" class="logo">
-      {% elif billing_config and billing_config.company_name %}
-        <strong>{{ billing_config.company_name }}</strong>
+      {% endif %}
+      {% if billing_config %}
+        <div class="company-details">
+          <strong>{{ billing_config.company_name }}</strong><br>
+          {{ billing_config.street }}<br>
+          {{ billing_config.zip_code }} {{ billing_config.city }}
+        </div>
+        <div class="global-label">Firmendaten und Logo: globale Einstellung</div>
+      {% else %}
+        <div class="empty-value">Firmendaten: nicht eingerichtet</div>
       {% endif %}
     </div>
   </div>
 
-  <div class="summary">
-    <div class="summary-item">
-      Sprungstatus: <strong>{{ matrix_rows|length }}</strong>
-    </div>
-    <div class="summary-item">
-      Hoehen: <strong>{{ heights|join(', ') }} m</strong>
-    </div>
-    <div class="summary-item">
-      Schirmmiete: <strong>{{ canopy_rent|length }}</strong>
-    </div>
-    <div class="summary-item">
-      Orga-Modus: <strong>{{ orga.mode }}</strong>
-    </div>
-    <div class="summary-item">
-      Sonderstatus: <strong>{{ special_status_rows|length }}</strong>
-    </div>
-  </div>
-
   {% set n_h = heights|length %}
-  {% set status_pct = 24 %}
-  {% set orga_pct = 5 %}
-  {% set vat_pct = 7 %}
-  {% set height_pct = ((100 - status_pct - orga_pct - vat_pct) / n_h) if n_h else 10 %}
-  <h2>Sprungpreise (Brutto) und MwSt</h2>
-  <div class="legend">
-    <span class="swatch swatch-nz"></span> NZ = nicht zulässig
-    <span class="swatch swatch-used"></span> rot = Preis bereits in einer Rechnung verwendet (gesperrt)
-  </div>
-  <table>
-    <thead>
-      <tr>
-        <th style="width: {{ status_pct }}%;">Status</th>
-        <th class="text-center" style="width: {{ orga_pct }}%;">Orga</th>
-        {% for h in heights %}
-          <th class="text-end" style="width: {{ '%.2f'|format(height_pct) }}%;">{{ h }} m</th>
-        {% endfor %}
-        <th class="text-end" style="width: {{ vat_pct }}%;">MwSt %</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for row in matrix_rows %}
-      <tr>
-        <td class="status-cell">
-          <strong>{{ row.label }}</strong>
-          <span class="muted small">{{ row.code }}</span>
-        </td>
-        <td class="text-center">
-          {% if orga_rules.get(row.code, True) %}Ja{% else %}Nein{% endif %}
-        </td>
-        {% for h in heights %}
-          {% if h in row.prices_active %}
-            {% set price_key = row.code ~ '|' ~ h %}
-            <td class="text-end{% if price_key in used_price_keys %} cell-used{% endif %}">{{ '{:,.2f}'.format(row.prices[h]).replace(',', 'X').replace('.', ',').replace('X', '.') }} EUR</td>
+  {% set status_pct = 10 %}
+  {% set orga_pct = 4 %}
+  {% set ku_pct = 9 %}
+  {% set vat_pct = 6 %}
+  {% set height_pct = ((100 - status_pct - orga_pct - ku_pct - vat_pct) / n_h) if n_h else 10 %}
+  <section class="pdf-section">
+    <h2>Sprungpreise</h2>
+    <p class="section-note"><strong>Alle Preise in den Höhenspalten sind Bruttopreise.</strong></p>
+    <div class="legend">
+      <strong>Kleinunternehmer erhält:</strong>
+      Bruttopreis = hinterlegter Preis wird vollständig übernommen;
+      Nettopreis = Preis wird um die MwSt bereinigt.
+      Die Gutschrift weist weiterhin immer 0 % MwSt aus.
+    </div>
+    <div class="legend">
+      <span class="swatch swatch-nz"></span> NZ = nicht zulässig
+      <span class="swatch swatch-used"></span> rot = Preis bereits in einer Rechnung verwendet (gesperrt)
+    </div>
+    <table data-pdf-table="jump-prices">
+      <thead>
+        <tr>
+          <th style="width: {{ status_pct }}%;">Status</th>
+          <th class="text-center" style="width: {{ orga_pct }}%;">Orga</th>
+          {% for h in heights %}
+            <th class="text-end" style="width: {{ '%.2f'|format(height_pct) }}%;">{{ h }} m</th>
+          {% endfor %}
+          <th class="text-end" style="width: {{ ku_pct }}%;" aria-label="Kleinunternehmer erhält"><span class="ku-heading-line">Kleinunternehmer</span><span class="ku-heading-line">erhält</span></th>
+          <th class="text-end" style="width: {{ vat_pct }}%;">MwSt</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in matrix_rows %}
+        <tr data-status-code="{{ row.code }}">
+          <td class="status-cell">
+            <strong>{{ row.label }}</strong>
+            <span class="muted small">{{ row.code }}</span>
+            {% if not row.is_active %}<span class="status-flag">Inaktiv</span>{% endif %}
+          </td>
+          <td class="text-center">
+            {% if orga_rules.get(row.code, True) %}Ja{% else %}Nein{% endif %}
+          </td>
+          {% for h in heights %}
+            {% if h in row.prices_active %}
+              {% set price_key = row.code ~ '|' ~ h %}
+              <td class="text-end{% if price_key in used_price_keys %} cell-used{% endif %}"
+                  data-price-cell
+                  data-status-code="{{ row.code }}"
+                  data-height="{{ h }}"
+                  {% if row.shows_ku_credit_payout_basis %}data-ku-net-status="1"{% endif %}>
+                {{ money(row.prices[h]) }} {{ net_money(row.net_prices.get(h)) }}
+              </td>
+            {% else %}
+              <td class="cell-nz"
+                  data-price-cell
+                  data-status-code="{{ row.code }}"
+                  data-height="{{ h }}"
+                  {% if row.shows_ku_credit_payout_basis %}data-ku-net-status="1"{% endif %}>NZ</td>
+            {% endif %}
+          {% endfor %}
+          {% if row.shows_ku_credit_payout_basis %}
+          <td class="ku-cell" data-ku-code="{{ row.code }}">
+            <span class="ku-value">{{ row.ku_basis_label or 'nicht eingerichtet' }}</span>
+            {% for detail in row.ku_basis_details %}
+            <span class="ku-detail">{{ detail.height_m }} m: {{ detail.label }}</span>
+            {% endfor %}
+          </td>
           {% else %}
-            <td class="cell-nz">NZ</td>
+          <td></td>
           {% endif %}
+          <td class="text-end">{{ vat(row.vat_rate) }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="{{ n_h + 4 }}" class="empty-value">nicht eingerichtet</td></tr>
         {% endfor %}
-        <td class="text-end">{{ '{:.2f}'.format(row.vat_rate).replace('.', ',') }}</td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
+      </tbody>
+    </table>
+    {% if payout_basis_inconsistencies %}
+    <div class="warning-box">
+      <strong>Unterschiedliche Kleinunternehmer-Regeln:</strong>
+      Bei {{ payout_basis_inconsistencies|map(attribute='label')|join(', ') }}
+      sind höhenabhängig verschiedene Einstellungen gespeichert.
+      Maßgeblich sind die Einzelangaben in der Spalte „Kleinunternehmer erhält“.
+    </div>
+    {% endif %}
+  </section>
 
-  {% if special_status_rows %}
-  {% set special_status_pct = 22 %}
-  {% set special_height_pct = ((100 - special_status_pct) / n_h) if n_h else 12 %}
-  <h2>Sonderstatus (Preis-Overrides, Brutto)</h2>
-  <table>
-    <thead>
-      <tr>
-        <th style="width: {{ special_status_pct }}%;">Sonderstatus</th>
-        {% for h in heights %}
-          <th class="text-end" style="width: {{ '%.2f'|format(special_height_pct) }}%;">{{ h }} m</th>
+  <section class="pdf-section">
+    {% set pdf_special_heights = special_heights if special_heights is defined else heights %}
+    {% set n_special_h = pdf_special_heights|length %}
+    {% set special_status_pct = 24 %}
+    {% set special_active_pct = 8 %}
+    {% set special_height_pct = ((100 - special_status_pct - special_active_pct) / n_special_h) if n_special_h else 12 %}
+    <h2>Sonderstatus</h2>
+    <p class="section-note">Überschreibt nur den Sprungpreis. Personenstatus und Fachregeln bleiben unverändert. Alle ausgewiesenen Sonderpreise sind Bruttopreise; deaktivierte Definitionen mit gespeicherten Periodenpreisen bleiben enthalten.</p>
+    {% if special_status_rows %}
+    <table data-pdf-table="special-statuses">
+      <thead>
+        <tr>
+          <th style="width: {{ special_status_pct }}%;">Name / Beschreibung</th>
+          <th class="text-center" style="width: {{ special_active_pct }}%;">Status</th>
+          {% for h in pdf_special_heights %}
+            <th class="text-end" style="width: {{ '%.2f'|format(special_height_pct) }}%;">{{ h }} m</th>
+          {% endfor %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in special_status_rows %}
+        <tr data-special-status="{{ row.name }}">
+          <td class="status-cell">
+            <strong>{{ row.name }}</strong>
+            <span class="muted small">{{ row.description or 'nicht eingerichtet' }}</span>
+          </td>
+          <td class="text-center">{{ 'Aktiv' if row.is_active else 'Inaktiv' }}</td>
+          {% for h in pdf_special_heights %}
+            {% if h in row.prices_active %}
+              <td class="text-end{% if h in row.locked_heights %} cell-used{% endif %}">{{ money(row.prices[h]) }}</td>
+            {% else %}
+              <td class="empty-value">nicht eingerichtet</td>
+            {% endif %}
+          {% endfor %}
+        </tr>
         {% endfor %}
-      </tr>
-    </thead>
-    <tbody>
-      {% for row in special_status_rows %}
-      <tr>
-        <td class="status-cell">
-          <strong>{{ row.name }}</strong>
-        </td>
-        {% for h in heights %}
-          {% if h in row.prices_active %}
-            <td class="text-end{% if h in row.locked_heights %} cell-used{% endif %}">{{ '{:,.2f}'.format(row.prices[h]).replace(',', 'X').replace('.', ',').replace('X', '.') }} EUR</td>
+      </tbody>
+    </table>
+    {% else %}
+    <p class="empty-value">nicht eingerichtet</p>
+    {% endif %}
+  </section>
+
+  <section class="pdf-section">
+    <h2>Schirmmiete <span class="global-label">Globale Einstellung</span></h2>
+    <p class="section-note">Globale Werte, nicht historisch pro Preismatrix gespeichert. Die Miete pro Sprung ist ein Bruttopreis.</p>
+    <table data-pdf-table="canopy-rent">
+      <thead>
+        <tr>
+          <th style="width: 49%;">Bezeichnung</th>
+          <th class="text-end" style="width: 19%;">Miete pro Sprung (brutto)</th>
+          <th class="text-end" style="width: 17%;">max. Berechnung / Tag</th>
+          <th class="text-end" style="width: 15%;">MwSt</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for _, row in canopy_rent.items() %}
+        <tr>
+          <td><strong>{{ row.label }}</strong></td>
+          {% if billing_config %}
+          <td class="text-end">{{ money(row.price) }}</td>
+          <td class="text-end">{{ row.max_count }}</td>
+          <td class="text-end">{{ vat(row.vat_rate) }}</td>
           {% else %}
-            <td class="cell-nz">NZ</td>
+          <td class="empty-value">nicht eingerichtet</td>
+          <td class="empty-value">nicht eingerichtet</td>
+          <td class="empty-value">nicht eingerichtet</td>
           {% endif %}
+        </tr>
         {% endfor %}
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="pdf-section">
+    <h2>Organisationspauschale (Orga)</h2>
+    <table data-pdf-table="orga">
+      <thead>
+        <tr>
+          <th style="width: 40%;">Bezeichnung</th>
+          <th class="text-end" style="width: 20%;">Pauschaler Betrag (Brutto)</th>
+          <th style="width: 20%;">Geltung</th>
+          <th style="width: 20%;">MwSt Strategie</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr data-orga-config="{{ 'configured' if orga_configured else 'missing' }}">
+          <td>
+            <strong>Orga – Organisationspauschale für Sprungbetrieb</strong>
+            <span class="muted small">Konfigurierbar pro Zeitraum. MwSt wird gemäß Strategie ermittelt.</span>
+          </td>
+          {% if orga_configured %}
+          <td class="text-end">{{ money(orga.amount) }}</td>
+          <td>{{ 'Pauschal pro Zeitraum' if orga.mode == 'period' else ('Pauschal pro Tag (im Zeitraum)' if orga.mode == 'day' else orga.mode) }}</td>
+          <td>{{ 'max_status (automatisch nach Status)' if orga.vat_strategy == 'max_status' else orga.vat_strategy }}</td>
+          {% else %}
+          <td class="empty-value">nicht eingerichtet</td>
+          <td class="empty-value">nicht eingerichtet</td>
+          <td class="empty-value">nicht eingerichtet</td>
+          {% endif %}
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="pdf-section">
+    <h2>Mitgliedsbeiträge pro Jahr</h2>
+    <table data-pdf-table="membership-fees">
+      <thead>
+        <tr>
+          <th style="width: 65%;">Mitgliedsbeitrag</th>
+          <th class="text-end" style="width: 35%;">Betrag pro Jahr (brutto)</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr data-membership-fee="normal">
+          <td>Mitgliedsbeitrag normal</td>
+          <td class="text-end">{{ money(selected_period.membership_fee_normal) }}</td>
+        </tr>
+        <tr data-membership-fee="reduced">
+          <td>Mitgliedsbeitrag ermäßigt</td>
+          <td class="text-end">{{ money(selected_period.membership_fee_reduced) }}</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="pdf-section">
+    <h2>Ausbildungskurse</h2>
+    <p class="section-note">Preisperiode: <strong>{{ selected_period.name }}</strong>. Pauschalpreise – unabhängig von der Absprunghöhe. Inaktive Kurse mit gespeichertem Periodenpreis bleiben als historische Positionen enthalten.</p>
+    <table data-pdf-table="courses">
+      <thead>
+        <tr>
+          <th style="width: 44%;">Ausbildungskurs</th>
+          <th class="text-end" style="width: 22%;">Kurspreis brutto</th>
+          <th class="text-end" style="width: 14%;">MwSt</th>
+          <th style="width: 20%;">Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in course_rows %}
+        <tr data-course-code="{{ row.code }}">
+          <td>
+            {{ row.name }}
+            <div class="muted small">{{ row.code }}</div>
+          </td>
+          <td class="text-end">{{ money(row.price) }}</td>
+          <td class="text-end">{{ vat(row.vat_rate) }}</td>
+          <td>
+            <strong>{{ 'Aktiv' if row.is_active else 'Inaktiv' }}</strong>
+            <div class="muted small">
+              {% if not row.is_active %}
+                historischer Preis
+              {% elif row.locked %}
+                verwendet – gesperrt
+              {% elif row.has_price %}
+                eingerichtet
+              {% else %}
+                nicht eingerichtet
+              {% endif %}
+            </div>
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="4" class="empty-value">nicht eingerichtet</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <p class="section-note">„nicht eingerichtet“ bedeutet, dass kein Periodenpreis hinterlegt ist. Ein gespeicherter Preis von 0,00 € wird ausdrücklich als Betrag ausgegeben.</p>
+  </section>
+
   <div class="footer-note">
-    Sonderstatus überschreiben ausschließlich den Bruttopreis. MwSt und Personenklassifikation richten sich weiterhin nach dem normalen Status.
-  </div>
-  {% endif %}
-
-  <h2>Schirmmiete</h2>
-  <table>
-    <thead>
-      <tr>
-        <th>Bezeichnung</th>
-        <th class="text-end">Preis pro Sprung</th>
-        <th class="text-end">Max. Berechnung / Tag</th>
-        <th class="text-end">MwSt %</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for _, row in canopy_rent.items() %}
-      <tr>
-        <td>{{ row.label }}</td>
-        <td class="text-end">{{ '{:,.2f}'.format(row.price).replace(',', 'X').replace('.', ',').replace('X', '.') }} EUR</td>
-        <td class="text-end">{{ row.max_count }}</td>
-        <td class="text-end">{{ '{:.2f}'.format(row.vat_rate).replace('.', ',') }}</td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-
-  <h2>Organisationspauschale</h2>
-  <table>
-    <thead>
-      <tr>
-        <th>Bezeichnung</th>
-        <th class="text-end">Betrag (Brutto)</th>
-        <th>Geltung</th>
-        <th>MwSt Strategie</th>
-      </tr>
-    </thead>
-    <tbody>
-      <tr>
-        <td>Orga - Organisationspauschale fuer Sprungbetrieb</td>
-        <td class="text-end">{{ '{:,.2f}'.format(orga.amount).replace(',', 'X').replace('.', ',').replace('X', '.') }} EUR</td>
-        <td>{{ orga.mode }}</td>
-        <td>{{ orga.vat_strategy }}</td>
-      </tr>
-    </tbody>
-  </table>
-
-  <div class="footer-note">
-    Diese Preisliste basiert auf der in der Preismatrix gepflegten Preisperiode und dient als druckfaehige Dokumentation.
+    Diese Preisliste dokumentiert ausschließlich die oben ausgewiesene Preismatrix. Schirmmiete, Firmendaten und Logo sind globale Einstellungen.
   </div>
 </body>
 </html>

@@ -168,8 +168,10 @@
 			</label>
 
 			<div class="form-control-plaintext border rounded px-3 py-2 bg-light">
-			  <div class="fw-semibold">
-				{{ load.pricing_model.name }}
+			  <div class="d-flex align-items-center gap-2 fw-semibold load-pricing-model-line">
+				<span class="badge bg-primary flex-shrink-0 text-nowrap">ID {{ load.pricing_model.id }}</span>
+				<span class="text-truncate load-pricing-model-name"
+					  title="{{ load.pricing_model.name }}">{{ load.pricing_model.name }}</span>
 			  </div>
 
 			  {% if load.pricing_model.valid_from or load.pricing_model.valid_to %}
