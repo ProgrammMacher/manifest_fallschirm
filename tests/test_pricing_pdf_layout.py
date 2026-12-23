@@ -459,10 +459,14 @@ def test_informative_net_price_map_uses_existing_billing_rounding(pdf_app):
         4000: Decimal("75.63"),
         6000: Decimal("-75.00"),
     }
-    for code in ("TD", "Video", "Aff-Lehrer", "TD-Vereins-Schirm"):
+    for code in ("TD", "Video", "Aff-Lehrer"):
         assert _informative_net_price_map(
             code, prices, set(prices), Decimal("19.00")
         ) == expected
+
+    assert _informative_net_price_map(
+        "TD-Vereins-Schirm", prices, set(prices), Decimal("19.00")
+    ) == {}
 
     assert _informative_net_price_map(
         "Gast", prices, set(prices), Decimal("19.00")
@@ -586,7 +590,7 @@ def test_pdf_matrix_7_documents_all_price_areas_and_history(
     assert "Inaktiv" in special_history
     assert "5000 m" in text
 
-    historical_status = _row_texts(document, "data-status-code", "Pdfhist")
+    historical_status = _row_texts(document, "data-status-code", "PDFHist")
     assert len(historical_status) == 1
     # Lange Statusnamen dürfen umbrechen; Bindestrich-Umbrüche erzeugen in der
     # PDF-Textextraktion ein zusätzliches Leerzeichen.
@@ -599,7 +603,17 @@ def test_pdf_matrix_7_documents_all_price_areas_and_history(
 
     assert "PDF Testverein mit globaler Firmierung" in text
     assert "Firmendaten und Logo: globale Einstellung" in text
-    assert "Schirmmiete" in text
+    assert "Fallschirmmiete" in text
+    for label in (
+        "Fallschirmmiete Verein",
+        "Fallschirmmiete Partnerverein",
+        "Fallschirmmiete Gast",
+        "Fallschirmmiete Tandemmaster",
+        "Maximal berechnete Mieten pro Tag",
+    ):
+        assert label in text
+    assert "Miete Fallschirm" not in text
+    assert "Schirmmiete Fallschirmmiete" not in text
     assert "Globale Einstellung" in text
     assert "12,34 €" in text
 
@@ -607,7 +621,7 @@ def test_pdf_matrix_7_documents_all_price_areas_and_history(
     headings = [
         "Sprungpreise",
         "Sonderstatus",
-        "Schirmmiete",
+        "Fallschirmmiete",
         "Organisationspauschale (Orga)",
         "Mitgliedsbeiträge pro Jahr",
         "Ausbildungskurse",
@@ -687,7 +701,12 @@ def test_pdf_matches_html_labels_values_and_uniform_ku_rule(
     common_labels = [
         "Kleinunternehmer erhält",
         "Sonderstatus",
-        "Schirmmiete",
+        "Fallschirmmiete",
+        "Fallschirmmiete Verein",
+        "Fallschirmmiete Partnerverein",
+        "Fallschirmmiete Gast",
+        "Fallschirmmiete Tandemmaster",
+        "Maximal berechnete Mieten pro Tag",
         "Organisationspauschale (Orga)",
         "Mitgliedsbeiträge pro Jahr",
         "Ausbildungskurse",
@@ -763,7 +782,6 @@ def _seed_net_display_matrix(app, period_id):
         "TD": ("Tandemmaster", Decimal("19.00"), 10),
         "Video": ("Video", Decimal("19.00"), 20),
         "Aff-Lehrer": ("AFF-Lehrer", Decimal("7.00"), 30),
-        "TD-Vereins-Schirm": ("TD-Vereins-Schirm", Decimal("19.00"), 40),
         "Gast": ("Gast", Decimal("19.00"), 50),
     }
     with app.app_context():
@@ -815,10 +833,6 @@ def _seed_net_display_matrix(app, period_id):
                 price_eur=Decimal("45.00"), ku_credit_payout_basis="net",
             ),
             BillingPrice(
-                period_id=period_id, status_code="TD-Vereins-Schirm", height_m=3000,
-                price_eur=Decimal("-59.25"), ku_credit_payout_basis="net",
-            ),
-            BillingPrice(
                 period_id=period_id, status_code="Gast", height_m=3000,
                 price_eur=Decimal("45.00"), ku_credit_payout_basis="gross",
             ),
@@ -853,7 +867,6 @@ def test_net_display_matches_html_pdf_and_preserves_prices(
         ("Video", 3000): ("-41,65", "-35,00"),
         ("Aff-Lehrer", 3000): ("107,00", "100,00"),
         ("Aff-Lehrer", 4000): ("45,00", "42,06"),
-        ("TD-Vereins-Schirm", 3000): ("-59,25", "-49,79"),
     }
     for (code, height), (gross, net) in expected.items():
         cells = _cell_texts(document, code, height)
@@ -977,15 +990,14 @@ def _selected_option(source, select_name, expected):
 
 def _seed_vat_save_matrix(app, period_id):
     from app import db
-    from app.helpers.status_code import normalize_status_code
+    from app.helpers.status_code import normalize_status_code, status_display_label
     from app.models.billing_config import BillingPrice
     from app.models.status_definition import StatusDefinition
 
     definitions = (
-        ("Aff-Lehrer", "AFF-LEHRER", 41),
+        ("Aff-Lehrer", "Aff-Lehrer", 41),
         ("TD", "TD", 60),
         ("Video", "Video", 70),
-        ("TD-Vereins-Schirm", "TD-Vereins-Schirm", 61),
     )
     with app.app_context():
         all_statuses = StatusDefinition.query.all()
@@ -997,7 +1009,7 @@ def _seed_vat_save_matrix(app, period_id):
             ]
             target = matches[0] if matches else StatusDefinition(
                 code=alias,
-                label=canonical,
+                label=status_display_label(canonical),
                 sort_order=sort_order,
                 vat_rate=Decimal("0.00"),
                 is_active=True,
@@ -1009,7 +1021,7 @@ def _seed_vat_save_matrix(app, period_id):
             for row in matches:
                 row.is_active = False
             target.code = alias
-            target.label = canonical
+            target.label = status_display_label(canonical)
             target.sort_order = sort_order
             target.vat_rate = Decimal("0.00")
             target.is_active = True
@@ -1025,7 +1037,6 @@ def _seed_vat_save_matrix(app, period_id):
             ("Aff-Lehrer", "-53.55"),
             ("TD", "-89.25"),
             ("Video", "-41.65"),
-            ("TD-Vereins-Schirm", "-59.25"),
         ):
             db.session.add(BillingPrice(
                 period_id=period_id,
@@ -1048,7 +1059,7 @@ def _seed_vat_save_matrix(app, period_id):
         return target_ids
 
 
-def test_vat_save_uses_displayed_canonical_status_for_aff_alias(
+def test_vat_save_uses_official_aff_code(
     pdf_app, monkeypatch, tmp_path
 ):
     from app import db
@@ -1058,18 +1069,16 @@ def test_vat_save_uses_displayed_canonical_status_for_aff_alias(
     app, period_id = pdf_app
     target_ids = _seed_vat_save_matrix(app, period_id)
     client = _admin_client(app)
-    codes = ("Aff-Lehrer", "TD", "Video", "TD-Vereins-Schirm")
+    codes = ("Aff-Lehrer", "TD", "Video")
     prices = {
         "Aff-Lehrer": "-53.55",
         "TD": "-89.25",
         "Video": "-41.65",
-        "TD-Vereins-Schirm": "-59.25",
     }
     expected_net = {
         "Aff-Lehrer": "-45,00",
         "TD": "-75,00",
         "Video": "-35,00",
-        "TD-Vereins-Schirm": "-49,79",
     }
 
     with app.app_context():
@@ -1116,6 +1125,9 @@ def test_vat_save_uses_displayed_canonical_status_for_aff_alias(
             assert Decimal(str(target.vat_rate)) == Decimal("19.00"), code
         assert StatusDefinition.query.filter_by(
             code="Aff-Lehrer", is_active=True
+        ).count() == 1
+        assert StatusDefinition.query.filter_by(
+            code="AFF-LEHRER", is_active=True
         ).count() == 0
         prices_after_first_save = [
             (row.id, row.status_code, row.height_m, row.price_eur, row.ku_credit_payout_basis)
@@ -1159,7 +1171,7 @@ def test_vat_save_uses_displayed_canonical_status_for_aff_alias(
         assert Decimal(str(
             db.session.get(StatusDefinition, target_ids["Aff-Lehrer"]).vat_rate
         )) == Decimal("7.00")
-        for code in ("TD", "Video", "TD-Vereins-Schirm"):
+        for code in ("TD", "Video"):
             assert Decimal(str(
                 db.session.get(StatusDefinition, target_ids[code]).vat_rate
             )) == Decimal("19.00")
@@ -1224,7 +1236,7 @@ def test_ku_heading_two_lines_and_narrower_pdf_column(
     ku_header = None
     height_header = None
     mixed_cell = None
-    td_vereins_cell = None
+    long_status_cell = None
     for page in document.pages:
         for box in page._page_box.descendants():
             element = getattr(box, "element", None)
@@ -1251,26 +1263,26 @@ def test_ku_heading_two_lines_and_narrower_pdf_column(
             if (
                 box.element_tag == "td"
                 and "status-cell" in (element.get("class") or "").split()
-                and "TD-Vereins-Schirm" in _box_text(box)
+                and "Schueler-Aff-1" in _box_text(box)
             ):
-                td_vereins_cell = box
+                long_status_cell = box
 
     assert table is not None
     assert status_header is not None
     assert ku_header is not None
     assert height_header is not None
     assert mixed_cell is not None
-    assert td_vereins_cell is not None
+    assert long_status_cell is not None
     assert status_header.width / table.width == pytest.approx(0.10, abs=0.01)
     assert ku_header.width / table.width == pytest.approx(0.09, abs=0.01)
     assert height_header.width / table.width == pytest.approx(0.71 / 7, abs=0.01)
 
     label_box = next(
-        box for box in td_vereins_cell.descendants()
+        box for box in long_status_cell.descendants()
         if box.element_tag == "strong" and not isinstance(box, TextBox)
     )
     code_box = next(
-        box for box in td_vereins_cell.descendants()
+        box for box in long_status_cell.descendants()
         if getattr(box, "element", None) is not None
         and "muted" in (box.element.get("class") or "").split()
         and "small" in (box.element.get("class") or "").split()
@@ -1281,10 +1293,10 @@ def test_ku_heading_two_lines_and_narrower_pdf_column(
         for text in label_box.descendants()
         if isinstance(text, TextBox) and text.text.strip()
     }
-    assert "TD-Vereins-Schirm" in _box_text(label_box)
+    assert "Schüler-AFF-1" in _box_text(label_box)
     assert len(label_lines) == 1
     assert code_box.position_y > label_box.position_y
-    assert "TD-Vereins-Schirm" in _box_text(code_box)
+    assert "Schueler-Aff-1" in _box_text(code_box)
 
     heading_lines = {}
     for box in ku_header.descendants():
@@ -1302,7 +1314,7 @@ def test_ku_heading_two_lines_and_narrower_pdf_column(
     )
 
     # Überschrift und gemischte KU-Inhalte dürfen nicht aus der Zelle laufen.
-    for cell in (ku_header, mixed_cell, td_vereins_cell):
+    for cell in (ku_header, mixed_cell, long_status_cell):
         for text in cell.descendants():
             if not isinstance(text, TextBox) or not text.text.strip():
                 continue

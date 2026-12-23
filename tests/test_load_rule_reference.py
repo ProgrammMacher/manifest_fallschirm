@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from html import unescape
+from html import escape, unescape
 import json
 from pathlib import Path
 import re
@@ -17,6 +17,20 @@ ROOT = Path(__file__).resolve().parents[1]
 BROWSER = chrome_isolation.CHROME_EXECUTABLE
 
 
+def _status_registry_html() -> str:
+    from app.helpers.status_code import DISPLAY_LABELS, OFFICIAL_STATUS_CODES, get_status_groups
+
+    def attr(value) -> str:
+        return escape(json.dumps(value, ensure_ascii=False), quote=True)
+
+    return (
+        "<div id='status-registry-config' "
+        f"data-official-status-codes='{attr(list(OFFICIAL_STATUS_CODES))}' "
+        f"data-status-groups='{attr(get_status_groups())}' "
+        f"data-display-labels='{attr(DISPLAY_LABELS)}' hidden></div>"
+    )
+
+
 @pytest.fixture(scope="module")
 def browser_results(tmp_path_factory):
     if BROWSER is None or not BROWSER.is_file():
@@ -30,11 +44,12 @@ def browser_results(tmp_path_factory):
       computeInstructionBlocks: blockAlgorithms.computeInstructionBlocks,
       applySeatBlockHighlights, allowedStatusesForPerson,
       personAllowedForStatus, isPersonAllowedForSelectedStatus,
-      isAffStudentStatus, isAuffuellerAllowedForSeat,
+      isAffStudentStatus, isAffTeacherStatus, isAuffuellerAllowedForSeat,
       normalizeEntryArray, setSeatFromEntry, pasteClipboardIntoEditor, bindSeatDropTargets,
       getBaseSeatCount, setExtraSeatsUiCount, getExtraSeatsUiCount,
       setLoadHeightValue, populateStatusSelect, computeWarnings, loadSeatStatusList,
-      applyStatusFilterForSeat,
+      applyStatusFilterForSeat, isOfficialStatusCode, ensureStatusOption,
+      isStatusForbiddenForGearRental, renderGearRentalUi,
       resolveAffectedSeats: validationFeedback.resolveAffectedSeats,
       renderLoadValidationFeedback: validationFeedback.renderLoadValidationFeedback,
       setPayloadState: (total, max) => { lastPayloadTotal = total; lastMaxPayload = max; },
@@ -66,7 +81,9 @@ def browser_results(tmp_path_factory):
     (root / "list_source.js").write_text(list_script, encoding="utf-8")
     page = root / "reference.html"
     page.write_text(
-        '<!doctype html><meta charset="utf-8"><pre id="result"></pre>'
+        '<!doctype html><meta charset="utf-8">'
+        + _status_registry_html()
+        + '<pre id="result"></pre>'
         '<script src="load_editor.js"></script><script src="harness.js"></script>',
         encoding="utf-8",
     )
@@ -314,6 +331,25 @@ def test_transfer_selection_drag_and_target_values(browser_results):
     assert browser_results["transferCapacity"] == 3
 
 
+def test_gear_rental_checkbox_statuses_and_label(browser_results):
+    for status in ("Video", "Lehrer", "Aff-Lehrer", "TD"):
+        row = browser_results["gearRental"][status]
+        assert row["forbidden"] is False
+        assert row["present"] is True
+        assert row["checked"] is True
+        assert row["label"] == "Fallschirmmiete"
+
+    forbidden_statuses = (
+        "Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler Ergänz 4",
+        "Schüler GK 6", "Schueler-Aff-1", "Schueler-Aff-2",
+        "G-TD", "G-TD-Video", "Mitflieger",
+    )
+    for status in forbidden_statuses:
+        row = browser_results["gearRental"][status]
+        assert row["forbidden"] is True
+        assert row["present"] is False
+
+
 def test_interrupted_blocks_and_colors_reference(browser_results):
     from app.services.tandem_block_service import build_tandem_blocks
 
@@ -457,26 +493,32 @@ def test_seat_height_exceeds_load(load_app, browser_results):
     assert saved[0][3] == 4000 and status == "completed"
 
 
-def test_unknown_historical_status(load_app, browser_results):
+def test_unknown_status_is_rejected_in_browser_and_server(load_app, browser_results):
     p = person()
     load = new_load(load_app)
-    saved, status, _, _ = save_and_complete(load_app, load, [(1, p, "Alter-Status", 3000)])
-    assert browser_results["legacyStatus"] == "Alter-Status"
-    assert saved[0][2] == "Alter-Status" and status == "completed"
+    saved, status, flashes, _ = save_and_complete(load_app, load, [(1, p, "Alter-Status", 3000)])
+    assert browser_results["legacyStatus"] == ""
+    assert saved == []
+    assert any("kein offizieller Sprungstatus" in message for _category, message in flashes)
 
 
-def test_historical_tandem_status_is_preserved(load_app, browser_results):
+def test_retired_tandem_status_is_rejected_in_browser_and_server(load_app, browser_results):
     guest = person(is_tandem_guest=True)
     master = person(is_tandemmaster=True)
     load = new_load(load_app)
-    saved, status, _, _ = save_and_complete(load_app, load, [
-        (1, guest, "G-TD", 3000), (2, master, "TD-Vereins-Schirm", 3000)
+    saved, status, flashes, _ = save_and_complete(load_app, load, [
+        (1, master, "TD-Vereins-Schirm", 3000), (2, guest, "G-TD", 3000)
     ])
-    assert browser_results["legacyTd"] == "TD-Vereins-Schirm"
-    assert saved[1][2] == "TD-Vereins-Schirm" and status == "completed"
+    assert browser_results["legacyTd"] == ""
+    assert browser_results["ensureRetiredRejected"] is True
+    assert browser_results["ensureTdAllowed"] is True
+    assert browser_results["initialRetired"] == ""
+    assert browser_results["copiedRetired"] is False
+    assert saved == []
+    assert any("kein offizieller Sprungstatus" in message for _category, message in flashes)
 
 
-def test_aff_variants(load_app, browser_results):
+def test_aff_official_codes(load_app, browser_results):
     from decimal import Decimal
 
     from app import db
@@ -487,7 +529,9 @@ def test_aff_variants(load_app, browser_results):
     from app.services.load_service import _aff_student_level
 
     assert browser_results["aff"] == [True, False]
-    assert _aff_student_level("Schueler_AFF_1") == 1
+    assert browser_results["affAliasesRejected"] is True
+    assert _aff_student_level("Schueler-Aff-1") == 1
+    assert _aff_student_level("Schueler_AFF_1") == 0
     teacher = person(is_aff_teacher=True)
     student = person(is_aff_student=True)
 
@@ -502,9 +546,31 @@ def test_aff_variants(load_app, browser_results):
         description="AFF-Kurs", item_source="manual", quantity=Decimal("1"),
         unit_price_gross=Decimal("1600.00"), manual_position_code="course_aff",
     ))
+    from app.models.billing_config import BillingPrice, BillingPricePeriod
+
     _, field_id, aircraft_id = load_app
+    period = BillingPricePeriod(
+        name="AFF Reference Matrix",
+        valid_from=date(2020, 1, 1),
+        valid_to=None,
+        orga_fee_eur=Decimal("0.00"),
+        orga_fee_mode="period",
+        orga_fee_vat_strategy="max_status",
+    )
+    db.session.add(period)
+    db.session.flush()
+    for code in ("Aff-Lehrer", "Schueler-Aff-1", "Schueler-Aff-2"):
+        db.session.add(BillingPrice(
+            period_id=period.id,
+            status_code=code,
+            height_m=3000,
+            price_eur=Decimal("0.00"),
+            ku_credit_payout_basis="gross",
+        ))
+
     history = Load(load_number=2, status="open", height_m=3000,
-                   airfield_id=field_id, aircraft_id=aircraft_id)
+                   airfield_id=field_id, aircraft_id=aircraft_id,
+                   pricing_model_id=period.id)
     db.session.add(history)
     db.session.flush()
     for seat in (1, 2, 3):
@@ -513,11 +579,30 @@ def test_aff_variants(load_app, browser_results):
     db.session.commit()
 
     load = new_load(load_app)
+    load.pricing_model_id = period.id
+    db.session.commit()
     saved, status, _, _ = save_and_complete(load_app, load, [
-        (1, teacher, "AFF-LEHRER", 3000), (2, student, "Schueler_AFF_1", 3000)
+        (1, teacher, "Aff-Lehrer", 3000), (2, student, "Schueler-Aff-1", 3000)
     ])
     assert len(saved) == 2 and status == "completed"
     assert [entry[2] for entry in saved] == ["Aff-Lehrer", "Schueler-Aff-1"]
+
+
+@pytest.mark.parametrize(
+    ("code", "flags"),
+    [
+        ("AFF-LEHRER", {"is_aff_teacher": True}),
+        ("Schueler_AFF_1", {"is_aff_student": True}),
+    ],
+)
+def test_legacy_aff_write_is_rejected(load_app, code, flags):
+    p = person(**flags)
+    load = new_load(load_app)
+    saved, status, flashes, _ = save_and_complete(
+        load_app, load, [(1, p, code, 3000)]
+    )
+    assert saved == []
+    assert any("kein offizieller Sprungstatus" in message for _category, message in flashes)
 
 
 def test_extra_capacity(load_app, browser_results):

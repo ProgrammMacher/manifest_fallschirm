@@ -83,12 +83,12 @@ def test_fresh_install_has_only_neutral_master_data(fresh_install_app):
         assert Flugplatz.query.count() == 6
         assert Aircraft.query.count() == 9
         assert BillingPricePeriod.query.count() == 1
-        assert BillingPrice.query.count() == 70
+        assert BillingPrice.query.count() == 123
         assert StatusDefinition.query.filter_by(is_active=True).count() == 24
         assert BillingOrgaConfig.query.count() == 1
         assert BillingOrgaRule.query.count() == 20
         assert {row.id for row in StatusDefinition.query.all()} == set(range(1, 25))
-        assert {row.id for row in BillingPrice.query.all()} == set(range(1, 71))
+        assert {row.id for row in BillingPrice.query.all()} == set(range(1, 124))
         assert {row.id for row in BillingOrgaRule.query.all()} == set(range(1, 21))
         revisions = {
             row[0]
@@ -108,6 +108,49 @@ def test_fresh_install_has_only_neutral_master_data(fresh_install_app):
         assert SepaExportInvoice.query.count() == 0
         assert EmailSendLog.query.count() == 0
         assert MobilePersonIntakeDraft.query.count() == 0
+
+        assert all(
+            row.code not in {"TD-Vereins-Schirm", "Td-Vereins-Schirm",
+                             "AFF-LEHRER", "SCHUELER-AFF-1", "SCHUELER-AFF-2"}
+            for row in StatusDefinition.query.all()
+        )
+        assert all(
+            row.status_code not in {"TD-Vereins-Schirm", "Td-Vereins-Schirm",
+                                    "Schueler_Ek1", "Schueler_Ek2", "Schueler_Gk6"}
+            for row in BillingPrice.query.all()
+        )
+        assert all(
+            row.status_code not in {"TD-Vereins-Schirm", "Td-Vereins-Schirm"}
+            for row in BillingOrgaRule.query.all()
+        )
+        expected_rent_labels = {
+            "Miete Verein": "Fallschirmmiete Verein",
+            "Miete Gast": "Fallschirmmiete Gast",
+            "Miete Tandemmaster": "Fallschirmmiete Tandemmaster",
+        }
+        actual_rent_labels = {
+            row.code: row.label
+            for row in StatusDefinition.query.filter(
+                StatusDefinition.code.in_(expected_rent_labels)
+            ).all()
+        }
+        assert actual_rent_labels == expected_rent_labels
+        assert StatusDefinition.query.filter_by(code="Video").one().label == "Video"
+        assert all(row.label != "Videomann" for row in StatusDefinition.query.all())
+        assert StatusDefinition.query.filter_by(code="Miete Partnerverein").first() is None
+        technical_tm_rent = StatusDefinition.query.filter_by(code="Miete Tandemmaster").one()
+        assert Decimal(str(technical_tm_rent.vat_rate)) == Decimal("19.00")
+        aff_labels = {
+            row.code: row.label
+            for row in StatusDefinition.query.filter(
+                StatusDefinition.code.in_(("Aff-Lehrer", "Schueler-Aff-1", "Schueler-Aff-2"))
+            ).all()
+        }
+        assert aff_labels == {
+            "Aff-Lehrer": "AFF-Lehrer",
+            "Schueler-Aff-1": "Schüler-AFF-1",
+            "Schueler-Aff-2": "Schüler-AFF-2",
+        }
 
         period = BillingPricePeriod.query.one()
         assert period.id == 1

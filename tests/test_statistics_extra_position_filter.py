@@ -792,3 +792,95 @@ def test_manual_invoices_excluded_from_exports_and_pdf_with_extra_type_filter(
     assert resp_orga.status_code == 200
     assert "Mitgliedsbeitrag 2027" not in captured["html"]
 
+
+
+def test_billed_rent_snapshot_with_shared_entry_id_is_counted_exactly_once(statistics_app):
+    import csv
+    import io
+
+    from app import db
+    from app.models.invoice import Invoice
+    from app.models.invoice_item import InvoiceItem
+    from app.models.load_entry import LoadEntry
+
+    with statistics_app.app_context():
+        ids = _seed_statistics_data(db)
+        entry = LoadEntry.query.filter_by(person_id=ids["bernd_id"]).one()
+        invoice = Invoice(
+            person_id=ids["bernd_id"],
+            stage="final",
+            is_deleted=False,
+            invoice_year=2026,
+            seq_number=901,
+            total_amount=Decimal("45.00"),
+        )
+        db.session.add(invoice)
+        db.session.flush()
+        jump = InvoiceItem(
+            invoice_id=invoice.id,
+            load_entry_id=entry.id,
+            description="Sprung 4000 m – Gast",
+            amount=Decimal("25.00"),
+            net_amount=Decimal("21.01"),
+            vat_amount=Decimal("3.99"),
+            vat_rate=Decimal("19.00"),
+        )
+        rent = InvoiceItem(
+            invoice_id=invoice.id,
+            load_entry_id=entry.id,
+            description="Schirmmiete Gast am 01.06.2026 (1 × 20,00)",
+            amount=Decimal("20.00"),
+            net_amount=Decimal("16.81"),
+            vat_amount=Decimal("3.19"),
+            vat_rate=Decimal("19.00"),
+        )
+        db.session.add_all([jump, rent])
+        entry.billed = True
+        db.session.commit()
+        invoice_id = invoice.id
+        rent_id = rent.id
+        before = (
+            rent.description,
+            Decimal(str(rent.amount)),
+            Decimal(str(rent.net_amount)),
+            Decimal(str(rent.vat_amount)),
+            Decimal(str(rent.vat_rate)),
+        )
+
+    context = _statistics_context(statistics_app, [("extra_type", "schirmmiete")])
+    assert context["extra_rental_count"] == 2
+    assert context["extra_rental_sum_gross"] == Decimal("45.00")
+    assert context["extra_rental_sum_net"] == Decimal("37.82")
+    assert context["extra_rental_sum_vat"] == Decimal("7.18")
+    assert context["gross_sum_jumps"] == Decimal("55.00")
+    assert len(context["extra_rental_items"]) == 2
+    snapshot = next(item for item in context["extra_rental_items"] if item["snapshot"])
+    assert snapshot["invoice_item_id"] == rent_id
+    assert snapshot["invoice_id"] == invoice_id
+    assert sum(item["invoice_item_id"] == rent_id for item in context["extra_rental_items"]) == 1
+
+    client = _admin_client(statistics_app)
+    response = client.get("/loads/statistics/export.csv?extra_type=schirmmiete")
+    rows = list(csv.DictReader(
+        io.StringIO(response.data.decode("utf-8-sig")),
+        delimiter=";",
+    ))
+    rent_rows = [row for row in rows if row["Positionstyp"] == "Schirmmiete"]
+    assert len(rent_rows) == 2
+    assert sum(
+        (Decimal(row["Brutto"].replace(",", ".")) for row in rent_rows),
+        Decimal("0.00"),
+    ) == Decimal("45.00")
+    assert sum(row["Beschreibung"].startswith("Schirmmiete Gast am 01.06.2026") for row in rent_rows) == 1
+
+    with statistics_app.app_context():
+        persisted = db.session.get(InvoiceItem, rent_id)
+        after = (
+            persisted.description,
+            Decimal(str(persisted.amount)),
+            Decimal(str(persisted.net_amount)),
+            Decimal(str(persisted.vat_amount)),
+            Decimal(str(persisted.vat_rate)),
+        )
+        assert after == before
+

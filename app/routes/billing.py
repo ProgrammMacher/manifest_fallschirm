@@ -120,20 +120,12 @@ def _build_invoice_list_redirect_response(*, export_id: int | None = None):
 
 
 def _billing_person_main_status(person: Person) -> str:
-    if bool(getattr(person, "is_tandem_guest", False)):
-        return "Tandemgast"
-    if bool(getattr(person, "is_partner_verein", False)):
-        return "Partner-Verein"
-    if bool(getattr(person, "is_member", False)):
-        return "Verein"
-    return "Gast"
+    return BillingService._person_main_status(person)
 
 
 def _billing_person_secondary_statuses(raw_statuses: set[str], main_status: str) -> list[str]:
     status_label_map = {
         "TD": "Tandemmaster",
-        "TD-Vereins-Schirm": "Tandemmaster",
-        "Videomann": "Video",
         "G-TD": "Tandemgast",
         "G-TD-Video": "Tandemgast",
     }
@@ -919,6 +911,29 @@ def _person_aff_teacher_ku_default(person: Person | None) -> bool:
     return _parse_form_bool(getattr(person, "is_aff_teacher_kleinunternehmer", None), default=False)
 
 
+def _invoice_ku_flags_for_person(person: Person, values) -> dict[str, bool]:
+    """Liest Invoice-KU-Overrides mit denselben Rollenregeln für Preview und Rechnung."""
+    defaults = {
+        "is_tandem_kleinunternehmer": _person_tandem_ku_default(person),
+        "is_video_kleinunternehmer": _person_video_ku_default(person),
+        "is_aff_teacher_kleinunternehmer": _person_aff_teacher_ku_default(person),
+    }
+    flags = {}
+    for field, default in defaults.items():
+        raw = values.get(field) if values is not None else None
+        if raw is None or str(raw).strip() == "":
+            flags[field] = bool(default)
+        else:
+            flags[field] = _parse_form_bool(raw, default=default)
+    if not bool(getattr(person, "is_tandemmaster", False)):
+        flags["is_tandem_kleinunternehmer"] = False
+    if not bool(getattr(person, "is_video", False)):
+        flags["is_video_kleinunternehmer"] = False
+    if not bool(getattr(person, "is_aff_teacher", False)):
+        flags["is_aff_teacher_kleinunternehmer"] = False
+    return flags
+
+
 def _is_tandemmaster_entry(entry: LoadEntry | None) -> bool:
     if not entry:
         return False
@@ -1406,7 +1421,7 @@ def _invoice_content_status_codes(invoice: Invoice) -> set[str]:
             codes.add("teacher")
         elif status == "Video":
             codes.add("video")
-        elif status in {"TD", "TD-Vereins-Schirm"}:
+        elif status == "TD":
             codes.add("tandemmaster")
 
     return codes
@@ -1463,7 +1478,7 @@ def _billable_person_content_status_codes(person: Person | None, entries: list[L
             codes.add("teacher")
         elif status == "Video":
             codes.add("video")
-        elif status in {"TD", "TD-Vereins-Schirm"}:
+        elif status == "TD":
             codes.add("tandemmaster")
 
     return codes
@@ -3032,12 +3047,10 @@ def persons_overview():
         }
 
         # 1) Sprungpreise (Preview) – dieselbe Effektivlogik wie in /billing/person/<id>
-        default_tandem_kleinunternehmer = _person_tandem_ku_default(person)
-        default_video_kleinunternehmer = _person_video_ku_default(person)
-        default_aff_teacher_kleinunternehmer = _person_aff_teacher_ku_default(person)
-        preview_tandem_ku_enabled = bool(getattr(person, "is_tandemmaster", False)) and default_tandem_kleinunternehmer
-        preview_video_ku_enabled = bool(getattr(person, "is_video", False)) and default_video_kleinunternehmer
-        preview_aff_teacher_ku_enabled = bool(getattr(person, "is_aff_teacher", False)) and default_aff_teacher_kleinunternehmer
+        ku_flags = _invoice_ku_flags_for_person(person, {})
+        preview_tandem_ku_enabled = ku_flags["is_tandem_kleinunternehmer"]
+        preview_video_ku_enabled = ku_flags["is_video_kleinunternehmer"]
+        preview_aff_teacher_ku_enabled = ku_flags["is_aff_teacher_kleinunternehmer"]
 
         total_jump = Decimal("0.00")
         for e in open_entries:
@@ -3061,30 +3074,19 @@ def persons_overview():
             except Exception:
                 pass
 
-        # 2) Schirmmiete (Preview)
+        # 2) Schirmmiete: dieselbe offene Rest-Cap-Berechnung wie die Rechnung
         rent_total = Decimal("0.00")
         if billing_config:
-            rent_counts = defaultdict(int)
-            for e in open_entries:
-                try:
-                    if not BillingService._is_rent_eligible(e):
-                        continue
-                    day = BillingService._entry_day(e)
-                    cat = BillingService._rent_category_from_status(e.status_code)
-                    if cat:
-                        rent_counts[(day, cat)] += 1
-                except Exception:
-                    continue
-
-            for (_day, cat), count in rent_counts.items():
-                try:
-                    price_per_jump, max_count, _ = BillingService._rent_params(cat, billing_config)
-                    price_per_jump = Decimal(str(price_per_jump or "0.00"))
-                    max_count = int(max_count or 0)
-                    charged = min(count, max_count) if max_count > 0 else count
-                    rent_total += price_per_jump * Decimal(charged)
-                except Exception:
-                    continue
+            rent_result = BillingService._calculate_rent_lines(
+                open_entries,
+                billing_config,
+                ku_flags=ku_flags,
+                open_only=True,
+            )
+            rent_total = sum(
+                (line["gross"] for line in rent_result["lines"]),
+                Decimal("0.00"),
+            )
 
 
         # 3) Orga (Preview, jetzt korrekt: nur wenn noch nicht abgerechnet)
@@ -3225,15 +3227,15 @@ def person_billing(person_id):
     default_tandem_kleinunternehmer = _person_tandem_ku_default(person)
     default_video_kleinunternehmer = _person_video_ku_default(person)
     default_aff_teacher_kleinunternehmer = _person_aff_teacher_ku_default(person)
-    preview_tandem_ku_enabled = bool(getattr(person, "is_tandemmaster", False)) and default_tandem_kleinunternehmer
-    preview_video_ku_enabled = bool(getattr(person, "is_video", False)) and default_video_kleinunternehmer
-    preview_aff_teacher_ku_enabled = bool(getattr(person, "is_aff_teacher", False)) and default_aff_teacher_kleinunternehmer
+    ku_flags = _invoice_ku_flags_for_person(person, request.args)
+    preview_tandem_ku_enabled = ku_flags["is_tandem_kleinunternehmer"]
+    preview_video_ku_enabled = ku_flags["is_video_kleinunternehmer"]
+    preview_aff_teacher_ku_enabled = ku_flags["is_aff_teacher_kleinunternehmer"]
 
     entry_rows = []
     total_jump = Decimal("0.00")
 
     billing_config = BillingConfig.query.first()
-    rent_counts = defaultdict(int)
     days_set = set()
 
     for e in open_entries:
@@ -3287,37 +3289,32 @@ def person_billing(person_id):
             "ku_notice": bool(ku_active_for_entry),
         })
 
-        if billing_config and BillingService._is_rent_eligible(e) and day:
-            cat = BillingService._rent_category_from_status(e.status_code)
-            if cat:
-                rent_counts[(day, cat)] += 1
-
     days_sorted = sorted(days_set)
 
     rent_lines = []
     rent_total = Decimal("0.00")
     if billing_config:
-        for (day, cat), count in rent_counts.items():
-            price_per_jump, max_count, vat_rate = BillingService._rent_params(cat, billing_config)
-            price_per_jump = Decimal(str(price_per_jump or "0.00"))
-            vat_rate = Decimal(str(vat_rate or "0.00"))
-            max_count = int(max_count or 0)
-
-            charged = min(count, max_count) if max_count > 0 else 0
-            gross = price_per_jump * Decimal(charged)
-            rent_total += gross
-
-            net, vat = BillingService.split_gross_into_net_and_vat(gross=gross, vat_rate=vat_rate)
-            rent_lines.append({
-                "day": day,
-                "category": cat,
-                "charged": charged,
-                "price": price_per_jump,
-                "subtotal": gross,
-                "net": net,
-                "vat": vat,
-                "vat_rate": vat_rate
-            })
+        rent_result = BillingService._calculate_rent_lines(
+            open_entries,
+            billing_config,
+            ku_flags=ku_flags,
+            open_only=True,
+        )
+        rent_lines = [{
+            "day": line["day"],
+            "category": line["category"],
+            "category_label": BillingService._rent_category_label(line["category"]),
+            "charged": line["count"],
+            "price": line["price"],
+            "subtotal": line["gross"],
+            "net": line["net"],
+            "vat": line["vat"],
+            "vat_rate": line["vat_rate"],
+        } for line in rent_result["lines"]]
+        rent_total = sum(
+            (line["gross"] for line in rent_result["lines"]),
+            Decimal("0.00"),
+        )
 
     # Orga-Vorschau (korrigiert: mehrere Kontexte möglich)
     #
@@ -3541,39 +3538,10 @@ def create_invoice_for_person(person_id):
     billing_address_city = request.form.get("billing_address_city") or None
     billing_address_email = request.form.get("billing_address_email") or None
     prepaid_voucher_raw = request.form.get("prepaid_voucher_amount") or ""
-    person_ku_default = _person_tandem_ku_default(person)
-    person_video_ku_default = _person_video_ku_default(person)
-    person_aff_teacher_ku_default = _person_aff_teacher_ku_default(person)
-    ku_form_value = request.form.get("invoice_is_tandem_kleinunternehmer")
-    video_ku_form_value = request.form.get("invoice_is_video_kleinunternehmer")
-    aff_teacher_ku_form_value = request.form.get("invoice_is_aff_teacher_kleinunternehmer")
-    if ku_form_value is None or str(ku_form_value).strip() == "":
-        is_tandem_kleinunternehmer = person_ku_default
-    else:
-        is_tandem_kleinunternehmer = _parse_form_bool(
-            ku_form_value,
-            default=person_ku_default,
-        )
-    if video_ku_form_value is None or str(video_ku_form_value).strip() == "":
-        is_video_kleinunternehmer = person_video_ku_default
-    else:
-        is_video_kleinunternehmer = _parse_form_bool(
-            video_ku_form_value,
-            default=person_video_ku_default,
-        )
-    if aff_teacher_ku_form_value is None or str(aff_teacher_ku_form_value).strip() == "":
-        is_aff_teacher_kleinunternehmer = person_aff_teacher_ku_default
-    else:
-        is_aff_teacher_kleinunternehmer = _parse_form_bool(
-            aff_teacher_ku_form_value,
-            default=person_aff_teacher_ku_default,
-        )
-    if not bool(getattr(person, "is_tandemmaster", False)):
-        is_tandem_kleinunternehmer = False
-    if not bool(getattr(person, "is_video", False)):
-        is_video_kleinunternehmer = False
-    if not bool(getattr(person, "is_aff_teacher", False)):
-        is_aff_teacher_kleinunternehmer = False
+    ku_flags = _invoice_ku_flags_for_person(person, request.form)
+    is_tandem_kleinunternehmer = ku_flags["is_tandem_kleinunternehmer"]
+    is_video_kleinunternehmer = ku_flags["is_video_kleinunternehmer"]
+    is_aff_teacher_kleinunternehmer = ku_flags["is_aff_teacher_kleinunternehmer"]
 
     # Vorschau-Eingabe validieren: nur Tandem-/Mitflieger-Einträge dürfen Vorkasse/Gutschein nutzen.
     open_entries_for_precheck = BillingService.get_open_entries_for_person(person_id)
@@ -6079,6 +6047,7 @@ def _build_invoice_list_context(
             entries_in_period,
             include_rental_items=False,
             include_orga_items=False,
+            include_billed_snapshots=False,
         )
         rent_total = Decimal(str(extras_preview.get("rental_sum_gross") or "0.00"))
         orga_total = Decimal(str(extras_preview.get("orga_sum_gross") or "0.00"))

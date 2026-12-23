@@ -92,7 +92,7 @@ def seeded_app(tmp_path_factory):
         )
         sd_aff = StatusDefinition(
             code="Aff-Lehrer",
-            label="AFF-Lehrer",
+            label="Aff-Lehrer",
             sort_order=35,
             vat_rate=Decimal("19.00"),
             is_active=True,
@@ -427,8 +427,8 @@ def test_aff_teacher_vat_lookup_uses_normalized_status_code(seeded_app):
         db.session.flush()
 
         sd_upper = StatusDefinition(
-            code="AFF-LEHRER",
-            label="AFF-LEHRER",
+            code="Aff-Lehrer",
+            label="Aff-Lehrer",
             sort_order=35,
             vat_rate=Decimal("19.00"),
             is_active=True,
@@ -461,8 +461,8 @@ def test_aff_teacher_vat_lookup_falls_back_to_case_insensitive_status_definition
             db.session.delete(existing)
 
         sd_upper = StatusDefinition(
-            code="AFF-LEHRER",
-            label="AFF-LEHRER",
+            code="Aff-Lehrer",
+            label="Aff-Lehrer",
             sort_order=35,
             vat_rate=Decimal("19.00"),
             is_active=True,

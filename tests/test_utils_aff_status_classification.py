@@ -11,8 +11,8 @@ from app.utils import (
     ("code", "is_teacher", "is_student"),
     [
         ("Aff-Lehrer", True, False),
-        ("SCHUELER-AFF-1", False, True),
-        ("SCHUELER-AFF-2", False, True),
+        ("Schueler-Aff-1", False, True),
+        ("Schueler-Aff-2", False, True),
         ("AFF1", False, False),
         ("AFF-2", False, False),
         ("SCHUELER-AFF-1-ALT", False, False),
@@ -52,7 +52,6 @@ def test_student_and_tandem_guest_statuses_forbid_gear_rental(code):
         "Lehrer",
         "Aff-Lehrer",
         "TD",
-        "TD-Vereins-Schirm",
         "Video",
         "Auffüller Verein",
         "Auffüller Gast",
@@ -61,3 +60,16 @@ def test_student_and_tandem_guest_statuses_forbid_gear_rental(code):
 )
 def test_other_statuses_allow_gear_rental_checkbox(code):
     assert _is_gear_rental_forbidden_status(code) is False
+
+
+def test_td_remains_the_only_tandemmaster_status():
+    from app.constants import TM_STATUSES
+
+    assert TM_STATUSES == {"TD"}
+    assert _is_gear_rental_forbidden_status("TD") is False
+
+
+@pytest.mark.parametrize("code", ["AFF-LEHRER", "SCHUELER-AFF-1", "Schueler_AFF_1"])
+def test_historical_aff_aliases_are_not_classified(code):
+    assert _is_aff_teacher_status(code) is False
+    assert _is_aff_student_status(code) is False

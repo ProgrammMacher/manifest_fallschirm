@@ -148,7 +148,7 @@ Abrechnung – {{ person.full_name }}
 		  <td class="text-end">{{ r.height_m }} m</td>
           <td class="text-center">
             {% if r.entry.gear_rental %}
-              <span title="Schirmmiete">🪂 Schirmmiete</span>
+              <span title="Fallschirmmiete">🪂 Fallschirmmiete</span>
             {% else %}
               <span class="text-muted">–</span>
             {% endif %}
@@ -191,7 +191,7 @@ Abrechnung – {{ person.full_name }}
       </div>
 
     {% if rent_lines %}
-    <h5 class="fw-bold mt-4">Schirmmiete</h5>
+    <h5 class="fw-bold mt-4">Fallschirmmiete</h5>
 
     <div class="table-responsive mb-2">
       <table class="table table-striped align-middle">
@@ -209,7 +209,7 @@ Abrechnung – {{ person.full_name }}
           {% for rl in rent_lines %}
           <tr>
             <td>{{ rl.day.strftime('%d.%m.%Y') }}</td>
-            <td>{{ rl.category }}</td>
+            <td>{{ rl.category_label }}</td>
             <td>
               {{ rl.charged }} ×
               {{ "{:,.2f}".format(rl.price).replace(',', 'X').replace('.', ',').replace('X', '.') }}
@@ -230,9 +230,9 @@ Abrechnung – {{ person.full_name }}
       </table>
     </div>
 
-	<!-- Schirmmiete – Teilsumme -->
+	<!-- Fallschirmmiete – Teilsumme -->
 	<div class="d-flex justify-content-end fw-bold mb-3">
-	  Schirmmiete gesamt:&nbsp;
+	  Fallschirmmiete gesamt:&nbsp;
 	  {{ "{:,.2f}".format(rent_total).replace(',', 'X').replace('.', ',').replace('X', '.') }} €
 	</div>
 	{% endif %}
@@ -523,8 +523,8 @@ Abrechnung – {{ person.full_name }}
           <div class="col-md-4">
             <label for="invoice_is_tandem_kleinunternehmer" class="form-label">Kleinunternehmer (§ 19 UStG)</label>
             <select class="form-select" id="invoice_is_tandem_kleinunternehmer" name="invoice_is_tandem_kleinunternehmer">
-              <option value="false" {% if not default_tandem_kleinunternehmer %}selected{% endif %}>Nein (Regelbesteuerung)</option>
-              <option value="true" {% if default_tandem_kleinunternehmer %}selected{% endif %}>Ja (kein USt-Ausweis für Tandemsprung)</option>
+              <option value="false" {% if not preview_tandem_ku_enabled %}selected{% endif %}>Nein (Regelbesteuerung)</option>
+              <option value="true" {% if preview_tandem_ku_enabled %}selected{% endif %}>Ja (kein USt-Ausweis für Tandemsprung)</option>
             </select>
             <div class="form-text">Voreinstellung aus Stammdaten. Gilt nur für diese Rechnung und nur für Tandemsprung-Positionen.</div>
           </div>
@@ -534,8 +534,8 @@ Abrechnung – {{ person.full_name }}
           <div class="col-md-4">
             <label for="invoice_is_video_kleinunternehmer" class="form-label">Kleinunternehmer (§ 19 UStG)</label>
             <select class="form-select" id="invoice_is_video_kleinunternehmer" name="invoice_is_video_kleinunternehmer">
-              <option value="false" {% if not default_video_kleinunternehmer %}selected{% endif %}>Nein (Regelbesteuerung)</option>
-              <option value="true" {% if default_video_kleinunternehmer %}selected{% endif %}>Ja (kein USt-Ausweis für Video-Sprung)</option>
+              <option value="false" {% if not preview_video_ku_enabled %}selected{% endif %}>Nein (Regelbesteuerung)</option>
+              <option value="true" {% if preview_video_ku_enabled %}selected{% endif %}>Ja (kein USt-Ausweis für Video-Sprung)</option>
             </select>
             <div class="form-text">Voreinstellung aus Stammdaten. Gilt nur für diese Rechnung und nur für Video-Sprungpositionen.</div>
           </div>
@@ -545,8 +545,8 @@ Abrechnung – {{ person.full_name }}
           <div class="col-md-4">
             <label for="invoice_is_aff_teacher_kleinunternehmer" class="form-label">Kleinunternehmer (§ 19 UStG)</label>
             <select class="form-select" id="invoice_is_aff_teacher_kleinunternehmer" name="invoice_is_aff_teacher_kleinunternehmer">
-              <option value="false" {% if not default_aff_teacher_kleinunternehmer %}selected{% endif %}>Nein (Regelbesteuerung)</option>
-              <option value="true" {% if default_aff_teacher_kleinunternehmer %}selected{% endif %}>Ja (kein USt-Ausweis für AFF-Lehrer-Sprung)</option>
+              <option value="false" {% if not preview_aff_teacher_ku_enabled %}selected{% endif %}>Nein (Regelbesteuerung)</option>
+              <option value="true" {% if preview_aff_teacher_ku_enabled %}selected{% endif %}>Ja (kein USt-Ausweis für AFF-Lehrer-Sprung)</option>
             </select>
             <div class="form-text">Voreinstellung aus Stammdaten. Gilt nur für diese Rechnung und nur für AFF-Lehrer-Sprungpositionen.</div>
           </div>
@@ -567,6 +567,15 @@ Abrechnung – {{ person.full_name }}
               <div class="form-text text-muted">Nur für Tandemgäste inkl. Mitflieger/Video verfügbar.</div>
             {% endif %}
           </div>
+        </div>
+        <div class="mt-2">
+          <button type="submit"
+                  class="btn btn-outline-secondary btn-sm"
+                  formmethod="get"
+                  formaction="{{ url_for('billing.person_billing', person_id=person.id) }}">
+            Vorschau mit aktueller KU-Auswahl aktualisieren
+          </button>
+          <div class="form-text">Berechnet die Vorschau serverseitig neu, ohne eine Rechnung zu erzeugen.</div>
         </div>
       </div>
     </div>

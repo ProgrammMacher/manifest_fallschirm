@@ -8,6 +8,12 @@ from flask import Blueprint, render_template, request, redirect, url_for, flash
 from app import db, now_local
 from app.models.status_definition import StatusDefinition
 from app.models.price_audit_log import PriceAuditLog
+from app.helpers.status_code import (
+    is_official_or_technical_status_code,
+    is_technical_status_code,
+    status_code_write_error,
+    status_display_label,
+)
 
 bp_settings_status = Blueprint(
     "settings_status",
@@ -41,6 +47,10 @@ def list_status():
         .order_by(StatusDefinition.code.asc(), StatusDefinition.sort_order.asc())
         .all()
     )
+    statuses = [
+        status for status in statuses
+        if is_official_or_technical_status_code(status.code)
+    ]
     return render_template("settings/status_list.html", statuses=statuses)
 
 
@@ -54,6 +64,31 @@ def new_status():
         if not code or not label:
             flash("Code und Bezeichnung sind Pflichtfelder.", "danger")
             return redirect(request.url)
+
+        write_error = status_code_write_error(code)
+        if write_error:
+            flash(write_error, "danger")
+            return redirect(request.url)
+
+        # Technische Miet-/Orga-Status behalten ihren bisherigen separaten Pfad.
+        is_technical_status = is_technical_status_code(code)
+        if not is_technical_status:
+            central_label = status_display_label(code)
+            if central_label != code and label != central_label:
+                flash(
+                    f"Für '{code}' ist ausschließlich das offizielle Label "
+                    f"'{central_label}' zulässig.",
+                    "danger",
+                )
+                return redirect(request.url)
+            duplicate = StatusDefinition.query.filter_by(code=code).first()
+            if duplicate is not None:
+                flash(
+                    f"Der Status '{code}' ist bereits vorhanden "
+                    f"(Definition ID {duplicate.id}).",
+                    "danger",
+                )
+                return redirect(request.url)
 
         try:
             sort_order_raw = (request.form.get("sort_order") or "").strip()
@@ -101,6 +136,25 @@ def edit_status(id):
             flash("Bitte Grund für die Änderung angeben.", "danger")
             return redirect(request.url)
 
+        write_error = status_code_write_error(status.code)
+        if write_error:
+            flash(
+                f"Der vorhandene Code '{status.code}' darf nicht reaktiviert werden. "
+                f"{write_error}",
+                "danger",
+            )
+            return redirect(request.url)
+
+        new_label = (request.form.get("label") or "").strip() or status.label
+        central_label = status_display_label(status.code)
+        if central_label != status.code and new_label != central_label:
+            flash(
+                f"Für '{status.code}' ist ausschließlich das offizielle Label "
+                f"'{central_label}' zulässig.",
+                "danger",
+            )
+            return redirect(request.url)
+
         try:
             sort_order_raw = (request.form.get("sort_order") or "").strip()
             sort_order = int(sort_order_raw) if sort_order_raw else status.sort_order
@@ -123,7 +177,7 @@ def edit_status(id):
         # Neue Version anlegen (gleicher Code, neue Werte)
         new_def = StatusDefinition(
             code=status.code,
-            label=(request.form.get("label") or "").strip() or status.label,
+            label=new_label,
             beschreibung=(request.form.get("beschreibung") or "").strip() or None,
             sort_order=sort_order,
             preis_1500=preis_1500,

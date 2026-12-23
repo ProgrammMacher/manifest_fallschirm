@@ -801,7 +801,7 @@
         </div>
       {% else %}
       <div class="summary-grid">
-        {% for tile in summary_tiles if not training_mode or tile.label in ['Durchgeführte Loads', 'Tatsächliche Sprünge', 'Tank-Stops', 'Schirmmiete-Positionen', 'Rechnungen', 'Zeitraum'] %}
+        {% for tile in summary_tiles if not training_mode or tile.label in ['Durchgeführte Loads', 'Tatsächliche Sprünge', 'Tank-Stops', 'Fallschirmmiete-Positionen', 'Rechnungen', 'Zeitraum'] %}
           <div class="summary-card">
             <div class="summary-label">{{ tile.label }}</div>
             <div class="summary-value">{{ tile.value }}</div>
@@ -829,7 +829,7 @@
           {% if extra_rental_summary.count %}
           <tr style="border-bottom:1px solid #e5e7eb;" data-statistics-category="rental">
             <td style="padding:3px 8px;">
-              Schirmmiete
+              Fallschirmmiete
               {% if extra_rental_summary.positive_count and extra_rental_summary.negative_count %}
               <div style="font-size:10px;color:#4b5563;">
                 (+{{ "{:,.2f}".format(extra_rental_summary.positive_gross).replace(',','X').replace('.',',').replace('X','.') }} € /
@@ -1250,7 +1250,7 @@
 
     {% if extra_rental_items %}
       <section class="section" id="statisticsPdfBlockRental" data-statistics-block="rental">
-        <h2 class="section-title">Zusatzpositionen Schirmmiete</h2>
+        <h2 class="section-title">Zusatzpositionen Fallschirmmiete</h2>
         {% if 'rental' not in collapsed_block_ids %}
         <table>
           <thead>
@@ -1285,7 +1285,7 @@
         {{ amount_summary_table(
           extra_rental_summary,
           'rental',
-          'Summe Zusatzpositionen – Schirmmiete'
+          'Summe Zusatzpositionen – Fallschirmmiete'
         ) }}
         {% endif %}
       </section>
@@ -1430,8 +1430,8 @@
         <div class="panel">
           <div class="panel-title">Detailüberblick: Zusatzgebühren</div>
           <div class="metric-list">
-            <div class="metric-row"><div class="metric-label">Schirmmiete-Positionen</div><div class="metric-value">{{ extra_rental_items|length }}</div></div>
-            <div class="metric-row"><div class="metric-label">Schirmmiete Brutto</div><div class="metric-value">{{ "{:,.2f}".format(extra_rental_sum_gross).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</div></div>
+            <div class="metric-row"><div class="metric-label">Fallschirmmiete-Positionen</div><div class="metric-value">{{ extra_rental_count }}</div></div>
+            <div class="metric-row"><div class="metric-label">Fallschirmmiete Brutto</div><div class="metric-value">{{ "{:,.2f}".format(extra_rental_sum_gross).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</div></div>
             <div class="metric-row"><div class="metric-label">Orga-Positionen</div><div class="metric-value">{{ extra_orga_items|length }}</div></div>
             <div class="metric-row"><div class="metric-label">Orga-Gebühr Brutto</div><div class="metric-value">{{ "{:,.2f}".format(extra_orga_sum_gross).replace(',', 'X').replace('.', ',').replace('X', '.') }} €</div></div>
           </div>

@@ -18,20 +18,21 @@ from statistics_pdf_helpers import (
 ALL_TRAINING_KEYS = (
     "ek1", "ek2", "ergaenz", "gk6", "normal",
     "aff1_regular", "aff2_regular", "aff1_repeat", "aff2_repeat",
-    "aff1_single", "aff2_single", "aff_both", "aff1_legacy",
+    "aff1_single", "aff2_single", "aff_both",
     "ek2_south", "normal_south",
 )
 CLASSIC_KEYS = ("ek1", "ek2", "ergaenz", "gk6", "ek2_south")
 AFF_KEYS = (
     "aff1_regular", "aff2_regular", "aff1_repeat", "aff2_repeat",
-    "aff1_single", "aff2_single", "aff_both", "aff1_legacy",
+    "aff1_single", "aff2_single", "aff_both",
 )
 REPEAT_KEYS = ("aff1_repeat", "aff2_repeat", "aff_both")
 SINGLE_KEYS = ("aff1_single", "aff2_single")
 NORMAL_KEYS = ("normal", "normal_south")
-AFF1_KEYS = ("aff1_regular", "aff1_repeat", "aff1_single", "aff1_legacy")
+AFF1_KEYS = ("aff1_regular", "aff1_repeat", "aff1_single")
 AFF2_KEYS = ("aff2_regular", "aff2_repeat", "aff2_single", "aff_both")
-ALL_COMPLETED_KEYS = ALL_TRAINING_KEYS + ("verein",)
+# Der rohe Alias bleibt nur in der ungefilterten Baseline als ungültiger Testdatensatz.
+ALL_COMPLETED_KEYS = ALL_TRAINING_KEYS + ("aff1_legacy", "verein")
 
 
 @pytest.fixture()
@@ -82,7 +83,7 @@ def training_app(tmp_path, monkeypatch):
         for code, sort_order in (
             ("Verein", 10), ("Schüler", 30), ("Schüler Ek 1", 31),
             ("Schüler Ek 2", 32), ("Schüler Ergänz 4", 33), ("Schüler GK 6", 34),
-            ("SCHUELER-AFF-1", 35), ("SCHUELER-AFF-2", 36),
+            ("Schueler-Aff-1", 35), ("Schueler-Aff-2", 36),
         ):
             db.session.add(StatusDefinition(
                 code=code, label=code, sort_order=sort_order,
@@ -266,16 +267,24 @@ def test_training_group_filters(training_app, token, keys):
         ("Schüler Ergänz 4", ("ergaenz",)),
         ("Schüler GK 6", ("gk6",)),
         ("Schueler-Aff-1", AFF1_KEYS),
-        ("SCHUELER-AFF-1", AFF1_KEYS),
-        ("SCHUELER_AFF_1", AFF1_KEYS),
         ("Schueler-Aff-2", AFF2_KEYS),
-        ("SCHUELER-AFF-2", AFF2_KEYS),
     ],
 )
-def test_individual_and_historical_status_filters(training_app, token, keys):
+def test_individual_status_filters(training_app, token, keys):
     app, fixture = training_app
     context = _context(app, [("status_code", token)])
     _assert_entries(context, fixture, keys)
+
+
+@pytest.mark.parametrize(
+    "token", ["SCHUELER-AFF-1", "SCHUELER_AFF_1", "SCHUELER-AFF-2", "Alter-Status"]
+)
+def test_historical_status_filters_return_no_entries(training_app, token):
+    app, fixture = training_app
+    context = _context(app, [("status_code", token)])
+    _assert_entries(context, fixture, ())
+    assert context["training_mode"] is True
+    assert context["total_loads"] == 0
 
 
 def test_overlapping_status_selection_never_double_counts(training_app):
@@ -321,7 +330,7 @@ def test_date_airfield_and_person_filters_remain_and_combined(training_app):
 
     alice_keys = (
         "aff1_regular", "aff2_regular", "aff1_repeat",
-        "aff1_single", "aff_both", "aff1_legacy",
+        "aff1_single", "aff_both",
     )
     _assert_entries(
         _context(app, base_args + [("person_id", str(fixture["alice_id"]))]),
@@ -416,8 +425,8 @@ def test_status_options_are_canonical_and_complete(training_app):
     assert labels["Schüler Ek 2"] == "EK2"
     assert labels["Schüler Ergänz 4"] == "Ergänz4"
     assert labels["Schüler GK 6"] == "GK6"
-    assert labels["Schueler-Aff-1"] == "AFF-1"
-    assert labels["Schueler-Aff-2"] == "AFF-2"
+    assert labels["Schueler-Aff-1"] == "Schüler-AFF-1"
+    assert labels["Schueler-Aff-2"] == "Schüler-AFF-2"
 
     html = _admin_client(app).get("/loads/statistics").get_data(as_text=True)
     for label in (
@@ -464,7 +473,7 @@ def test_html_pdf_csv_xlsx_share_same_entries_and_order(training_app, monkeypatc
     html_context = captured["statistics/index.html"]
     _assert_entries(html_context, fixture, ALL_TRAINING_KEYS)
     expected_ids = _jump_ids(html_context)
-    assert len(expected_ids) == 15
+    assert len(expected_ids) == len(ALL_TRAINING_KEYS)
     assert html_context["gross_sum_jumps"] == Decimal("120.00")
     html_text = html_response.get_data(as_text=True)
     assert 'id="trainingInvoiceTable"' in html_text

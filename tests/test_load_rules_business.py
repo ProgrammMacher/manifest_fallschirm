@@ -213,8 +213,8 @@ def test_complete_load_validation_orchestrates_strict_aff_assignment():
     entries = [
         RuleSeat(1, 10, "Schueler-Aff-1"),
         RuleSeat(2, 11, "Schueler-Aff-1"),
-        RuleSeat(3, 12, "AFF-Lehrer"),
-        RuleSeat(4, 12, "AFF-Lehrer"),
+        RuleSeat(3, 12, "Aff-Lehrer"),
+        RuleSeat(4, 12, "Aff-Lehrer"),
     ]
 
     legacy_result = validate_complete_load(entries, 4)
@@ -400,7 +400,7 @@ def test_business_rules_delegate_tandem_counts_and_preserve_messages():
         (
             [(1, "TD", 3000)],
             [
-                "TD/TD-Vereins-Schirm ohne Tandemgast ist nicht erlaubt.",
+                "TD ohne Tandemgast ist nicht erlaubt.",
                 "Anzahl TD (1) entspricht nicht Anzahl Tandemgäste (0).",
             ],
         ),
@@ -416,7 +416,7 @@ def test_business_rules_delegate_tandem_counts_and_preserve_messages():
             [(1, "Video", 3000)],
             [
                 "Status Video ist nur zusammen mit mindestens einem G-TD-Video erlaubt.",
-                "Status Video ist nur zusammen mit mindestens einem TD/TD-Vereins-Schirm erlaubt.",
+                "Status Video ist nur zusammen mit mindestens einem TD erlaubt.",
             ],
         ),
     ]
@@ -430,7 +430,7 @@ def test_business_rules_delegate_tandem_counts_and_preserve_messages():
 def test_complete_load_validation_reports_aff_quantity_violations():
     cases = [
         (
-            [RuleSeat(1, 10, "AFF-Lehrer")],
+            [RuleSeat(1, 10, "Aff-Lehrer")],
             "aff_teacher_without_aff_student",
             (),
         ),
@@ -442,7 +442,7 @@ def test_complete_load_validation_reports_aff_quantity_violations():
         (
             [
                 RuleSeat(1, 10, "Schueler-Aff-2"),
-                RuleSeat(2, 11, "AFF-Lehrer"),
+                RuleSeat(2, 11, "Aff-Lehrer"),
             ],
             "aff2_missing_teachers",
             (),
@@ -450,8 +450,8 @@ def test_complete_load_validation_reports_aff_quantity_violations():
         (
             [
                 RuleSeat(1, 10, "Schueler-Aff-1"),
-                RuleSeat(2, 11, "AFF-Lehrer"),
-                RuleSeat(3, 12, "AFF-Lehrer"),
+                RuleSeat(2, 11, "Aff-Lehrer"),
+                RuleSeat(3, 12, "Aff-Lehrer"),
             ],
             "aff1_extra_teacher",
             (),
@@ -459,9 +459,9 @@ def test_complete_load_validation_reports_aff_quantity_violations():
         (
             [
                 RuleSeat(1, 10, "Schueler-Aff-2"),
-                RuleSeat(2, 11, "AFF-Lehrer"),
-                RuleSeat(3, 12, "AFF-Lehrer"),
-                RuleSeat(4, 13, "AFF-Lehrer"),
+                RuleSeat(2, 11, "Aff-Lehrer"),
+                RuleSeat(3, 12, "Aff-Lehrer"),
+                RuleSeat(4, 13, "Aff-Lehrer"),
             ],
             "aff_teachers_excess",
             (("required", "2"), ("actual", "3")),
@@ -476,14 +476,14 @@ def test_complete_load_validation_reports_aff_quantity_violations():
         )
 
     valid_aff1 = validate_complete_load(
-        [RuleSeat(1, 10, "Schueler-Aff-1"), RuleSeat(2, 11, "AFF-Lehrer")],
+        [RuleSeat(1, 10, "Schueler-Aff-1"), RuleSeat(2, 11, "Aff-Lehrer")],
         4,
     )
     valid_aff2 = validate_complete_load(
         [
             RuleSeat(1, 10, "Schueler-Aff-2"),
-            RuleSeat(2, 11, "AFF-Lehrer"),
-            RuleSeat(3, 12, "AFF-Lehrer"),
+            RuleSeat(2, 11, "Aff-Lehrer"),
+            RuleSeat(3, 12, "Aff-Lehrer"),
         ],
         4,
     )
@@ -500,7 +500,7 @@ def test_business_rules_delegate_aff_quantities_and_preserve_messages():
     load = SimpleNamespace(aircraft=SimpleNamespace(seats=4))
     cases = [
         (
-            [(1, "AFF-Lehrer", 3000)],
+            [(1, "Aff-Lehrer", 3000)],
             ["AFF-Lehrer erfordert mindestens einen AFF-Schüler (Schüler-AFF-1/2)."],
         ),
         (
@@ -508,23 +508,23 @@ def test_business_rules_delegate_aff_quantities_and_preserve_messages():
             ["Zu wenige AFF-Lehrer: benötigt 1, vorhanden 0."],
         ),
         (
-            [(1, "Schueler-Aff-2", 3000), (2, "AFF-Lehrer", 3000)],
+            [(1, "Schueler-Aff-2", 3000), (2, "Aff-Lehrer", 3000)],
             ["Schüler-AFF-2-Lehrer erfordert zwei AFF-Lehrer."],
         ),
         (
             [
                 (1, "Schueler-Aff-1", 3000),
-                (2, "AFF-Lehrer", 3000),
-                (3, "AFF-Lehrer", 3000),
+                (2, "Aff-Lehrer", 3000),
+                (3, "Aff-Lehrer", 3000),
             ],
             ["Schüler-AFF-1-Lehrer erfordert genau einen AFF-Lehrer."],
         ),
         (
             [
                 (1, "Schueler-Aff-2", 3000),
-                (2, "AFF-Lehrer", 3000),
-                (3, "AFF-Lehrer", 3000),
-                (4, "AFF-Lehrer", 3000),
+                (2, "Aff-Lehrer", 3000),
+                (3, "Aff-Lehrer", 3000),
+                (4, "Aff-Lehrer", 3000),
             ],
             ["Zu viele AFF-Lehrer: benötigt 2, vorhanden 3."],
         ),
@@ -621,7 +621,7 @@ def test_validator_assigns_visual_targets_for_every_rule_code():
         ),
         (
             "aff_teacher_without_aff_student", 4, True,
-            [RuleSeat(1, 101, "AFF-Lehrer")],
+            [RuleSeat(1, 101, "Aff-Lehrer")],
             (1,),
         ),
         ("aff2_missing_teachers", 4, True, [RuleSeat(1, 101, "Schueler-Aff-2")], (1,)),
@@ -630,7 +630,7 @@ def test_validator_assigns_visual_targets_for_every_rule_code():
             "aff1_extra_teacher", 4, True,
             [
                 RuleSeat(1, 101, "Schueler-Aff-1"),
-                RuleSeat(2, 102, "AFF-Lehrer"), RuleSeat(3, 103, "AFF-Lehrer"),
+                RuleSeat(2, 102, "Aff-Lehrer"), RuleSeat(3, 103, "Aff-Lehrer"),
             ],
             (2, 3),
         ),
@@ -638,8 +638,8 @@ def test_validator_assigns_visual_targets_for_every_rule_code():
             "aff_teachers_excess", 4, True,
             [
                 RuleSeat(1, 101, "Schueler-Aff-2"),
-                RuleSeat(2, 102, "AFF-Lehrer"), RuleSeat(3, 103, "AFF-Lehrer"),
-                RuleSeat(4, 104, "AFF-Lehrer"),
+                RuleSeat(2, 102, "Aff-Lehrer"), RuleSeat(3, 103, "Aff-Lehrer"),
+                RuleSeat(4, 104, "Aff-Lehrer"),
             ],
             (2, 3, 4),
         ),
@@ -648,7 +648,7 @@ def test_validator_assigns_visual_targets_for_every_rule_code():
             [
                 RuleSeat(1, 101, "Schueler-Aff-1"),
                 RuleSeat(2, 102, "Schueler-Aff-1"),
-                RuleSeat(3, 109, "AFF-Lehrer"), RuleSeat(4, 109, "AFF-Lehrer"),
+                RuleSeat(3, 109, "Aff-Lehrer"), RuleSeat(4, 109, "Aff-Lehrer"),
             ],
             (1, 2, 3, 4),
         ),
@@ -757,9 +757,9 @@ def test_display_uses_same_alternative_tandem_assignment():
 
 def test_aff_blocks_use_exact_student_levels_and_distinct_seats():
     entries = [
-        RuleSeat(1, 1, "Schueler-AFF-2"), RuleSeat(2, 2, "AFF-Lehrer"),
-        RuleSeat(3, 3, "Schueler-AFF-1"), RuleSeat(4, 4, "AFF-Lehrer"),
-        RuleSeat(5, 5, "AFF-Lehrer"), RuleSeat(6, 6, "Lehrer"),
+        RuleSeat(1, 1, "Schueler-Aff-2"), RuleSeat(2, 2, "Aff-Lehrer"),
+        RuleSeat(3, 3, "Schueler-Aff-1"), RuleSeat(4, 4, "Aff-Lehrer"),
+        RuleSeat(5, 5, "Aff-Lehrer"), RuleSeat(6, 6, "Lehrer"),
     ]
     blocks = assign_aff_blocks(entries)
     assert blocks is not None
@@ -768,8 +768,8 @@ def test_aff_blocks_use_exact_student_levels_and_distinct_seats():
 
 def test_aff_teacher_cannot_be_assigned_to_multiple_students():
     entries = [
-        RuleSeat(1, 1, "Schueler-Aff-1"), RuleSeat(2, 9, "AFF-Lehrer"),
-        RuleSeat(3, 2, "Schueler-Aff-1"), RuleSeat(4, 9, "AFF-Lehrer"),
+        RuleSeat(1, 1, "Schueler-Aff-1"), RuleSeat(2, 9, "Aff-Lehrer"),
+        RuleSeat(3, 2, "Schueler-Aff-1"), RuleSeat(4, 9, "Aff-Lehrer"),
     ]
     assert assign_aff_blocks(entries, complete=True) is None
 
@@ -871,8 +871,8 @@ def test_instruction_service_preserves_warning_colors_and_singles():
 
 
 def test_aff_two_teachers_must_be_distinct_people():
-    entries = [RuleSeat(1, 1, "Schueler-Aff-2"), RuleSeat(2, 9, "AFF-Lehrer"),
-               RuleSeat(3, 9, "AFF-Lehrer")]
+    entries = [RuleSeat(1, 1, "Schueler-Aff-2"), RuleSeat(2, 9, "Aff-Lehrer"),
+               RuleSeat(3, 9, "Aff-Lehrer")]
     assert assign_aff_blocks(entries, complete=True) is None
 
 
@@ -880,8 +880,8 @@ def test_aff_display_does_not_mix_normal_teachers_and_students():
     from types import SimpleNamespace
     from app.services.tandem_block_service import build_tandem_blocks
 
-    definitions = [(1, "Schueler-Aff-2"), (2, "Lehrer"), (3, "AFF-Lehrer"),
-                   (4, "Schüler"), (5, "AFF-Lehrer")]
+    definitions = [(1, "Schueler-Aff-2"), (2, "Lehrer"), (3, "Aff-Lehrer"),
+                   (4, "Schüler"), (5, "Aff-Lehrer")]
     entries = [
         SimpleNamespace(id=seat, seat=seat, person_id=seat, status_code=status)
         for seat, status in definitions

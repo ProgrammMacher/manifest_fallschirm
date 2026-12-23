@@ -7,34 +7,29 @@ from functools import lru_cache
 from itertools import combinations
 from typing import Optional, Sequence
 
-from app.helpers.status_code import normalize_status_code
+from app.helpers.status_code import (
+    classify_status_code,
+    normalize_status_code,
+    status_group_codes,
+)
 
 
 TEACHER_STATUS = "Lehrer"
-STUDENT_STATUSES = frozenset(
-    {"Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler Ergänz 4", "Schüler GK 6"}
-)
+STUDENT_STATUSES = status_group_codes("instruction_student")
 MAX_EXTRA_SEATS_PER_LOAD = 4
 MAX_INSTRUCTION_SEAT_DISTANCE = 3
 
 
 def _is_aff_teacher_status(code: str) -> bool:
-    return (code or "").strip().upper() == "AFF-LEHRER"
+    return "aff_teacher" in classify_status_code(code).groups
 
 
 def _aff_student_level(code: str) -> int:
-    raw = (code or "").strip().upper().replace("Ü", "UE")
-    compact = (
-        raw
-        .replace("_", "")
-        .replace("-", "")
-        .replace(" ", "")
-        .replace(".", "")
-    )
-    if "SCHUELERAFF2" in compact:
-        return 2
-    if "SCHUELERAFF1" in compact:
+    groups = classify_status_code(code).groups
+    if "aff_student_1" in groups:
         return 1
+    if "aff_student_2" in groups:
+        return 2
     return 0
 
 
@@ -210,8 +205,8 @@ def _validate_filler_rules(
             )
 
         allowed_block_statuses = {
-            "G-TD", "G-TD-Video", "TD", "TD-Vereins-Schirm", "Video",
-            "Videomann", "Lehrer", "Schüler", "Schüler Ek 1", "Schüler Ek 2",
+            "G-TD", "G-TD-Video", "TD", "Video",
+            "Lehrer", "Schüler", "Schüler Ek 1", "Schüler Ek 2",
             "Schüler Ergänz 4", "Schüler GK 6",
         }
         incompatible_entries = [
@@ -253,7 +248,7 @@ def _validate_filler_rules(
             )
         )
     allowed_statuses = {
-        "G-TD", "G-TD-Video", "TD", "TD-Vereins-Schirm", "Video",
+        "G-TD", "G-TD-Video", "TD", "Video",
         "Aff-Lehrer", "Schueler-Aff-1", "Schueler-Aff-2", "Mitflieger",
         "Auffüller Verein", "Auffüller Gast", "Auffüller Partner-Verein",
     } | STUDENT_STATUSES | {TEACHER_STATUS}
@@ -396,33 +391,30 @@ def validate_complete_load(
 
     count_g_td = sum(entry.status == "G-TD" for entry in rule_entries)
     count_g_td_video = sum(entry.status == "G-TD-Video" for entry in rule_entries)
-    count_td = sum(
-        entry.status in ("TD", "TD-Vereins-Schirm")
-        for entry in rule_entries
-    )
-    count_video = sum(entry.status in ("Video", "Videomann") for entry in rule_entries)
+    count_td = sum(entry.status == "TD" for entry in rule_entries)
+    count_video = sum(entry.status == "Video" for entry in rule_entries)
     tandem_role_entries = tuple(
         entry
         for entry in rule_entries
         if entry.status in {
-            "G-TD", "G-TD-Video", "TD", "TD-Vereins-Schirm",
-            "Video", "Videomann",
+            "G-TD", "G-TD-Video", "TD",
+            "Video",
         }
     )
     tandem_video_entries = tuple(
         entry for entry in rule_entries
-        if entry.status in ("G-TD-Video", "Video", "Videomann")
+        if entry.status in ("G-TD-Video", "Video")
     )
     video_guest_entries = tuple(
         entry for entry in rule_entries if entry.status == "G-TD-Video"
     )
     video_entries = tuple(
         entry for entry in rule_entries
-        if entry.status in ("Video", "Videomann")
+        if entry.status == "Video"
     )
     tandem_pilot_entries = tuple(
         entry for entry in rule_entries
-        if entry.status in ("TD", "TD-Vereins-Schirm")
+        if entry.status == "TD"
     )
     total_tandem_guests = count_g_td + count_g_td_video
     has_tandem_block = total_tandem_guests > 0 and count_td > 0
@@ -620,7 +612,7 @@ def assign_tandem_blocks(
         ((entry, status) for entry, status in normalized if status in {"G-TD", "G-TD-Video"}),
         key=lambda item: (item[1] != "G-TD-Video", item[0].seat),
     )
-    pilots = sorted((entry for entry, status in normalized if status in {"TD", "TD-Vereins-Schirm"}), key=lambda entry: entry.seat)
+    pilots = sorted((entry for entry, status in normalized if status == "TD"), key=lambda entry: entry.seat)
     videos = sorted((entry for entry, status in normalized if status == "Video"), key=lambda entry: entry.seat)
     if complete and (
         len(pilots) != len(guests)
@@ -751,7 +743,7 @@ def assign_instruction_blocks(entries: Sequence[RuleSeat]) -> InstructionAssignm
     entries = tuple(entry for entry in entries if not entry.is_special_status)
     teachers = [
         entry for entry in entries
-        if entry.status.strip().upper() == TEACHER_STATUS.upper()
+        if entry.status.strip() == TEACHER_STATUS
     ]
     students = [
         entry for entry in entries

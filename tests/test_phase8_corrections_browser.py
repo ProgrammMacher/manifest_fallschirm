@@ -3,7 +3,7 @@
 Der Harness verwendet ausschließlich temporäre HTML-/JS-Dateien und kontrollierte
 Fetch-Antworten. Es wird keine Anwendungs- oder Entwicklungsdatenbank geöffnet.
 """
-from html import unescape
+from html import escape, unescape
 import json
 import os
 from pathlib import Path
@@ -21,6 +21,20 @@ ROOT = Path(__file__).resolve().parents[1]
 CHROME = chrome_isolation.CHROME_EXECUTABLE
 TEST_LOAD_ID = "900002"
 TEST_PRICING_MODEL_ID = "900003"
+
+
+def _status_registry_html() -> str:
+    from app.helpers.status_code import DISPLAY_LABELS, OFFICIAL_STATUS_CODES, get_status_groups
+
+    def attr(value) -> str:
+        return escape(json.dumps(value, ensure_ascii=False), quote=True)
+
+    return (
+        "<div id='status-registry-config' "
+        f"data-official-status-codes='{attr(list(OFFICIAL_STATUS_CODES))}' "
+        f"data-status-groups='{attr(get_status_groups())}' "
+        f"data-display-labels='{attr(DISPLAY_LABELS)}' hidden></div>"
+    )
 
 
 def _chrome_path() -> Path:
@@ -82,7 +96,8 @@ def phase8_browser_results(tmp_path_factory):
     )
     page = root / "index.html"
     page.write_text(
-        (ROOT / "tests" / "phase8_corrections_browser.html").read_text(encoding="utf-8"),
+        _status_registry_html()
+        + (ROOT / "tests" / "phase8_corrections_browser.html").read_text(encoding="utf-8"),
         encoding="utf-8",
     )
     result = subprocess.run(

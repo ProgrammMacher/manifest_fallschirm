@@ -6,6 +6,7 @@
 (async () => {
   "use strict";
   const blockAlgorithms = await import("./load_block_algorithms.js");
+  blockAlgorithms.configureStatusGroupsFromDocument();
   const TANDEM_PALETTE_SIZE = 10;
   // ✅ Konsistent zum Backend: 5 Gelbtöne rotierend für Instruction-Blöcke
   const INSTRUCTION_PALETTE_SIZE = 5;

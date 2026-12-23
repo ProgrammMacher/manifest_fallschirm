@@ -6,7 +6,10 @@ from typing import Optional
 from sqlalchemy import event
 
 from app import db, now_local
-from app.helpers.status_code import normalize_status_code
+from app.helpers.status_code import (
+    normalize_status_code,
+    status_code_write_error,
+)
 
 
 class LoadEntry(db.Model):
@@ -129,15 +132,22 @@ class LoadEntry(db.Model):
 
 
 # ---------------------------------------------------------
-# Automatische Normalisierung: vor Insert/Update
+# Validierung vor Insert/Update; technische Sonderstatus bleiben ausgenommen.
 # ---------------------------------------------------------
+def _validate_status_code(target: LoadEntry) -> None:
+    if target.pricing_special_status_id is not None or target.pricing_special_status is not None:
+        return
+    write_error = status_code_write_error(target.status_code)
+    if write_error:
+        raise ValueError(write_error)
+    target.status_code = normalize_status_code(target.status_code)
+
+
 @event.listens_for(LoadEntry, "before_insert")
-def _normalize_status_before_insert(mapper, connection, target: LoadEntry):
-    if target.pricing_special_status_id is None and target.pricing_special_status is None:
-        target.status_code = normalize_status_code(target.status_code)
+def _validate_status_before_insert(mapper, connection, target: LoadEntry):
+    _validate_status_code(target)
 
 
 @event.listens_for(LoadEntry, "before_update")
-def _normalize_status_before_update(mapper, connection, target: LoadEntry):
-    if target.pricing_special_status_id is None and target.pricing_special_status is None:
-        target.status_code = normalize_status_code(target.status_code)
+def _validate_status_before_update(mapper, connection, target: LoadEntry):
+    _validate_status_code(target)

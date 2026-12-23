@@ -16,6 +16,7 @@ from app.models.billing_config import (
 from app.models.flugplatz import Flugplatz
 from app.models.status_definition import StatusDefinition
 from app.models.course import Course, CoursePrice
+from app.helpers.status_code import normalize_status_code, status_code_write_error
 
 
 _SEED_PERIOD_NAME = "Standardpreisliste ab 01.08.2026"
@@ -119,19 +120,18 @@ _STATUS_DEFINITIONS = (
     ("Schüler Ek 2", "Sprungschüler Kurs 2", 32, "0.00"),
     ("Schüler GK 6", "Sprungschüler Kurs 6", 33, "0.00"),
     ("G-TD", "Tandemgast", 40, "19.00"),
-    ("AFF-LEHRER", "AFF-Lehrer", 41, "19.00"),
+    ("Aff-Lehrer", "AFF-Lehrer", 41, "19.00"),
     ("G-TD-Video", "Tandemgast (Video)", 50, "19.00"),
     ("TD", "Tandemmaster", 60, "19.00"),
-    ("SCHUELER-AFF-2", "Schüler-AFF-2-Lehrer", 61, "19.00"),
-    ("TD-Vereins-Schirm", "Tandemmaster (Vereins-Schirm)", 61, "19.00"),
-    ("SCHUELER-AFF-1", "Schüler-AFF-1-Lehrer", 62, "19.00"),
-    ("Video", "Videomann", 70, "19.00"),
+    ("Schueler-Aff-2", "Schüler-AFF-2", 61, "19.00"),
+    ("Schueler-Aff-1", "Schüler-AFF-1", 62, "19.00"),
+    ("Video", "Video", 70, "19.00"),
     ("Mitflieger", "Mitflieger", 80, "19.00"),
     ("Auffüller Verein", "Auffüller Verein", 85, "7.00"),
     ("Auffüller Gast", "Auffüller Gast", 86, "7.00"),
-    ("Miete Gast", "Miete Fallschirm Gast", 100, "7.00"),
-    ("Miete Tandemmaster", "Miete Fallschirm Tandemmaster", 100, "19.00"),
-    ("Miete Verein", "Miete Fallschirm Verein", 100, "7.00"),
+    ("Miete Gast", "Fallschirmmiete Gast", 100, "7.00"),
+    ("Miete Tandemmaster", "Fallschirmmiete Tandemmaster", 100, "19.00"),
+    ("Miete Verein", "Fallschirmmiete Verein", 100, "7.00"),
     ("Orga", "Organisationspauschale", 100, "7.00"),
     # --- Ausbildungskurse (Phase 1) ---
     # Schüler Ergänz 4: zwischen Ek 2 (32) und GK 6 (33) einsortiert.
@@ -189,18 +189,6 @@ _PRICES = (
     ("Schueler-Aff-2", 3000, "210.00", "gross"),
     ("Schueler-Aff-2", 3500, "210.00", "gross"),
     ("Schueler-Aff-2", 4000, "210.00", "gross"),
-    ("Schueler_Ek1", 1500, "0.00", "gross"),
-    ("Schueler_Ek1", 3000, "0.00", "gross"),
-    ("Schueler_Ek1", 3500, "0.00", "gross"),
-    ("Schueler_Ek1", 4000, "0.00", "gross"),
-    ("Schueler_Ek2", 1500, "0.00", "gross"),
-    ("Schueler_Ek2", 3000, "0.00", "gross"),
-    ("Schueler_Ek2", 3500, "0.00", "gross"),
-    ("Schueler_Ek2", 4000, "0.00", "gross"),
-    ("Schueler_Gk6", 1500, "0.00", "gross"),
-    ("Schueler_Gk6", 3000, "0.00", "gross"),
-    ("Schueler_Gk6", 3500, "0.00", "gross"),
-    ("Schueler_Gk6", 4000, "0.00", "gross"),
     ("Schüler", 1500, "59.00", "gross"),
     ("Schüler", 3000, "79.00", "gross"),
     ("Schüler", 3500, "84.00", "gross"),
@@ -221,10 +209,6 @@ _PRICES = (
     ("TD", 3000, "-89.25", "net"),
     ("TD", 3500, "-89.25", "net"),
     ("TD", 4000, "-89.25", "net"),
-    ("TD-Vereins-Schirm", 1500, "-59.25", "net"),
-    ("TD-Vereins-Schirm", 3000, "-59.25", "net"),
-    ("TD-Vereins-Schirm", 3500, "-59.25", "net"),
-    ("TD-Vereins-Schirm", 4000, "-59.25", "net"),
     ("Verein", 1500, "22.00", "gross"),
     ("Verein", 3000, "32.00", "gross"),
     ("Verein", 3500, "34.50", "gross"),
@@ -246,15 +230,11 @@ _PRICES = (
     ("Partner-Verein", 600, "14.00", "gross"),
     ("Schueler-Aff-1", 600, "0.00", "gross"),
     ("Schueler-Aff-2", 600, "0.00", "gross"),
-    ("Schueler_Ek1", 600, "0.00", "gross"),
-    ("Schueler_Ek2", 600, "0.00", "gross"),
-    ("Schueler_Gk6", 600, "0.00", "gross"),
     ("Schüler", 600, "39.00", "gross"),
     ("Schüler Ek 1", 600, "0.00", "gross"),
     ("Schüler Ek 2", 600, "0.00", "gross"),
     ("Schüler GK 6", 600, "0.00", "gross"),
     ("TD", 600, "-49.25", "net"),
-    ("TD-Vereins-Schirm", 600, "-39.25", "net"),
     ("Verein", 600, "14.00", "gross"),
     ("Video", 600, "-25.00", "net"),
     # --- 6000 m (nur für ausgewählte Status; Schüler/Lehrer bleiben "nicht zulässig") ---
@@ -267,7 +247,6 @@ _PRICES = (
     ("Mitflieger", 6000, "80.00", "gross"),
     ("Partner-Verein", 6000, "50.00", "gross"),
     ("TD", 6000, "-120.00", "net"),
-    ("TD-Vereins-Schirm", 6000, "-90.00", "net"),
     ("Verein", 6000, "50.00", "gross"),
     ("Video", 6000, "-60.00", "net"),
     # --- 7500 m (nur für ausgewählte Status; Schüler/Lehrer bleiben "nicht zulässig") ---
@@ -280,7 +259,6 @@ _PRICES = (
     ("Mitflieger", 7500, "100.00", "gross"),
     ("Partner-Verein", 7500, "70.00", "gross"),
     ("TD", 7500, "-150.00", "net"),
-    ("TD-Vereins-Schirm", 7500, "-110.00", "net"),
     ("Verein", 7500, "70.00", "gross"),
     ("Video", 7500, "-80.00", "net"),
     # --- Ausbildungskurse (Phase 1) ---
@@ -297,7 +275,7 @@ _ORGARULE_STATUSES = (
     "G-TD", "G-TD-Video", "Gast", "Lehrer", "Mitflieger", "Partner-Verein",
     "Schueler-Aff-1", "Schueler-Aff-2", "Schüler", "Schüler Ek 1", "Schüler Ek 2",
     "Schüler Ergänz 4", "Schüler GK 6",
-    "TD", "TD-Vereins-Schirm", "Verein", "Video",
+    "TD", "Verein", "Video",
 )
 
 
@@ -329,6 +307,12 @@ _COURSE_PRICES = (
 )
 
 
+def _validate_seed_status_code(code: str, context: str) -> None:
+    error = status_code_write_error(code)
+    if error:
+        raise ValueError(f"{context}: {error}")
+
+
 def seed_neutral_installation() -> bool:
     """Create allowlisted starter masters; never copy from an existing DB."""
     if (
@@ -339,6 +323,20 @@ def seed_neutral_installation() -> bool:
     ):
         return False
 
+    # Vor jedem Schreibzugriff: Bestands- und Seed-Codes strikt validieren.
+    for row in StatusDefinition.query.all():
+        _validate_seed_status_code(row.code, f"Statusdefinition ID {row.id}")
+    for code, _label, _sort_order, _vat_rate in _STATUS_DEFINITIONS:
+        _validate_seed_status_code(code, "Status-Seed")
+    for code, _height, _price, _basis in _PRICES:
+        _validate_seed_status_code(code, "Preis-Seed")
+    for code in _ORGARULE_STATUSES:
+        _validate_seed_status_code(code, "Orga-Seed")
+    for _code, _name, _jumps, student_status, _sort_order in _COURSES:
+        for code in str(student_status or "").split(","):
+            if code.strip():
+                _validate_seed_status_code(code, "Kurs-Seed")
+
     try:
         db.session.add_all(Flugplatz(**row) for row in _AIRFIELDS)
         db.session.add_all(Aircraft(**row) for row in _AIRCRAFT)
@@ -346,7 +344,7 @@ def seed_neutral_installation() -> bool:
         from app import now_local
         now = now_local().replace(tzinfo=None)
         active_codes = {
-            row.code
+            normalize_status_code(row.code)
             for row in StatusDefinition.query.filter_by(is_active=True).all()
             if row.valid_from <= now and (row.valid_to is None or row.valid_to >= now)
         }

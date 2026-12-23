@@ -1,34 +1,43 @@
 "use strict";
 
-const STUDENT_STATUSES = ["Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler Ergänz 4", "Schüler GK 6"];
-const TD_STATUSES = ["TD", "TD-Vereins-Schirm"];
-const VIDEO_STATUS_CODES = ["Video"];
-const AFF_TEACHER_STATUS = "Aff-Lehrer";
-const AFF_STUDENT_STATUSES = ["Schueler-Aff-1", "Schueler-Aff-2"];
+let STATUS_GROUPS = null;
+
+export function configureStatusGroups(groups) {
+  STATUS_GROUPS = groups;
+}
+
+export function configureStatusGroupsFromDocument() {
+  const cfg = document.getElementById("status-registry-config");
+  if (!cfg) throw new Error("Statusregistry-Konfiguration fehlt");
+  configureStatusGroups(JSON.parse(cfg.getAttribute("data-status-groups")));
+}
+
+function group(name) {
+  if (!STATUS_GROUPS) throw new Error("Statusgruppen wurden nicht konfiguriert");
+  return STATUS_GROUPS[name] || [];
+}
 
 function safeStr(value) {
   return String(value ?? "").trim();
 }
 
 function isAffTeacherStatus(code) {
-  return safeStr(code).toUpperCase() === AFF_TEACHER_STATUS.toUpperCase();
+  return group("aff_teacher").includes(safeStr(code));
 }
 
 function isAffStudentStatus(code) {
-  const status = safeStr(code).toUpperCase();
-  return AFF_STUDENT_STATUSES.some((officialCode) => officialCode.toUpperCase() === status);
+  return group("aff_student").includes(safeStr(code));
 }
 
 function isVideoStatus(code) {
-  const status = safeStr(code);
-  return VIDEO_STATUS_CODES.includes(status) || status === "Videomann";
+  return group("video").includes(safeStr(code));
 }
 
 export function computeTandemBlocks(entries) {
   entries = entries.filter((entry) => !entry.isSpecialStatus);
   const guestsVideo = entries.filter((e) => e.status === "G-TD-Video").sort((a, b) => a.seat - b.seat);
   const guests = entries.filter((e) => e.status === "G-TD").sort((a, b) => a.seat - b.seat);
-  const tds = entries.filter((e) => TD_STATUSES.includes(e.status)).sort((a, b) => a.seat - b.seat);
+  const tds = entries.filter((e) => group("tandem_pilot").includes(e.status)).sort((a, b) => a.seat - b.seat);
   const vids = entries.filter((e) => isVideoStatus(e.status)).sort((a, b) => a.seat - b.seat);
   const allGuests = [...guestsVideo, ...guests];
   const memo = new Map();
@@ -72,7 +81,7 @@ export function computeInstructionBlocks(entries, tandemSeats) {
     .filter((e) => safeStr(e.status) === "Lehrer" && !tandemSeats.has(e.seat))
     .sort((a, b) => a.seat - b.seat);
   const students = entries
-    .filter((e) => STUDENT_STATUSES.includes(safeStr(e.status)) && !tandemSeats.has(e.seat))
+    .filter((e) => group("instruction_student").includes(safeStr(e.status)) && !tandemSeats.has(e.seat))
     .sort((a, b) => a.seat - b.seat);
 
   const blocks = [];
@@ -83,7 +92,7 @@ export function computeInstructionBlocks(entries, tandemSeats) {
     .filter((e) => isAffTeacherStatus(e.status) && !tandemSeats.has(e.seat));
   const affTeacherOwner = Object.create(null);
   for (const student of affStudents) {
-    const level = safeStr(student.status).toUpperCase().includes("AFF-2") ? 2 : 1;
+    const level = group("aff_student_2").includes(safeStr(student.status)) ? 2 : 1;
     const candidates = affTeachers.slice()
       .sort((a, b) => Math.abs(a.seat - student.seat) - Math.abs(b.seat - student.seat) || a.seat - b.seat);
     const selected = [];

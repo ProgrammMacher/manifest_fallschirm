@@ -262,8 +262,8 @@
   </div>
   <div class="col-12 col-sm-6 col-md">
     <div class="card"><div class="card-body">
-      <div class="text-muted">Schirmmiete-Positionen</div>
-      <div class="fs-3 fw-bold">{{ gear_entries }}</div>
+      <div class="text-muted">Fallschirmmiete-Positionen</div>
+      <div class="fs-3 fw-bold">{{ extra_rental_count }}</div>
     </div></div>
   </div>
   <div class="col-12 col-sm-6 col-md">
@@ -288,7 +288,7 @@
               </div>
               {% if extra_rental_summary.count %}
               <div data-statistics-category="rental">
-                <div class="text-muted small">Schirmmiete</div>
+                <div class="text-muted small">Fallschirmmiete</div>
                 <div class="fw-semibold">{{ "{:,.2f}".format(extra_rental_sum_gross).replace(',','X').replace('.',',').replace('X','.') }} €</div>
                 {% if extra_rental_summary.positive_count and extra_rental_summary.negative_count %}
                 <div class="small text-nowrap">
@@ -953,7 +953,7 @@
         data-bs-toggle="collapse" data-bs-target="#statisticsBlockRentalContent"
         aria-expanded="{{ 'false' if 'rental' in collapsed_block_ids else 'true' }}"
         aria-controls="statisticsBlockRentalContent">
-      Zusatzpositionen – Schirmmiete
+      Zusatzpositionen – Fallschirmmiete
       <i class="bi bi-chevron-down statistics-block-arrow" aria-hidden="true"></i>
     </h5>
     <div id="statisticsBlockRentalContent" data-statistics-block="rental"
@@ -1019,7 +1019,7 @@
       </table>
     </div>
     {% else %}
-      <div class="text-muted">Keine Schirmmiete-Zusatzpositionen im aktuellen Filter.</div>
+      <div class="text-muted">Keine Fallschirmmiete-Zusatzpositionen im aktuellen Filter.</div>
     {% endif %}
     </div>{# Ende statisticsBlockRentalContent #}
   </div>

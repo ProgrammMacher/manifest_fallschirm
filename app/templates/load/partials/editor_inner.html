@@ -8,6 +8,7 @@
        data-aircraft-heights="{{ aircraft_heights|join(',') if aircraft_heights is defined else heights|join(',') }}"
        data-pricing-model-id="{{ load.pricing_model_id if load and load.pricing_model_id else '' }}"
        hidden></div>
+  {% include "load/partials/status_registry.html" %}
 
   <!-- ================= LOAD HEADER ================= -->
   <div class="mb-4 d-flex justify-content-between align-items-baseline">

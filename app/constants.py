@@ -2,68 +2,29 @@
 Zentrale Konstanten für Status-Codes, Validierung, etc.
 """
 
+from app.helpers.status_code import status_group_codes
+
 # ============================================================
-# Status-Kategorien (aus load.py + billing_service.py konsolidiert)
+# Status-Kategorien aus der zentralen Registry
 # ============================================================
 
-# Schüler-Status (inkl. AFF-Schüler)
-STUDENT_STATUSES = {
-    "Schüler",
-    "Schüler Ek 1",
-    "Schüler Ek 2",
-    "Schüler Ergänz 4",
-    "Schüler GK 6",
-    "Schueler-Aff-1",
-    "Schueler-Aff-2",
-}
-
-# Tandem-Gast-Status
-TANDEM_GUEST_STATUSES = {
-    "G-TD",
-    "G-TD-Video",
-    "Mitflieger",
-}
-
-# Status die keine Schirmmiete erlauben
-NO_RENT_STATUSES = STUDENT_STATUSES | TANDEM_GUEST_STATUSES
-
-# Tandemmaster
-TM_STATUSES = {
-    "TD",
-    "TD-Vereins-Schirm",
-}
-
-# Video-Personal
-VIDEO_STATUSES = {
-    "Video",
-}
+STUDENT_STATUSES = status_group_codes("student")
+TANDEM_GUEST_STATUSES = status_group_codes("tandem_guest")
+NO_RENT_STATUSES = status_group_codes("gear_rental_forbidden")
+TM_STATUSES = status_group_codes("tandem_pilot")
+VIDEO_STATUSES = status_group_codes("video")
 
 # Gäste
-GUEST_STATUSES = {
-    "Gast",
-    "Auffüller Gast",
-}
+GUEST_STATUSES = status_group_codes("guest")
 
 # Partner-Verein
-PARTNER_MEMBER_STATUSES = {
-    "Partner-Verein",
-    "Auffüller Partner-Verein",
-}
+PARTNER_MEMBER_STATUSES = status_group_codes("partner_member")
 
 # Vereinsmitglieder
-MEMBER_STATUSES = {
-    "Verein",
-    "Auffüller Verein",
-    "Lehrer",
-    "Aff-Lehrer",
-    "Lehrer Ek 1",
-    "Lehrer Ek 2",
-    "Lehrer GK 6",
-    "Auffüller Lehrer",
-}
+MEMBER_STATUSES = status_group_codes("member")
 
 # Kosten-relevante Status
-COST_STATUSES = STUDENT_STATUSES | TANDEM_GUEST_STATUSES | {"Schirmmiete", "Orga", "Miete"}
+COST_STATUSES = status_group_codes("cost_eligible")
 
 # ============================================================
 # Absprunghöhen (zentrale Single Source of Truth)
@@ -111,14 +72,7 @@ INVOICE_PAYMENT_STATES = {
 }
 
 # Lehrer-Status
-TEACHER_STATUSES = {
-    "Lehrer",
-    "Aff-Lehrer",
-    "Lehrer Ek 1",
-    "Lehrer Ek 2",
-    "Lehrer GK 6",
-    "Auffüller Lehrer",
-}
+TEACHER_STATUSES = status_group_codes("teacher")
 
 # Alle "echten" Statuses (nicht Besatzer/Gast)
 PERSON_STATUSES = (

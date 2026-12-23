@@ -240,7 +240,7 @@ def _acceptance_assert_standard_items(
     orga = Decimal(str(orga))
     items = list(invoice.items)
     jumps = [item for item in items if (item.description or "").startswith("Sprung")]
-    rents = [item for item in items if (item.description or "").startswith("Schirmmiete")]
+    rents = [item for item in items if (item.description or "").startswith("Fallschirmmiete")]
     orgas = [item for item in items if (item.description or "").startswith("Organisationspauschale")]
     assert len(jumps) == 1
     assert len(rents) == (1 if rent else 0)
@@ -248,7 +248,7 @@ def _acceptance_assert_standard_items(
     assert len(items) == 1 + len(rents) + len(orgas)
     _acceptance_assert_amount(jumps[0], jump_price, jump_vat)
     if rent:
-        _acceptance_assert_amount(rents[0], rent, Decimal("7.00"))
+        _acceptance_assert_amount(rents[0], rent, jump_vat)
     if orga:
         _acceptance_assert_amount(orgas[0], orga, orga_vat)
     assert sum((Decimal(str(item.amount)) for item in items), Decimal("0.00")) == Decimal(str(invoice.total_amount))
@@ -274,10 +274,15 @@ def test_acceptance_normal_invoice_chain(
     from app.services.billing_service import BillingService
 
     flags = {}
-    if status == "Schüler":
+    if status == "Verein":
+        flags["is_member"] = True
+    elif status == "Partner-Verein":
+        flags["is_partner_verein"] = True
+    elif status == "Schüler":
         flags["is_student"] = True
     elif status == "Lehrer":
         flags["is_teacher"] = True
+        flags["is_member"] = True
     person_id = _acceptance_person(acceptance_app, "Normal", status, **flags)
     load_id, entry_ids = _acceptance_load(
         acceptance_app, person_id, [{"status": status, "gear": True}],
@@ -337,13 +342,14 @@ def test_acceptance_normal_invoice_chain(
         assert Invoice.query.filter_by(person_id=person_id).count() == 1
 
 
-def test_acceptance_mixed_load_statuses_rent_and_single_orga(acceptance_app):
+def test_acceptance_mixed_statuses_share_member_rent_and_single_orga(acceptance_app):
     from app import db
     from app.models.invoice import Invoice
     from app.services.billing_service import BillingService
 
     person_id = _acceptance_person(
-        acceptance_app, "Gemischt", "Person", is_student=True, is_teacher=True,
+        acceptance_app, "Gemischt", "Person",
+        is_student=True, is_teacher=True, is_member=True,
     )
     statuses = ("Verein", "Gast", "Partner-Verein", "Schüler", "Lehrer")
     _load_id, entry_ids = _acceptance_load(
@@ -354,27 +360,31 @@ def test_acceptance_mixed_load_statuses_rent_and_single_orga(acceptance_app):
     with acceptance_app.app_context():
         invoice = db.session.get(Invoice, invoice_id)
         jumps = [item for item in invoice.items if (item.description or "").startswith("Sprung")]
-        rents = [item for item in invoice.items if (item.description or "").startswith("Schirmmiete")]
+        rents = [item for item in invoice.items if (item.description or "").startswith("Fallschirmmiete")]
         orgas = [item for item in invoice.items if (item.description or "").startswith("Organisationspauschale")]
         assert len(jumps) == 5
         assert sum((Decimal(str(item.amount)) for item in jumps), Decimal("0.00")) == Decimal("400.00")
-        assert len(rents) == 3
-        assert sum((Decimal(str(item.amount)) for item in rents), Decimal("0.00")) == Decimal("52.00")
-        assert any("Schirmmiete Verein" in item.description and "2 × 10,00" in item.description for item in rents)
-        assert any("Schirmmiete Gast" in item.description for item in rents)
-        assert any("Schirmmiete Partner-Verein" in item.description for item in rents)
+        assert len(rents) == 2
+        assert sum((Decimal(str(item.amount)) for item in rents), Decimal("0.00")) == Decimal("30.00")
+        rents_by_vat = {Decimal(str(item.vat_rate)): item for item in rents}
+        assert set(rents_by_vat) == {Decimal("7.00"), Decimal("19.00")}
+        _acceptance_assert_amount(rents_by_vat[Decimal("7.00")], Decimal("10.00"), Decimal("7.00"))
+        _acceptance_assert_amount(rents_by_vat[Decimal("19.00")], Decimal("20.00"), Decimal("19.00"))
+        assert "1 × 10,00" in rents_by_vat[Decimal("7.00")].description
+        assert "2 × 10,00" in rents_by_vat[Decimal("19.00")].description
+        assert all("Fallschirmmiete Verein" in item.description for item in rents)
         assert len(orgas) == 1
         _acceptance_assert_amount(orgas[0], Decimal("5.00"), Decimal("19.00"))
-        assert len(invoice.items) == 9
-        assert Decimal(str(invoice.total_amount)) == Decimal("457.00")
+        assert len(invoice.items) == 8
+        assert Decimal(str(invoice.total_amount)) == Decimal("435.00")
 
     client = _acceptance_client(acceptance_app)
     _acceptance_finalize(client, invoice_id)
     with acceptance_app.app_context():
         invoice = db.session.get(Invoice, invoice_id)
         assert invoice.stage == "final"
-        assert len(invoice.items) == 9
-        assert Decimal(str(invoice.total_amount)) == Decimal("457.00")
+        assert len(invoice.items) == 8
+        assert Decimal(str(invoice.total_amount)) == Decimal("435.00")
         assert BillingService.create_invoice_for_person(person_id) is None
 
 

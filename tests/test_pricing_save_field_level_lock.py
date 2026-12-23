@@ -184,6 +184,77 @@ def _post_matrix(client, data):
     return client.post("/pricing/save", data=data, follow_redirects=False)
 
 
+@pytest.mark.parametrize(
+    ("code", "expected_message"),
+    [
+        ("TD-Vereins-Schirm", "kein offizieller Sprungstatus"),
+        ("Td-Vereins-Schirm", "kein offizieller Sprungstatus"),
+        ("AFF-LEHRER", "kein offizieller Sprungstatus"),
+        ("SCHUELER-AFF-1", "kein offizieller Sprungstatus"),
+    ],
+)
+def test_pricing_save_rejects_retired_and_legacy_aff_without_changes(
+    app_with_pricing_db, code, expected_message
+):
+    from app.models.billing_config import BillingPrice
+    from app.models.status_definition import StatusDefinition
+
+    app = app_with_pricing_db
+
+    def snapshot():
+        with app.app_context():
+            return (
+                [
+                    (row.id, row.period_id, row.status_code, row.height_m,
+                     row.price_eur, row.ku_credit_payout_basis)
+                    for row in BillingPrice.query.order_by(BillingPrice.id).all()
+                ],
+                [
+                    (row.id, row.code, row.vat_rate)
+                    for row in StatusDefinition.query.order_by(StatusDefinition.id).all()
+                ],
+            )
+
+    before = snapshot()
+    client = app.test_client()
+    response = _post_matrix(
+        client,
+        {"period_id": "1", "status_code": code},
+    )
+    with client.session_transaction() as session:
+        messages = session.pop("_flashes", [])
+
+    assert response.status_code == 302
+    assert any(expected_message in message for _category, message in messages)
+    assert snapshot() == before
+
+
+def test_pricing_save_rejects_before_special_status_action(app_with_pricing_db):
+    from app import db
+    from app.models.pricing_special_status import PricingSpecialStatus
+
+    app = app_with_pricing_db
+    with app.app_context():
+        special = PricingSpecialStatus(name="Inaktiver Teststatus", is_active=False)
+        db.session.add(special)
+        db.session.commit()
+        special_id = special.id
+
+    client = app.test_client()
+    response = _post_matrix(client, {
+        "period_id": "1",
+        "status_code": "TD-Vereins-Schirm",
+        "reactivate_special_status_id": str(special_id),
+    })
+    with client.session_transaction() as session:
+        messages = session.pop("_flashes", [])
+
+    assert response.status_code == 302
+    assert any("kein offizieller Sprungstatus" in message for _category, message in messages)
+    with app.app_context():
+        assert db.session.get(PricingSpecialStatus, special_id).is_active is False
+
+
 @pytest.mark.parametrize("path", ["/pricing/seed", "/pricing/normalize", "/pricing/reset"])
 def test_manual_maintenance_endpoints_are_disabled_without_data_changes(app_with_pricing_db, path):
     from app.models.billing_config import BillingPrice, BillingPricePeriod
@@ -907,6 +978,7 @@ def test_pricing_matrix_deactivation_keeps_special_status_and_prices(app_with_pr
         assert special.is_active is False
         assert Decimal(str(price.price_eur)) == Decimal("100.00")
 
+
     response = _post_matrix(
         client,
         {
@@ -1560,3 +1632,91 @@ def test_invoice_item_uses_special_price_and_status_as_description(app_with_pric
         assert item.pricing_special_status_id == special.id
         assert item.pricing_special_status_name_snapshot == "Ballon"
         assert historical_item.description == historical_description
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "expected_message"),
+    [
+        ("canopy_rent_verein_eur", "0.00", "Mietpreis"),
+        ("canopy_rent_verein_eur", "-1.00", "Mietpreis"),
+        ("canopy_rent_verein_max_count", "0", "Tageshöchstgrenze"),
+        ("canopy_rent_verein_max_count", "-2", "Tageshöchstgrenze"),
+        ("canopy_rent_verein_max_count", "1.5", "Tageshöchstgrenze"),
+        ("canopy_rent_gast_max_count", "abc", "Tageshöchstgrenze"),
+    ],
+)
+def test_pricing_save_rejects_invalid_canopy_values_before_any_write(
+    app_with_pricing_db, field, value, expected_message
+):
+    from app.models.billing_config import BillingConfig, BillingPrice
+    from app.models.status_definition import StatusDefinition
+
+    app = app_with_pricing_db
+
+    def snapshot():
+        with app.app_context():
+            config = BillingConfig.query.first()
+            config_values = tuple(
+                str(getattr(config, name))
+                for name in (
+                    "canopy_rent_member_eur",
+                    "canopy_rent_member_max_count",
+                    "canopy_rent_member_vat_rate",
+                    "canopy_rent_partner_member_eur",
+                    "canopy_rent_partner_member_max_count",
+                    "canopy_rent_partner_member_vat_rate",
+                    "canopy_rent_guest_eur",
+                    "canopy_rent_guest_max_count",
+                    "canopy_rent_guest_vat_rate",
+                    "canopy_rent_tm_eur",
+                    "canopy_rent_tm_max_count",
+                    "canopy_rent_tm_vat_rate",
+                )
+            )
+            prices = [
+                (row.id, row.period_id, row.status_code, row.height_m, str(row.price_eur))
+                for row in BillingPrice.query.order_by(BillingPrice.id.asc()).all()
+            ]
+            statuses = [
+                (row.id, row.code, str(row.vat_rate), row.is_active)
+                for row in StatusDefinition.query.order_by(StatusDefinition.id.asc()).all()
+            ]
+            return config_values, prices, statuses
+
+    before = snapshot()
+    client = app.test_client()
+    response = _post_matrix(client, {"period_id": "1", field: value})
+
+    assert response.status_code == 302
+    assert snapshot() == before
+    with client.session_transaction() as sess:
+        messages = " | ".join(message for _, message in sess.get("_flashes", []))
+    assert expected_message in messages
+
+
+def test_invalid_canopy_cap_also_blocks_special_status_write(app_with_pricing_db):
+    from app import db
+    from app.models.billing_config import BillingConfig
+    from app.models.pricing_special_status import PricingSpecialStatus
+
+    app = app_with_pricing_db
+    with app.app_context():
+        special = PricingSpecialStatus(name="Gesperrte Aktion", is_active=False)
+        db.session.add(special)
+        db.session.commit()
+        special_id = special.id
+
+    client = app.test_client()
+    response = _post_matrix(client, {
+        "period_id": "1",
+        "reactivate_special_status_id": str(special_id),
+        "canopy_rent_verein_max_count": "0",
+    })
+
+    assert response.status_code == 302
+    with app.app_context():
+        assert db.session.get(PricingSpecialStatus, special_id).is_active is False
+        assert BillingConfig.query.first().canopy_rent_member_max_count == 3
+    with client.session_transaction() as sess:
+        messages = " | ".join(message for _, message in sess.get("_flashes", []))
+    assert "Tageshöchstgrenze" in messages

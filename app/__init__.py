@@ -567,8 +567,21 @@ def create_app(*, selected_database: str | None = None, project_development: boo
     app.jinja_env.filters["datetimeformat_display"] = datetimeformat_display
     app.jinja_env.filters["datetimeformat_display_from_utc"] = datetimeformat_display_from_utc
 
-    from app.helpers.status_code import status_display_label
+    from app.helpers.status_code import (
+        DISPLAY_LABELS,
+        OFFICIAL_STATUS_CODES,
+        get_status_groups,
+        status_display_label,
+    )
     app.jinja_env.filters["status_label"] = status_display_label
+
+    @app.context_processor
+    def inject_status_registry():
+        return {
+            "OFFICIAL_STATUS_CODES": list(OFFICIAL_STATUS_CODES),
+            "STATUS_GROUPS": get_status_groups(),
+            "DISPLAY_LABELS": DISPLAY_LABELS,
+        }
 
     # ---------------------------------------------------------
     # Context-Processor: Zeit

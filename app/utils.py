@@ -4,7 +4,11 @@ Extrahiert aus routes/load.py und anderen für Wiederverwendbarkeit.
 """
 
 from app.constants import STUDENT_STATUSES, TANDEM_GUEST_STATUSES, COST_STATUSES
-from app.helpers.status_code import classify_status_code
+from app.helpers.status_code import (
+    classify_status_code,
+    is_technical_status_code,
+    status_group_codes,
+)
 
 # ============================================================
 # Parse-Utilities
@@ -51,26 +55,12 @@ def parse_bool(raw) -> bool:
 # ============================================================
 
 
-def _status_text_parts(code: str, label: str) -> tuple[str, str]:
-    """Splittet Status-Label in kurz + lang (z.B. 'Schüler (Ek 1)' → 'Schüler', '(Ek 1)')."""
-    if "(" not in label:
-        return label, ""
-    main, rest = label.split("(", 1)
-    return main.strip(), "(" + rest
-
-
 def _is_student_specific_status(code: str, label: str) -> bool:
-    """Ist Status spezifisch für Schüler (also NICHT 'Schüler' selbst)?"""
-    main, rest = _status_text_parts(code, label)
-    return "Ek " in rest or "GK " in rest
+    return code in status_group_codes("student")
 
 
 def _is_teacher_specific_status(code: str, label: str) -> bool:
-    """Ist Status spezifisch für Lehrer (also NICHT 'Lehrer' selbst)?"""
-    if code not in ("L", "L2"):
-        return False
-    main, rest = _status_text_parts(code, label)
-    return "Ek " in rest or "GK " in rest
+    return code in status_group_codes("teacher") and not _is_aff_student_status(code)
 
 
 def _is_aff_teacher_status(code: str) -> bool:
@@ -79,13 +69,11 @@ def _is_aff_teacher_status(code: str) -> bool:
 
 
 def _aff_student_level(code: str) -> int:
-    """AFF-Level aus Code: 'AFF1' → 1, 'AFF-2' → 2, etc."""
-    try:
-        for c in str(code).replace("-", ""):
-            if c.isdigit():
-                return int(c)
-    except Exception:
-        pass
+    groups = classify_status_code(code).groups
+    if "aff_student_1" in groups:
+        return 1
+    if "aff_student_2" in groups:
+        return 2
     return 0
 
 
@@ -96,8 +84,7 @@ def _is_aff_student_status(code: str) -> bool:
 
 def _is_cost_status(code: str, label: str) -> bool:
     """Zählt dieser Status für Kosten-Berechnung? (nicht z.B. Besatzer)."""
-    main, _ = _status_text_parts(code, label)
-    return main in COST_STATUSES
+    return code in COST_STATUSES or is_technical_status_code(code)
 
 
 def _is_gear_rental_forbidden_status(code: str) -> bool:

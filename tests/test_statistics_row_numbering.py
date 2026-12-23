@@ -274,7 +274,7 @@ def test_pdf_tables_have_running_row_numbers(numbering_app, monkeypatch):
     assert "Negative Beträge" not in summary_seg
 
     # Zusatzpositionen Schirmmiete (2)
-    rental_seg = _segment(html, "Zusatzpositionen Schirmmiete")
+    rental_seg = _segment(html, "Zusatzpositionen Fallschirmmiete")
     assert '<th style="width: 6%;">Nr.</th>' in rental_seg
     _assert_sequence(rental_seg, 2)
 

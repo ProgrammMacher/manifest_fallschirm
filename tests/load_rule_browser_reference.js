@@ -32,16 +32,16 @@
 
   // AFF-Personenregeln (Parität zu load_rules.assign_aff_blocks)
   const affSharedTeacher = [
-    { seat: 1, personId: "1", status: "SCHUELER-AFF-1" },
-    { seat: 2, personId: "9", status: "AFF-LEHRER" },
-    { seat: 3, personId: "2", status: "SCHUELER-AFF-1" },
-    { seat: 4, personId: "9", status: "AFF-LEHRER" }
+    { seat: 1, personId: "1", status: "Schueler-Aff-1" },
+    { seat: 2, personId: "9", status: "Aff-Lehrer" },
+    { seat: 3, personId: "2", status: "Schueler-Aff-1" },
+    { seat: 4, personId: "9", status: "Aff-Lehrer" }
   ];
   results.affSharedTeacher = t.computeInstructionBlocks(affSharedTeacher, new Set()).blocks;
   const aff2SamePerson = [
-    { seat: 1, personId: "1", status: "Schueler-AFF-2" },
-    { seat: 2, personId: "9", status: "AFF-LEHRER" },
-    { seat: 3, personId: "9", status: "AFF-LEHRER" }
+    { seat: 1, personId: "1", status: "Schueler-Aff-2" },
+    { seat: 2, personId: "9", status: "Aff-Lehrer" },
+    { seat: 3, personId: "9", status: "Aff-Lehrer" }
   ];
   results.aff2SamePerson = t.computeInstructionBlocks(aff2SamePerson, new Set()).blocks;
 
@@ -83,9 +83,13 @@
     )
   };
   results.aff = [
-    t.isAffStudentStatus("SCHUELER-AFF-1"),
+    t.isAffStudentStatus("Schueler-Aff-1"),
     t.isAffStudentStatus("Schueler_AFF_1")
   ];
+  results.affAliasesRejected = (
+    !t.isAffStudentStatus("SCHUELER-AFF-1") &&
+    !t.isAffTeacherStatus("AFF-LEHRER")
+  );
 
   document.body.insertAdjacentHTML("beforeend", `
     <select name="aircraft_id"><option selected>Cessna (2 Sitze)</option></select>
@@ -103,6 +107,30 @@
       </tr>
     </tbody></table>
   `);
+  results.gearRental = {};
+  const gearStatuses = [
+    "Video", "Lehrer", "Aff-Lehrer", "TD",
+    "Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler Ergänz 4",
+    "Schüler GK 6", "Schueler-Aff-1", "Schueler-Aff-2",
+    "G-TD", "G-TD-Video", "Mitflieger"
+  ];
+  gearStatuses.forEach((status, index) => {
+    const seat = 20 + index;
+    const statusSelect = document.createElement("select");
+    statusSelect.id = `seat_${seat}_status_code`;
+    statusSelect.innerHTML = `<option value="${status}" selected>${status}</option>`;
+    document.body.appendChild(statusSelect);
+    t.renderGearRentalUi(seat, { checked: true });
+    const checkbox = document.querySelector(`#seat_${seat}_gear_rental_cb`);
+    results.gearRental[status] = {
+      forbidden: t.isStatusForbiddenForGearRental(status),
+      present: !!checkbox,
+      checked: !!checkbox?.checked,
+      label: checkbox?.closest(".form-check")?.querySelector("label")?.textContent || ""
+    };
+    statusSelect.remove();
+    document.querySelector(`.gear-rental-slot[data-seat="${seat}"]`)?.remove();
+  });
   results.fillerIntermediate = t.isAuffuellerAllowedForSeat(2);
   results.capacity = t.getBaseSeatCount();
   t.setExtraSeatsUiCount(9);
@@ -118,6 +146,23 @@
   legacyTd.innerHTML = '<option value="TD-Vereins-Schirm" selected>TD-Vereins-Schirm</option>';
   t.populateStatusSelect(legacyTd, null, [{ code: "TD-Vereins-Schirm", label: "TD-Vereins-Schirm" }]);
   results.legacyTd = legacyTd.value;
+  const ensuredStatus = document.createElement("select");
+  results.ensureRetiredRejected = (
+    t.ensureStatusOption(ensuredStatus, "Td-Vereins-Schirm") === false &&
+    ensuredStatus.options.length === 0
+  );
+  results.ensureTdAllowed = (
+    t.ensureStatusOption(ensuredStatus, "TD") === true &&
+    ensuredStatus.options.length === 1 &&
+    ensuredStatus.value === "TD"
+  );
+  const initialRetired = document.createElement("select");
+  initialRetired.dataset.initial = "TD-Vereins-Schirm";
+  t.populateStatusSelect(initialRetired, null, [{ code: "TD", label: "TD" }]);
+  results.initialRetired = initialRetired.value;
+  results.copiedRetired = await t.setSeatFromEntry(2, {
+    personId: "2", status: "TD-Vereins-Schirm", heightM: 3000
+  });
 
   const specialStatusSelect = document.createElement("select");
   specialStatusSelect.id = "seat_1_status_code";
@@ -292,10 +337,10 @@
   const viewScope = document.createElement("div");
   viewScope.dataset.blockScope = "load";
   const viewEntries = [
-    [1, "1", "SCHUELER-AFF-1"],
-    [2, "9", "AFF-LEHRER"],
-    [3, "2", "SCHUELER-AFF-1"],
-    [4, "9", "AFF-LEHRER"]
+    [1, "1", "Schueler-Aff-1"],
+    [2, "9", "Aff-Lehrer"],
+    [3, "2", "Schueler-Aff-1"],
+    [4, "9", "Aff-Lehrer"]
   ].map(([seat, personId, status]) => {
     const el = document.createElement("div");
     el.dataset.blockEntry = "1";

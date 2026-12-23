@@ -5,6 +5,10 @@ Zentralisiert Validierungslogik aus verschiedenen Routes/Services.
 
 from typing import Optional
 from app.constants import VALID_HEIGHTS
+from app.helpers.status_code import (
+    is_official_or_technical_status_code,
+    status_group_codes,
+)
 from app.models.person import Person
 
 
@@ -31,47 +35,15 @@ def slot_for_person(person: Optional[Person]) -> str:
 def status_allowed_for_person_and_slot(
     code: str, label: str, person: Optional[Person], slot: str
 ) -> bool:
-    """
-    Validiert, ob ein bestimmter Status für eine Person + Slot zulässig ist.
-    
-    Regeln (aus load.py):
-    - Student: kann nur Schüler-Status, AFF-Status
-    - Instructor: kann Lehrer-Status, ggf. AFF-Status
-    - Guest/Tandem: kann G-TD, G-TD-Video, Mitflieger
-    - Staff: meist keine spezifischen Slots
-    """
-    from app.utils import (
-        _is_student_specific_status,
-        _is_teacher_specific_status,
-        _is_aff_teacher_status,
-        _is_aff_student_status,
-        STUDENT_STATUSES,
-        TANDEM_GUEST_STATUSES,
-    )
-    
+    """Validiert exakte offizielle Codes für die vorhandene Slot-Logik."""
+    code = (code or "").strip()
     if slot == "student":
-        # Schüler: nur Schüler-Status oder AFF
-        if code in STUDENT_STATUSES:
-            return True
-        if _is_aff_student_status(code):
-            return True
-        return False
-    
-    elif slot == "instructor":
-        # Lehrer: Lehrer-Status, AFF-Lehrer, evt. auch Schüler
-        if code in ("L", "L2"):
-            return True
-        if _is_aff_teacher_status(code):
-            return True
-        return False
-    
-    elif slot == "guest":
-        # Gast: G-TD, G-TD-Video, Mitflieger
-        return code in TANDEM_GUEST_STATUSES
-    
-    else:
-        # Staff/Other: meist alles außer sehr spezifischen Status
-        return code not in ("", None)
+        return code in status_group_codes("student")
+    if slot == "instructor":
+        return code in status_group_codes("teacher")
+    if slot == "guest":
+        return code in status_group_codes("tandem_guest")
+    return is_official_or_technical_status_code(code)
 
 
 def validate_load_entry_height(height: Optional[int]) -> bool:

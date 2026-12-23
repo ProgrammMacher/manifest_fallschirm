@@ -8,7 +8,7 @@ OPERATIONAL_TILE_LABELS = (
     "Durchgeführte Loads",
     "Tatsächliche Sprünge",
     "Tank-Stops",
-    "Schirmmiete-Positionen",
+    "Fallschirmmiete-Positionen",
     "Rechnungen",
 )
 

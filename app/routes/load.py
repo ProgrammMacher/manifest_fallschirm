@@ -85,7 +85,6 @@ from app.services.load_service import (
     apply_follow_load_warning_single,
     ensure_pricing_model_available_for_load,
     archive_effective_datetime as _archive_effective_datetime,
-    _status_text_parts,
     _is_student_specific_status,
     _is_teacher_specific_status,
     _is_aff_teacher_status,
@@ -100,9 +99,10 @@ from app.services.load_service import (
 )
 from app.helpers.network_utils import get_wifi_qr_string
 from app.helpers.status_code import (
-    CANONICAL,
     OFFICIAL_STATUS_CODES,
+    is_official_or_technical_status_code,
     normalize_status_code,
+    status_code_write_error,
     status_display_label,
 )
 from app.utils import parse_int, parse_bool
@@ -379,17 +379,7 @@ def _archive_entry_css_class(load: Load, entry: LoadEntry) -> str:
         return ""
 
     status = (getattr(entry, "status_code", "") or "").strip()
-    if status in {
-        "Schüler",
-        "Schüler Ek 1",
-        "Schüler Ek 2",
-        "Schüler Ergänz 4",
-        "Schüler GK 6",
-        "SCHUELER-AFF-1",
-        "SCHUELER-AFF-2",
-        "Schueler-Aff-1",
-        "Schueler-Aff-2",
-    }:
+    if status in STUDENT_STATUSES:
         return "instruction-seat instruction-seat-1"
 
     return ""
@@ -680,7 +670,7 @@ def archive_export_csv():
         "person": "Person",
         "status": "Status",
         "height_m": "Sprunghöhe (m)",
-        "gear_rental": "Schirmmiete",
+        "gear_rental": "Fallschirmmiete",
         "billed": "Abgerechnet",
         "paid": "Bezahlt",
     })
@@ -739,7 +729,7 @@ def archive_export_xlsx():
         "person": "Person",
         "status": "Status",
         "height_m": "Sprunghöhe (m)",
-        "gear_rental": "Schirmmiete",
+        "gear_rental": "Fallschirmmiete",
         "billed": "Abgerechnet",
         "paid": "Bezahlt",
     }
@@ -1432,15 +1422,18 @@ def _entry_height_matrix_check(
             )
         return True, ""
 
+    write_error = status_code_write_error(status_code)
+    if write_error:
+        return False, write_error
+
     code = normalize_status_code(status_code)
     label = status_display_label(code) or code
-    rows = BillingPrice.query.filter_by(period_id=period.id).all()
-    matching_rows = [
-        row for row in rows if normalize_status_code(row.status_code) == code
-    ]
+    matching_rows = BillingPrice.query.filter_by(
+        period_id=period.id, status_code=code
+    ).all()
     if not matching_rows:
         if code not in OFFICIAL_STATUS_CODES:
-            # Unbekannter historischer Status ohne Matrixzeilen bleibt zulässig.
+            # Technische Miet-/Orga-Codes behalten ihren separaten bisherigen Pfad.
             return True, ""
         return (
             False,
@@ -1469,8 +1462,9 @@ def _matrix_status_height_allowed(
     if period is None:
         return None
     code = normalize_status_code(status_code)
-    rows = BillingPrice.query.filter_by(period_id=period.id).all()
-    matching = [row for row in rows if normalize_status_code(row.status_code) == code]
+    matching = BillingPrice.query.filter_by(
+        period_id=period.id, status_code=code
+    ).all()
     if not matching:
         return None
     return any(int(row.height_m) == int(height_m) for row in matching)
@@ -1573,6 +1567,8 @@ def api_status_list():
         code = (s.code or "").strip()
         label = (s.label or "").strip()
         canon_code = normalize_status_code(code)
+        if not is_official_or_technical_status_code(code):
+            continue
         if not _status_allowed_for_person_and_slot(code, label, p, slot):
             continue
         saved_bypass = bool(saved_status) and canon_code == saved_status
@@ -1594,13 +1590,17 @@ def api_status_list():
             return True
         return normalize_status_code(code) in allowed_codes_for_height
 
-    # "SCHUELER-AFF-1/2" ggf. ergänzen, wenn sie nicht in der DB sind, aber gebraucht werden
+    # Offizielle AFF-Codes ggf. ergänzen, ohne kanonische Duplikate zu erzeugen.
     if slot == "student" and p and getattr(p, "is_aff_student", False):
-        for code in ("SCHUELER-AFF-1", "SCHUELER-AFF-2"):
+        for code in ("Schueler-Aff-1", "Schueler-Aff-2"):
             if not _height_allows(code):
                 continue
-            if not any((s.code or "").strip() == code for s in filtered):
-                filtered.append(type("FakeStatus", (), {"code": code, "label": code, "sort_order": 200})())
+            if not any(normalize_status_code(s.code) == code for s in filtered):
+                filtered.append(type("FakeStatus", (), {
+                    "code": code,
+                    "label": status_display_label(code),
+                    "sort_order": 200,
+                })())
 
     # Auffüller-Status am Ende ergänzen, falls nicht vorhanden UND für diese Höhe zulässig.
     # Ohne Höhenkontext (allowed_codes_for_height is None) bleibt das alte Verhalten.
@@ -1612,14 +1612,20 @@ def api_status_list():
             continue
         filtered.append(type("FakeStatus", (), auff)())
 
-    return jsonify([
-        {
-            "code": normalize_status_code(s.code),
+    result = []
+    seen_official_codes = set()
+    for s in filtered:
+        code = normalize_status_code(s.code)
+        if code in OFFICIAL_STATUS_CODES:
+            if code in seen_official_codes:
+                continue
+            seen_official_codes.add(code)
+        result.append({
+            "code": code,
             "label": status_display_label(s.code),
             "sort_order": getattr(s, "sort_order", 100),
-        }
-        for s in filtered
-    ])
+        })
+    return jsonify(result)
 
 
 @bp_load.route("/api/aff/quota")
@@ -1743,6 +1749,8 @@ def api_height_list():
 
     if period_id is None:
         return jsonify([])
+    if not special_status_id and not is_official_or_technical_status_code(status_raw):
+        return jsonify([])
 
     heights = set()
     if special_status_id:
@@ -1752,14 +1760,10 @@ def api_height_list():
         heights = {int(r.height_m) for r in rows if r.height_m is not None}
     elif status_raw:
         code = normalize_status_code(status_raw)
-        # Legacy-tolerant: alle Zeilen der Periode laden und per Normalisierung zuordnen,
-        # damit historische Schreibweisen (z. B. "Schueler_Ek1") ebenfalls greifen.
-        rows = BillingPrice.query.filter_by(period_id=period_id).all()
-        heights = {
-            int(r.height_m)
-            for r in rows
-            if r.height_m is not None and normalize_status_code(r.status_code) == code
-        }
+        rows = BillingPrice.query.filter_by(
+            period_id=period_id, status_code=code
+        ).all()
+        heights = {int(r.height_m) for r in rows if r.height_m is not None}
 
     return jsonify(sorted(heights))
 
@@ -2376,7 +2380,7 @@ def _format_load_rule_violations(
     # --------------------------------------------------------
     for violation in validation_result.violations:
         if violation.code == "tandem_pilot_without_guest":
-            errors.append("TD/TD-Vereins-Schirm ohne Tandemgast ist nicht erlaubt.")
+            errors.append("TD ohne Tandemgast ist nicht erlaubt.")
         elif violation.code == "tandem_count_mismatch":
             details = dict(violation.details)
             errors.append(
@@ -2395,7 +2399,7 @@ def _format_load_rule_violations(
             )
         elif violation.code == "video_without_tandem_pilot":
             errors.append(
-                "Status Video ist nur zusammen mit mindestens einem TD/TD-Vereins-Schirm erlaubt."
+                "Status Video ist nur zusammen mit mindestens einem TD erlaubt."
             )
         elif violation.code == "tandem_people_not_distinct":
             errors.append("Tandemrollen müssen innerhalb jedes Blocks unterschiedliche Personen sein.")
@@ -2416,8 +2420,8 @@ def _format_load_rule_violations(
 
     # --------------------------------------------------------
     # AFF-Lehrer / AFF-Schueler
-    # - SCHUELER-AFF-1 braucht 1 AFF-Lehrer
-    # - SCHUELER-AFF-2 braucht 2 AFF-Lehrer
+    # - Schueler-Aff-1 braucht 1 AFF-Lehrer
+    # - Schueler-Aff-2 braucht 2 AFF-Lehrer
     # --------------------------------------------------------
     for violation in validation_result.violations:
         if violation.code == "aff_teacher_without_aff_student":
@@ -2775,6 +2779,10 @@ def save_load(id):
         if is_special_status_selection:
             status_code = special_status.name
         else:
+            write_error = status_code_write_error(status_code)
+            if write_error:
+                return fail(f"Sitz {seat}: {write_error}")
+
             # Serverseitig hart absichern: Für Schüler/AFF-Schüler/Tandemgast
             # darf niemals Schirmmiete gesetzt bleiben.
             if _is_gear_rental_forbidden_status(status_code):
@@ -3250,7 +3258,7 @@ STATISTICS_TRAINING_GROUPS = {
         "aff_kind": None,
         "visible": True,
     },
-    # Legacy-Parameter bleiben auswertbar, werden aber nicht mehr angeboten.
+    # Technische Gruppenparameter bleiben auswertbar, werden aber nicht angeboten.
     "__training_aff_repeat__": {
         "label": "AFF-Wiederholungen",
         "codes": frozenset(AFF_STATUS_CODES),
@@ -3271,8 +3279,6 @@ STATISTICS_TRAINING_STATUS_LABELS = {
     "Schüler Ek 2": "EK2",
     "Schüler Ergänz 4": "Ergänz4",
     "Schüler GK 6": "GK6",
-    "Schueler-Aff-1": "AFF-1",
-    "Schueler-Aff-2": "AFF-2",
 }
 
 
@@ -3292,7 +3298,13 @@ def _statistics_status_selections(args) -> list[tuple[frozenset[str], str | None
             continue
         group = STATISTICS_TRAINING_GROUPS.get(token)
         if group is None:
-            selection = (frozenset({normalize_status_code(token)}), None)
+            code = normalize_status_code(token)
+            codes = (
+                frozenset({code})
+                if is_official_or_technical_status_code(code)
+                else frozenset()
+            )
+            selection = (codes, None)
         else:
             selection = (group["codes"], group["aff_kind"])
         if selection not in seen:
@@ -3314,24 +3326,19 @@ def _training_statistics_filter_active(args) -> bool:
             continue
         if token in STATISTICS_TRAINING_GROUPS:
             return True
-        if normalize_status_code(token) in STUDENT_STATUSES:
+        code = normalize_status_code(token)
+        if code in STUDENT_STATUSES:
+            return True
+        if not is_official_or_technical_status_code(code):
+            # Ungültige Filter liefern kontrolliert keine Treffer statt Baseline.
             return True
     return False
-
-
-def _statistics_status_code_variants(codes: frozenset[str]) -> set[str]:
-    """Kanonische Codes und bereits vorhandene Aliasse für die SQL-Vorfilterung."""
-    variants = set(codes)
-    for alias, canonical in CANONICAL.items():
-        if canonical in codes:
-            variants.add(alias)
-    return variants
 
 
 def _statistics_status_sql_condition(selections):
     conditions = []
     for codes, aff_kind in selections:
-        condition = LoadEntry.status_code.in_(_statistics_status_code_variants(codes))
+        condition = LoadEntry.status_code.in_(codes)
         if aff_kind == "repeat":
             condition = and_(condition, LoadEntry.is_aff_repeat.is_(True))
         elif aff_kind == "single":
@@ -3408,7 +3415,7 @@ def _build_stats_query(args):
     Query für completed Loads + optionale Filter.
     WICHTIG:
     - Entry-Filter werden per Join angewendet, aber Datenbasis bleibt Load.
-    - Kein InvoiceItem Join in der Basis-Query (Statistik rechnungsunabhängig).
+    - Kein InvoiceItem Join in der Basis-Query; Rechnungs-Snapshots werden separat gelesen.
     """
     q = (
         Load.query
@@ -3517,12 +3524,11 @@ def _compute_extras_from_completed_loads(
 ):
     """
     Berechnet Zusatzpositionen getrennt:
-      - Schirmmiete (mit Tages-Cap, wenn max_count gesetzt) → PRO PERSON
+      - Schirmmiete: finale InvoiceItem-Snapshots plus offene Entries mit Rest-Cap → PRO PERSON
       - Orga (optional pro Tag, wenn BillingService 'mode' dies so signalisiert) → PRO PERSON
-    Datenquelle: Loads/Entries (Statistik bleibt rechnungsunabhängig).
+    Datenquelle Miete: Rechnungs-Snapshots und Loads/Entries; Orga weiterhin Loads/Entries.
     
     WICHTIG: Schirmmiete-Cap wird pro Person angewendet, nicht global über alle Personen.
-    Dies matched die Abrechnung-Logik (billing.py Zeile 2176-2200).
 
     Rückgabe:
       (filtered_loads, rental_items, orga_items,
@@ -3585,6 +3591,7 @@ def _compute_extras_from_completed_loads(
             entry_matches=None,  # Bereits gefiltert oben
             include_rental_items=True,
             include_orga_items=True,
+            include_billed_snapshots=True,
         )
         
         # Aggregiere die Results
@@ -4142,7 +4149,7 @@ def _build_general_invoice_overview_rows(invoice_ids, matched_entries, manual_in
 
 
 def _build_invoice_info_by_entry(entry_ids: list[int]) -> dict[int, dict[str, object]]:
-    """Liefert je LoadEntry die zuletzt erstellte, nicht stornierte Rechnung inkl. Snapshot-Betraege."""
+    """Liefert je LoadEntry den neuesten positionsbezogenen Snapshot ohne Miete/Orga."""
     invoice_info_by_entry: dict[int, dict[str, object]] = {}
     invoice_ids_by_entry: dict[int, int] = {}
     if not entry_ids:
@@ -4169,6 +4176,15 @@ def _build_invoice_info_by_entry(entry_ids: list[int]) -> dict[int, dict[str, ob
         .join(Invoice, Invoice.id == InvoiceItem.invoice_id)
         .filter(
             InvoiceItem.load_entry_id.in_(entry_ids),
+            or_(
+                InvoiceItem.description.is_(None),
+                and_(
+                    InvoiceItem.description.notlike("Schirmmiete%"),
+                    InvoiceItem.description.notlike("Fallschirmmiete%"),
+                    InvoiceItem.description.notlike("Organisationspauschale%"),
+                    InvoiceItem.description.notlike("Miete %"),
+                ),
+            ),
             Invoice.is_deleted.is_(False),
             Invoice.stage == "final",
         )
@@ -4176,6 +4192,7 @@ def _build_invoice_info_by_entry(entry_ids: list[int]) -> dict[int, dict[str, ob
             InvoiceItem.load_entry_id.asc(),
             Invoice.created_at.desc(),
             Invoice.id.desc(),
+            InvoiceItem.id.desc(),
         )
         .all()
     )
@@ -4407,202 +4424,114 @@ def _iter_training_export_rows(context):
         yield _training_extra_export_row(item)
 
 
-def _iter_export_rows(loads: list[Load], args, context=None):
-    if context and context.get("training_mode"):
-        yield from _iter_training_export_rows(context)
-        return
-    """
-    Pivot-fähige Flat-Table:
-    - 1 Zeile pro MATCHING Entry (item_type="Sprung", row_type="entry")
-    - plus Extra-Zeilen:
-        item_type="Schirmmiete" / "Orga", row_type="extra"
-    """
-    entry_matches = _make_entry_matcher(args)
+def _iter_general_export_rows(context, loads):
+    """Exportiert ausschließlich die bereits berechneten Statistikdaten."""
+    loads = context.get("loads", loads)
+    entry_models = {
+        int(getattr(entry, "id", 0) or 0): (load, entry)
+        for load in loads
+        for entry in (getattr(load, "entries", None) or [])
+        if int(getattr(entry, "id", 0) or 0) > 0
+    }
+    for row in context.get("matched_entries", []):
+        if not row.get("entry_id"):
+            continue
+        output = _training_entry_export_row(row, entry_models)
+        if (
+            Decimal(str(row.get("vat_rate") or "0.00")) == Decimal("0.00")
+            and (row.get("status") or "") == "TD"
+        ):
+            output["item_desc"] = "Sprung - Kein Umsatzsteuerausweis gemäß § 19 UStG"
+        yield output
 
-    (
-        loads2,
-        rental_items, orga_items,
-        rental_sum_net, rental_sum_vat, rental_sum_gross,
-        orga_sum_net, orga_sum_vat, orga_sum_gross
-    ) = _compute_extras_from_completed_loads(loads, args)
+    rental_items = list(context.get("extra_rental_items", []))
+    orga_items = list(context.get("extra_orga_items", []))
+    extra_items = rental_items + orga_items
+    selected_extra_types = list(context.get("selected_extra_types", []))
 
-    # Zusatzpositionsfilter (`extra_type`) als echter Statistikfilter:
-    # Pass 1 → qualifizierende Personen + relevante Loads; Pass 2 → reduzieren.
-    selected_extra_types = _selected_statistics_extra_types(args)
-    if selected_extra_types:
-        _base_entry_matches = entry_matches
-        _qualifying_person_ids, _keep_load_ids = _extra_position_filter_person_and_load_ids(
-            loads2,
-            selected_extra_types,
-            orga_items,
-            rental_items,
-            _base_entry_matches,
-        )
+    person_status_code = {}
+    for load in loads:
+        for entry in (getattr(load, "entries", None) or []):
+            person_id = int(getattr(entry, "person_id", 0) or 0)
+            status_code = (getattr(entry, "status_code", "") or "").strip()
+            if person_id > 0 and status_code and person_id not in person_status_code:
+                person_status_code[person_id] = status_code
 
-        if not _qualifying_person_ids or not _keep_load_ids:
-            loads2 = []
-            rental_items = []
-            orga_items = []
-            rental_sum_net = rental_sum_vat = rental_sum_gross = Decimal("0.00")
-            orga_sum_net = orga_sum_vat = orga_sum_gross = Decimal("0.00")
-        else:
-            def entry_matches(e: LoadEntry) -> bool:
-                return (
-                    _base_entry_matches(e)
-                    and int(getattr(e, "person_id", 0) or 0) in _qualifying_person_ids
-                )
-
-            loads2 = [l for l in loads2 if getattr(l, "id", None) in _keep_load_ids]
-            (
-                loads2,
-                rental_items, orga_items,
-                rental_sum_net, rental_sum_vat, rental_sum_gross,
-                orga_sum_net, orga_sum_vat, orga_sum_gross
-            ) = _compute_extras_from_completed_loads(
-                loads2,
-                args,
-                restrict_person_ids=_qualifying_person_ids,
-            )
-
-    entry_ids = [
-        int(getattr(e, "id", 0) or 0)
-        for l in loads2
-        for e in (getattr(l, "entries", None) or [])
-        if int(getattr(e, "id", 0) or 0) > 0
-    ]
-    invoice_info_by_entry = _build_invoice_info_by_entry(entry_ids)
-
-    # Person-Status-Lookup für Extra-Zeilen (erster bekannter Status pro Person)
-    person_status_code: dict[int, str] = {}
-    for l in loads2:
-        for e in (getattr(l, "entries", None) or []):
-            pid = int(getattr(e, "person_id", 0) or 0)
-            if pid > 0 and pid not in person_status_code:
-                sc = (getattr(e, "status_code", "") or "").strip()
-                if sc:
-                    person_status_code[pid] = sc
-
-    # Invoice-Lookup für Extra-Zeilen (neueste Rechnung pro Person)
-    extra_person_ids = list({
-        int(x.get("person_id") or 0)
-        for x in (rental_items + orga_items)
-        if int(x.get("person_id") or 0) > 0
+    fallback_person_ids = list({
+        int(item.get("person_id") or 0)
+        for item in extra_items
+        if int(item.get("person_id") or 0) > 0 and not item.get("invoice")
     })
-    invoice_info_by_person = _build_invoice_info_by_person(extra_person_ids)
+    invoice_info_by_person = _build_invoice_info_by_person(fallback_person_ids)
 
-    # 1) Sprung-Zeilen
-    for l in loads2:
-        eff_dt = getattr(l, "actual_time", None) or getattr(l, "created_at", None)
-        load_date = eff_dt.strftime("%d.%m.%Y") if eff_dt else ""
-        load_time = eff_dt.strftime("%H:%M") if eff_dt else ""
-
-        for e in (getattr(l, "entries", None) or []):
-            if not entry_matches(e):
-                continue
-
-            person = getattr(e, "person", None)
-            person_name = getattr(person, "full_name", "") if person else ""
-            entry_invoice_info = invoice_info_by_entry.get(int(getattr(e, "id", 0) or 0), {})
-
-            gross = net = vat = vat_rate = Decimal("0.00")
-            if entry_invoice_info:
-                gross = _money(entry_invoice_info.get("gross") or "0.00")
-                net = _money(entry_invoice_info.get("net") or "0.00")
-                vat = _money(entry_invoice_info.get("vat") or "0.00")
-                vat_rate = _money(entry_invoice_info.get("vat_rate") or "0.00")
-            else:
-                try:
-                    gross = _money(BillingService.calculate_price_for_entry(e))
-                    vat_rate = _money(BillingService.get_entry_vat_rate(e))
-                    net, vat = BillingService.split_gross_into_net_and_vat(gross=gross, vat_rate=vat_rate)
-                except Exception:
-                    pass
-
-            status_css_class = _archive_entry_css_class(l, e)
-            status_bg, status_border = _archive_colors_from_css_class(status_css_class)
-
-            yield {
-                "row_type": "entry",
-                "item_type": "Sprung",
-                "item_desc": (
-                    "Sprung - Kein Umsatzsteuerausweis gemäß § 19 UStG"
-                    if (vat_rate == Decimal("0.00") and (getattr(e, "status_code", "") or "") in {"TD", "TD-Vereins-Schirm"})
-                    else "Sprung"
+    for item in extra_items:
+        effective_dt = item.get("date")
+        person_id = int(item.get("person_id") or 0)
+        invoice_info = dict(invoice_info_by_person.get(person_id, {}))
+        snapshot_invoice = item.get("invoice")
+        if snapshot_invoice is not None:
+            invoice_info = {
+                "invoice_status": _invoice_status_label(
+                    getattr(snapshot_invoice, "is_paid", False),
+                    getattr(snapshot_invoice, "payment_method", None),
+                    getattr(snapshot_invoice, "payment_state", None),
                 ),
-                "load_id": getattr(l, "id", ""),
-                "load_number": getattr(l, "load_number", ""),
-                "load_date": load_date,
-                "load_time": load_time,
-                "airfield": getattr(getattr(l, "airfield", None), "name", ""),
-                "aircraft": f"{getattr(getattr(l, 'aircraft', None), 'type', '')} {getattr(getattr(l, 'aircraft', None), 'registration', '')}".strip(),
-                "height_m": getattr(l, "height_m", ""),
-                "fuel_required": 1 if getattr(l, "fuel_required", False) else 0,
-                "entry_id": getattr(e, "id", ""),
-                "person_id": getattr(e, "person_id", ""),
-                "person_name": person_name,
-                "status_code": getattr(e, "status_code", ""),
-                "entry_height_m": getattr(e, "height_m", ""),
-                "gear_rental": 1 if getattr(e, "gear_rental", False) else 0,
-                "invoice_status": entry_invoice_info.get("invoice_status", "offen"),
-                "payment_method": entry_invoice_info.get("payment_method", ""),
-                "invoice_number": entry_invoice_info.get("invoice_number", _invoice_number_missing_label()),
-                "invoice_year": entry_invoice_info.get("invoice_year", ""),
-                "invoice_seq": entry_invoice_info.get("invoice_seq", ""),
-                "gross": str(gross),
-                "net": str(_money(net)),
-                "vat": str(_money(vat)),
-                "vat_rate": str(vat_rate),
-                "status_css_class": status_css_class,
-                "status_bg": status_bg,
-                "status_border": status_border,
+                "payment_method": _invoice_payment_split_label(
+                    getattr(snapshot_invoice, "payment_method", None),
+                    getattr(snapshot_invoice, "prepaid_voucher_amount", None),
+                ),
+                "invoice_number": _format_statistics_invoice_label(snapshot_invoice),
+                "invoice_year": (
+                    getattr(snapshot_invoice, "invoice_year", None)
+                    if getattr(snapshot_invoice, "seq_number", None) is not None
+                    else ""
+                ),
+                "invoice_seq": getattr(snapshot_invoice, "seq_number", None) or "",
             }
-
-    # 2) Extra-Zeilen (Schirmmiete + Orga)
-    for x in (rental_items + orga_items):
-        dt = x.get("date")
-        load_date = dt.strftime("%d.%m.%Y") if dt else ""
-        load_time = x.get("time") or (dt.strftime("%H:%M") if dt else "")
-        _xpid = int(x.get("person_id") or 0)
-        _xinv = invoice_info_by_person.get(_xpid, {})
-
         yield {
             "row_type": "extra",
-            "item_type": x.get("item_type", ""),
-            "item_desc": x.get("desc", ""),
-            "load_id": x.get("load_id", ""),
-            "load_number": x.get("load_number", ""),
-            "load_date": load_date,
-            "load_time": load_time,
-            "airfield": x.get("airfield", ""),
+            "item_type": item.get("item_type", ""),
+            "item_desc": item.get("desc", ""),
+            "load_id": item.get("load_id", ""),
+            "load_number": item.get("load_number", ""),
+            "load_date": effective_dt.strftime("%d.%m.%Y") if effective_dt else "",
+            "load_time": item.get("time") or (effective_dt.strftime("%H:%M") if effective_dt else ""),
+            "airfield": item.get("airfield", ""),
             "aircraft": "",
             "height_m": "",
             "fuel_required": "",
             "entry_id": "",
-            "person_id": x.get("person_id", ""),
-            "person_name": x.get("person_name", ""),
-            "status_code": person_status_code.get(_xpid, ""),
+            "person_id": item.get("person_id", ""),
+            "person_name": item.get("person_name", ""),
+            "status_code": person_status_code.get(person_id, ""),
             "entry_height_m": "",
             "gear_rental": "",
-            "invoice_status": _xinv.get("invoice_status", ""),
-            "payment_method": _xinv.get("payment_method", ""),
-            "invoice_number": _xinv.get("invoice_number", ""),
-            "invoice_year": _xinv.get("invoice_year", ""),
-            "invoice_seq": _xinv.get("invoice_seq", ""),
-            "gross": str(x.get("gross", Decimal("0.00"))),
-            "net": str(x.get("net", Decimal("0.00"))),
-            "vat": str(x.get("vat", Decimal("0.00"))),
-            "vat_rate": str(x.get("vat_rate", Decimal("0.00"))),
+            "invoice_status": invoice_info.get("invoice_status", ""),
+            "payment_method": invoice_info.get("payment_method", ""),
+            "invoice_number": invoice_info.get("invoice_number", ""),
+            "invoice_year": invoice_info.get("invoice_year", ""),
+            "invoice_seq": invoice_info.get("invoice_seq", ""),
+            "gross": str(item.get("gross", Decimal("0.00"))),
+            "net": str(item.get("net", Decimal("0.00"))),
+            "vat": str(item.get("vat", Decimal("0.00"))),
+            "vat_rate": str(item.get("vat_rate", Decimal("0.00"))),
             "status_css_class": "",
             "status_bg": "",
             "status_border": "",
         }
 
-    # 3) Manuelle Rechnungspositionen (rechnungsbasiert)
-    # Bei aktivem Zusatzpositionsfilter gehören manuelle Rechnungen nicht zur
-    # Ergebnismenge (kein fachlicher Bezug zu Orga/Schirmmiete).
     if not selected_extra_types:
-        for row in _build_manual_invoice_item_rows(args):
+        for row in context.get("manual_invoice_rows", []):
             yield row
+
+
+def _iter_export_rows(loads: list[Load], args, context=None):
+    if context is None:
+        context = _build_statistics_context(args)
+    if context.get("training_mode"):
+        yield from _iter_training_export_rows(context)
+        return
+    yield from _iter_general_export_rows(context, loads)
 
 
 # Anzeigereihenfolge der Statusauswahl unter /loads/statistics.
@@ -4628,7 +4557,6 @@ STATISTICS_STATUS_ORDER = (
     "G-TD",
     "G-TD-Video",
     "TD",
-    "TD-Vereins-Schirm",
     "Video",
     "Mitflieger",
 )
@@ -4647,7 +4575,7 @@ STATISTICS_EXTRA_POSITION_STATUS_CODES = {
 # Labels für den separaten Filter "Zusatzpositionen" unter /loads/statistics.
 STATISTICS_EXTRA_TYPE_LABELS = {
     "orga": "Organisationspauschale",
-    "schirmmiete": "Schirmmiete",
+    "schirmmiete": "Fallschirmmiete",
 }
 
 
@@ -5739,7 +5667,7 @@ def _build_statistics_context(args):
     statuses = [
         s for s in statuses
         if (s.code or "").strip() not in STATISTICS_EXTRA_POSITION_STATUS_CODES
-        and s.code != "Schüler"  # Durch die eigene Gruppe ersetzt; Legacy-Parameter bleibt gültig.
+        and s.code != "Schüler"  # Durch die eigene Gruppe ersetzt; Direktfilter bleibt gültig.
     ]
 
     date_from = (args.get("from") or "").strip()
@@ -5792,9 +5720,9 @@ def _build_statistics_context(args):
         print_filter_summary.append("Tanken: Nein")
 
     if args.get("gear_rental") == "1":
-        print_filter_summary.append("Schirmmiete: Ja")
+        print_filter_summary.append("Fallschirmmiete: Ja")
     elif args.get("gear_rental") == "0":
-        print_filter_summary.append("Schirmmiete: Nein")
+        print_filter_summary.append("Fallschirmmiete: Nein")
 
     if args.get("orga") == "1":
         print_filter_summary.append("Orga: Ja")
@@ -5857,6 +5785,8 @@ def _build_statistics_context(args):
                 args,
                 restrict_person_ids=qualifying_person_ids,
             )
+
+    extra_rental_count = sum(int(item.get("count", 0) or 0) for item in extra_rental_items)
 
     # Im Ausbildungsmodus werden manuelle Finanzpositionen nicht als Sprünge gezählt.
     manual_invoice_rows = [] if training_mode else _build_manual_invoice_item_rows(args)
@@ -6234,6 +6164,7 @@ def _build_statistics_context(args):
         "invoice_overview_summary": invoice_overview_summary,
         "jumper_ranking": jumper_ranking,
         "extra_rental_items": extra_rental_items,
+        "extra_rental_count": extra_rental_count,
         "extra_rental_summary": extra_rental_summary,
         "extra_rental_sum_net": extra_rental_sum_net,
         "extra_rental_sum_vat": extra_rental_sum_vat,
@@ -6278,10 +6209,10 @@ def _build_statistics_context(args):
             {"label": "Durchgeführte Loads", "value": total_loads},
             {"label": "Tatsächliche Sprünge", "value": total_entries},
             {"label": "Tank-Stops", "value": tank_loads},
-            {"label": "Schirmmiete-Positionen", "value": gear_entries},
+            {"label": "Fallschirmmiete-Positionen", "value": extra_rental_count},
             {"label": "Rechnungen", "value": invoice_count},
             {"label": "Brutto Sprünge", "value": _fmt_money_de(gross_sum_jumps)},
-            {"label": "Brutto Schirmmiete", "value": _fmt_money_de(extra_rental_sum_gross)},
+            {"label": "Brutto Fallschirmmiete", "value": _fmt_money_de(extra_rental_sum_gross)},
             {"label": "Brutto Orga", "value": _fmt_money_de(extra_orga_sum_gross)},
             {"label": "BRUTTO GESAMT", "value": _fmt_money_de(gross_sum_total)},
             {"label": "Netto gesamt", "value": _fmt_money_de(net_sum_total)},
@@ -6610,7 +6541,7 @@ STATISTICS_EXPORT_HEADERS_DE = {
     "person_name": "Person",
     "status_code": "Status",
     "entry_height_m": "Sprunghöhe (m)",
-    "gear_rental": "Schirmmiete",
+    "gear_rental": "Fallschirmmiete",
     "invoice_status": "Rechnungsstatus",
     "payment_method": "Zahlart",
     "invoice_year": "Rechnungsjahr",
@@ -6635,12 +6566,9 @@ STATISTICS_EXPORT_HEADERS_DE = {
 @bp_load.route("/statistics/export.csv", endpoint="statistics_export_csv")
 def statistics_export_csv():
     args = request.args
-    statistics_context = (
-        _build_statistics_context(args)
-        if _training_statistics_filter_active(args) else None
-    )
-    training_mode = bool(statistics_context)
-    loads = statistics_context["loads"] if statistics_context else _build_stats_query(args).all()
+    statistics_context = _build_statistics_context(args)
+    training_mode = bool(statistics_context.get("training_mode"))
+    loads = statistics_context["loads"]
 
     columns = [
         "row_type", "item_type", "item_desc",
@@ -6751,12 +6679,9 @@ def statistics_export_csv():
 @bp_load.route("/statistics/export.xlsx", endpoint="statistics_export_xlsx")
 def statistics_export_xlsx():
     args = request.args
-    statistics_context = (
-        _build_statistics_context(args)
-        if _training_statistics_filter_active(args) else None
-    )
-    training_mode = bool(statistics_context)
-    loads = statistics_context["loads"] if statistics_context else _build_stats_query(args).all()
+    statistics_context = _build_statistics_context(args)
+    training_mode = bool(statistics_context.get("training_mode"))
+    loads = statistics_context["loads"]
 
     try:
         from openpyxl import Workbook

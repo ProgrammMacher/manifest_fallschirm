@@ -3,21 +3,34 @@
 (async () => {
   "use strict";
   const blockAlgorithms = await import("./load_block_algorithms.js");
+  blockAlgorithms.configureStatusGroupsFromDocument();
   const validationFeedback = await import("./load_validation_feedback.js");
 
   // ---------------------------------------------------------------------------
   // 1) Konstanten
   // ---------------------------------------------------------------------------
-  const STUDENT_STATUSES = ["Schüler", "Schüler Ek 1", "Schüler Ek 2", "Schüler Ergänz 4", "Schüler GK 6"];
-  const TD_STATUSES = ["TD", "TD-Vereins-Schirm"];
-  const VIDEO_STATUS_CODES = ["Video"];
-  const TANDEM_GUEST_ALLOWED_STATUSES = ["G-TD", "G-TD-Video", "Mitflieger"]; // Tandemgäste (alle Arten)
-  const TANDEMMASTER_STATUSES = ["TD", "TD-Vereins-Schirm"];
-  const AFF_TEACHER_STATUS = "Aff-Lehrer";
-  const AFF_STUDENT_STATUSES = ["Schueler-Aff-1", "Schueler-Aff-2"];
-  const MEMBER_ONLY_STATUSES = ["Verein", "Auffüller Verein"];
-  const PARTNER_ONLY_STATUSES = ["Partner-Verein", "Auffüller Partner-Verein"];
-  const GUEST_ONLY_STATUSES = ["Gast", "Auffüller Gast"];
+  const registryCfg = document.getElementById("status-registry-config");
+  if (!registryCfg) throw new Error("Statusregistry-Konfiguration fehlt");
+  const OFFICIAL_STATUS_CODES = JSON.parse(registryCfg.getAttribute("data-official-status-codes"));
+  const STATUS_GROUPS = JSON.parse(registryCfg.getAttribute("data-status-groups"));
+  const DISPLAY_LABELS = JSON.parse(registryCfg.getAttribute("data-display-labels"));
+  const STUDENT_STATUSES = STATUS_GROUPS.instruction_student;
+  const TD_STATUSES = STATUS_GROUPS.tandem_pilot;
+  const VIDEO_STATUS_CODES = STATUS_GROUPS.video;
+  const TANDEM_GUEST_ALLOWED_STATUSES = STATUS_GROUPS.tandem_guest;
+  const TANDEMMASTER_STATUSES = STATUS_GROUPS.tandem_pilot;
+  const AFF_STUDENT_STATUSES = STATUS_GROUPS.aff_student;
+  const MEMBER_ONLY_STATUSES = STATUS_GROUPS.member.filter(
+    (code) => !STATUS_GROUPS.teacher.includes(code)
+  );
+  const PARTNER_ONLY_STATUSES = STATUS_GROUPS.partner_member;
+  const GUEST_ONLY_STATUSES = STATUS_GROUPS.guest;
+  function isOfficialStatusCode(code) {
+    return OFFICIAL_STATUS_CODES.includes(safeStr(code));
+  }
+  function isAllowedStatusValue(code) {
+    return isOfficialStatusCode(code) || Boolean(pricingSpecialStatusIdFromValue(code));
+  }
   const TANDEM_PALETTE_SIZE = 10;
   const INSTRUCTION_PALETTE_SIZE = 5;
   const CLIPBOARD_KEY = "manifest_load_clipboard_v1";
@@ -782,13 +795,6 @@ async function syncAffRepeatUi(seat, keepChecked = true, expectedContext = null)
     checkbox.dataset.initialApplied = "1";
   }
 }
-const CLASSIC_UI_STATUSES = [
-  "Schüler",
-  "Schüler Ek 1",
-  "Schüler Ek 2",
-  "Schüler Ergänz 4",
-  "Schüler GK 6",
-];
 async function updateClassicStatusHints(seat, expectedContext = null) {
   const container = elStatusHints(seat);
   if (!container) return;
@@ -798,7 +804,7 @@ async function updateClassicStatusHints(seat, expectedContext = null) {
   const status = safeStr(select?.value);
   const trainingHint = safeStr(select?.dataset.trainingPreselectionHint);
   const isAffStatus = AFF_STUDENT_STATUSES.includes(status);
-  if (!select || !pid || !heightM || (status && !CLASSIC_UI_STATUSES.includes(status) && !isAffStatus)) {
+  if (!select || !pid || !heightM || (status && !STUDENT_STATUSES.includes(status) && !isAffStatus)) {
     if (expectedContext && !trainingContextIsCurrent(expectedContext)) return;
     if (trainingHint) setTrainingPreselectionHint(seat, trainingHint);
     else container.textContent = "";
@@ -993,7 +999,7 @@ function elValidityHints(seat) { return qs(`#seat_${seat}_validity_hints`); }
     div.innerHTML = `
       <input class="form-check-input" type="checkbox" id="${id}" name="${name}" value="1">
       <input type="hidden" name="${name}" value="0">
-      <label class="form-check-label" for="${id}">Schirmmiete</label>
+      <label class="form-check-label" for="${id}">Fallschirmmiete</label>
     `;
     slot.appendChild(div);
 
@@ -1138,30 +1144,19 @@ function elValidityHints(seat) { return qs(`#seat_${seat}_validity_hints`); }
 
   function statusLabelFor(s) {
     const code = safeStr(s?.code);
-    const label = safeStr(s?.label);
-    if (label === "Videomann" || isVideoStatus(code)) return "Video";
-    return label || code;
-  }
-
-  function getStatusLabelByCode(code, sourceStatuses = null) {
-    const list = Array.isArray(sourceStatuses) ? sourceStatuses : statusList;
-    const c = safeStr(code);
-    const found = list.find((s) => safeStr(s?.code) === c);
-    return safeStr(found?.label) || c;
+    return DISPLAY_LABELS[code] || safeStr(s?.label) || code;
   }
 
   function isAffTeacherStatus(code) {
-    return safeStr(code).toUpperCase() === AFF_TEACHER_STATUS.toUpperCase();
+    return STATUS_GROUPS.aff_teacher.includes(safeStr(code));
   }
 
   function isAffStudentStatus(code) {
-    const status = safeStr(code).toUpperCase();
-    return AFF_STUDENT_STATUSES.some((officialCode) => officialCode.toUpperCase() === status);
+    return AFF_STUDENT_STATUSES.includes(safeStr(code));
   }
 
   function isVideoStatus(code) {
-    const status = safeStr(code);
-    return VIDEO_STATUS_CODES.includes(status) || status === "Videomann";
+    return VIDEO_STATUS_CODES.includes(safeStr(code));
   }
 
   function isStudentStatusAny(code) {
@@ -1171,26 +1166,22 @@ function elValidityHints(seat) { return qs(`#seat_${seat}_validity_hints`); }
 
   function isTeacherStatusAny(code, sourceStatuses = null) {
     const st = safeStr(code);
-    if (isAffStudentStatus(st)) return false;
-    if (st === "Lehrer" || isAffTeacherStatus(st)) return true;
-
-    const cu = st.toUpperCase();
-    const lu = getStatusLabelByCode(st, sourceStatuses).toUpperCase();
-    return cu.includes("LEHRER") || lu.includes("LEHRER");
+    return STATUS_GROUPS.teacher.includes(st) && !isAffStudentStatus(st);
   }
 
   function ensureStatusOption(selectEl, code, label = null) {
-    if (!selectEl) return;
+    if (!selectEl) return false;
     const c = safeStr(code);
-    if (!c) return;
+    if (!c || !isAllowedStatusValue(c)) return false;
 
     const exists = Array.from(selectEl.options).some((o) => safeStr(o.value) === c);
-    if (exists) return;
+    if (exists) return true;
 
     const opt = document.createElement("option");
     opt.value = c;
     opt.textContent = safeStr(label) || c;
     selectEl.appendChild(opt);
+    return true;
   }
 
   const PRICING_SPECIAL_STATUS_VALUE_PREFIX = "__pricing_special_status__:";
@@ -1225,8 +1216,7 @@ function elValidityHints(seat) { return qs(`#seat_${seat}_validity_hints`); }
     for (const s of list) {
       const code = safeStr(s.code);
 
-      // Tandem (Vereins-Schirm) nicht mehr anbieten
-      if (code === "TD-Vereins-Schirm") continue;
+      if (!isOfficialStatusCode(code)) continue;
       if (allowedCodes && !allowedCodes.includes(code)) continue;
 
       const opt = document.createElement("option");
@@ -1235,9 +1225,10 @@ function elValidityHints(seat) { return qs(`#seat_${seat}_validity_hints`); }
       selectEl.appendChild(opt);
     }
 
-    // Legacy-/Kopierstatus erhalten, auch wenn er aktuell nicht in statusList enthalten ist.
+    // Nicht abgeschaffte Legacy-/Kopierstatus bleiben erhalten.
     if (
       previous &&
+      isAllowedStatusValue(previous) &&
       !pricingSpecialStatusIdFromValue(previous) &&
       (!activeSpecialStatusSelected || !allowedCodes || allowedCodes.includes(previous))
     ) {
@@ -1245,6 +1236,7 @@ function elValidityHints(seat) { return qs(`#seat_${seat}_validity_hints`); }
     }
     if (
       initial &&
+      isAllowedStatusValue(initial) &&
       !pricingSpecialStatusIdFromValue(initial) &&
       (!activeSpecialStatusSelected || !allowedCodes || allowedCodes.includes(initial))
     ) {
@@ -1260,10 +1252,10 @@ function elValidityHints(seat) { return qs(`#seat_${seat}_validity_hints`); }
     });
 
     if (selectEl.dataset.initial && selectEl.dataset.initialApplied !== "1") {
-      selectEl.value = selectEl.dataset.initial;
+      selectEl.value = isAllowedStatusValue(initial) ? initial : "";
       selectEl.dataset.initialApplied = "1";
     } else {
-      selectEl.value = previous;
+      selectEl.value = isAllowedStatusValue(previous) ? previous : "";
     }
 
     const selectedSpecialStatus = pricingSpecialStatusList.find(
@@ -1571,7 +1563,6 @@ function elValidityHints(seat) { return qs(`#seat_${seat}_validity_hints`); }
       c === "G-TD" ||
       c === "G-TD-Video" ||
       c === "TD" ||
-      c === "TD-Vereins-Schirm" ||
       isVideoStatus(c) ||
       c === "Mitflieger" ||
       c === "Lehrer" ||
@@ -1642,7 +1633,7 @@ function elValidityHints(seat) { return qs(`#seat_${seat}_validity_hints`); }
 
   function getInvalidInputAlertMessage(videoRuleBlocked) {
     if (videoRuleBlocked) {
-      return "Bitte korrigiere: Ungültige Eingaben. Status Video ist nur zusammen mit G-TD-Video und TD/TD-Vereins-Schirm erlaubt.";
+      return "Bitte korrigiere: Ungültige Eingaben. Status Video ist nur zusammen mit G-TD-Video und TD erlaubt.";
     }
     return "Bitte korrigiere: Ungültige Eingaben.";
   }
@@ -3429,7 +3420,7 @@ if (typeof window.bindAutocomplete !== "function") {
 
       let emptyMessage = "Keine passende Person gefunden.";
       const courseSelected = result.statusCode && result.statusCode !== "Schüler" &&
-        CLASSIC_UI_STATUSES.includes(result.statusCode);
+        STUDENT_STATUSES.includes(result.statusCode);
       if (courseSelected && result.items.length === 0) {
         if (!result.q) {
           emptyMessage = "Keine Person mit offenem Kontingent für diesen Kurs vorhanden.";
@@ -3845,6 +3836,7 @@ async function setSeatFromEntry(seat, entry) {
   if (!input || !hid || !sel || sel.disabled || !specialStatusId || !hsel || hsel.disabled || !targetHeight) return false;
   if (specialId && (!specialStatus || status !== pricingSpecialStatusValue(specialId))) return false;
   if (!specialId && pricingSpecialStatusIdFromValue(status)) return false;
+  if (!specialId && !isOfficialStatusCode(status)) return false;
 
   // Person laden + Zulässigkeit prüfen (Enthaftung/Lehrerlizenz/Status)
   const p = await getPerson(pid);

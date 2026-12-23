@@ -880,8 +880,8 @@
 			  {% set ld = le.load %}
 			  {% set dt = (ld.actual_time or ld.scheduled_time or ld.created_at) if ld else None %}
 			  {% set status_code = (le.status_code or '') if le else '' %}
-			  {% set is_tandem_ku_eligible = status_code in ['TD', 'TD-Vereins-Schirm'] %}
-			  {% set is_video_ku_eligible = status_code in ['Video', 'Videomann'] %}
+			  {% set is_tandem_ku_eligible = status_code == 'TD' %}
+			  {% set is_video_ku_eligible = status_code == 'Video' %}
 			  {% set is_aff_teacher_ku_eligible = status_code == 'Aff-Lehrer' %}
 			  {% set is_ku_eligible = is_tandem_ku_eligible or is_video_ku_eligible or is_aff_teacher_ku_eligible %}
 			  {% set is_tandem_ku_row = invoice.is_tandem_kleinunternehmer and is_tandem_ku_eligible %}
@@ -917,7 +917,7 @@
 				<td class="text-end">{{ le.height_m }} m</td>
 				<td class="text-center">
 				  {% if le.gear_rental %}
-					<span title="Schirmmiete">🪂 Schirmmiete</span>
+					<span title="Fallschirmmiete">🪂 Fallschirmmiete</span>
 				  {% else %}
 					<span class="text-muted">–</span>
 				  {% endif %}
@@ -965,16 +965,16 @@
 	</div>
 
 	{# -------------------------
-	   2) Schirmmiete
+	   2) Fallschirmmiete
 	   ------------------------- #}
 	{% set r_meta = namespace(gross=0) %}
 	{% for item in invoice.items %}
-	  {% if item.description and item.description.startswith("Schirmmiete") %}
+	  {% if item.description and item.description.startswith(("Schirmmiete", "Fallschirmmiete", "Miete Fallschirm")) %}
 	    {% set r_meta.gross = r_meta.gross + (item.amount or 0) %}
 	  {% endif %}
 	{% endfor %}
 	<div class="pdf-hide-zero-section{% if r_meta.gross == 0 %} is-zero{% endif %}">
-	<h5 class="fw-bold mt-3">Schirmmiete</h5>
+	<h5 class="fw-bold mt-3">Fallschirmmiete</h5>
 	{% set r = namespace(net=0, vat=0, gross=0, found=false) %}
 	<div class="table-responsive mb-2">
 	  <table class="table table-striped align-middle">
@@ -995,7 +995,7 @@
 		</thead>
 		<tbody>
 		  {% for item in invoice.items %}
-			{% if item.description and item.description.startswith("Schirmmiete") and (not is_pdf_render or (item.amount or 0) != 0) %}
+			{% if item.description and item.description.startswith(("Schirmmiete", "Fallschirmmiete", "Miete Fallschirm")) and (not is_pdf_render or (item.amount or 0) != 0) %}
 			  {% set r.found = true %}
 			  {% set r.net = r.net + (item.net_amount or 0) %}
 			  {% set r.vat = r.vat + (item.vat_amount or 0) %}
@@ -1037,7 +1037,7 @@
 		  {% if not r.found %}
 			<tr>
 			  <td colspan="10" class="text-muted">
-				Keine Schirmmiete berechnet.
+				Keine Fallschirmmiete berechnet.
 			  </td>
 			</tr>
 		  {% endif %}
@@ -1046,7 +1046,7 @@
 		<tfoot>
 		  <tr class="table-light fw-bold">
 			<td colspan="7" class="text-end">
-			  Summe Schirmmiete
+			  Summe Fallschirmmiete
 			</td>
 			<td class="text-end col-net col-netvat-foot">
 			  {{ "{:,.2f}".format(r.net)

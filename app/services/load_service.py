@@ -15,8 +15,12 @@ import app
 from app import db
 from app.models.load import Load
 from app.models.billing_config import BillingPrice
-from app.helpers.status_code import normalize_status_code
-from app.constants import STUDENT_STATUSES, TANDEM_GUEST_STATUSES
+from app.helpers.status_code import (
+    is_technical_status_code,
+    normalize_status_code,
+    status_group_codes,
+)
+from app.constants import COST_STATUSES, STUDENT_STATUSES, TANDEM_GUEST_STATUSES
 from app.services.load_rules import _aff_student_level, _is_aff_teacher_status
 
 
@@ -184,27 +188,13 @@ def archive_effective_datetime(load: Load) -> Optional[datetime]:
 # Status-Klassifikations-Helfer
 # ============================================================
 
-def _status_text_parts(code: str, label: str) -> tuple[str, str]:
-    c = (code or "").strip()
-    l = (label or "").strip()
-    return c.upper(), l.upper()
-
-
 def _is_student_specific_status(code: str, label: str) -> bool:
-    cu, lu = _status_text_parts(code, label)
-    return (
-        "SCHUELER" in cu
-        or "SCHUELER" in lu
-        or "SCHÜLER" in cu
-        or "SCHÜLER" in lu
-    )
+    return normalize_status_code(code) in status_group_codes("student")
 
 
 def _is_teacher_specific_status(code: str, label: str) -> bool:
-    if _is_aff_student_status(code):
-        return False
-    cu, lu = _status_text_parts(code, label)
-    return "LEHRER" in cu or "LEHRER" in lu
+    code = normalize_status_code(code)
+    return code in status_group_codes("teacher") and not _is_aff_student_status(code)
 
 
 def _is_aff_student_status(code: str) -> bool:
@@ -212,9 +202,8 @@ def _is_aff_student_status(code: str) -> bool:
 
 
 def _is_cost_status(code: str, label: str) -> bool:
-    cu, lu = _status_text_parts(code, label)
-    keywords = ("MIETE", "SCHIRMMIETE", "ORGA")
-    return any(k in cu or k in lu for k in keywords)
+    code = normalize_status_code(code)
+    return code in COST_STATUSES or is_technical_status_code(code)
 
 
 def _is_gear_rental_forbidden_status(code: str) -> bool:

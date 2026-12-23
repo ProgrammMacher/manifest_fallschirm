@@ -12,8 +12,8 @@ def build_tandem_blocks(load):
     Liefert Block-/Single-Struktur für UI (Liste/Editor/Detail).
 
     Blocktypen:
-    - video3: G-TD-Video + r(TD/TD-Vereins-Schirm) + Video
-    - tandem2: G-TD + (TD/TD-Vereins-Schirm)
+    - video3: G-TD-Video + r(TD) + Video
+    - tandem2: G-TD + TD
     - instruction: Lehrer + 1..n Schüler (Sitznähe), Schüler ggf. mit 2 Lehrern (Warnung)
 
     Rückgabeformat:

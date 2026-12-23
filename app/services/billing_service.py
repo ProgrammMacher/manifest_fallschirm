@@ -4,17 +4,19 @@
 
 
 from datetime import datetime, date
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Optional, Tuple, List, Dict, Callable, Any
 from collections import defaultdict
+import logging
 import os  # ✅ Punkt 2.1: base_url / Pfade für WeasyPrint
 import base64
 import io
+import re
 
 from flask import render_template  # ✅ Punkt 2.1: Template serverseitig rendern
 
 from sqlalchemy.orm import joinedload
-from sqlalchemy import func  # case-insensitive Status-Lookups
+from sqlalchemy import func, or_  # case-insensitive Status-Lookups
 
 from app import db
 from app.models.invoice import Invoice
@@ -30,7 +32,10 @@ from app.models.billing_config import (
     BillingOrgaRule,  # ✅ NEU
 )
 from app.models.pricing_special_status import PricingSpecialStatusPrice
-from app.helpers.status_code import normalize_status_code
+from app.helpers.status_code import (
+    is_official_or_technical_status_code,
+    normalize_status_code,
+)
 from app.services.pricing_service import (
     PricingConfigurationError,
     get_active_work_period_for_date,
@@ -46,6 +51,8 @@ from app.constants import (
     MEMBER_STATUSES,
     NO_RENT_STATUSES,
 )
+
+_logger = logging.getLogger(__name__)
 
 # --------------------------------------------------
 # Hilfsfunktion für Bilder als Data-URIs (für PDF)
@@ -160,6 +167,12 @@ class BillingService:
     PARTNER_MEMBER_STATUSES = PARTNER_MEMBER_STATUSES
     MEMBER_STATUSES = MEMBER_STATUSES
     NO_RENT_STATUSES = NO_RENT_STATUSES
+    NORMAL_RENT_STATUSES = (
+        MEMBER_STATUSES
+        | PARTNER_MEMBER_STATUSES
+        | GUEST_STATUSES
+        | VIDEO_STATUSES
+    )
 
     # ---------------------------------------------------------
     # Helper: Rundung
@@ -233,6 +246,41 @@ class BillingService:
         )
 
     @staticmethod
+    def _is_ku_active_for_entry(
+        entry: LoadEntry,
+        *,
+        invoice: Invoice | None = None,
+        flags: Optional[Dict[str, bool]] = None,
+    ) -> bool:
+        """Verwendet Invoice-Flags vor Personen-Defaults, wie die Sprungabrechnung."""
+        if invoice is not None:
+            tandem_ku = bool(getattr(invoice, "is_tandem_kleinunternehmer", False))
+            video_ku = bool(getattr(invoice, "is_video_kleinunternehmer", False))
+            aff_ku = bool(getattr(invoice, "is_aff_teacher_kleinunternehmer", False))
+        else:
+            source = flags if flags is not None else getattr(entry, "person", None)
+            tandem_ku = bool(
+                source.get("is_tandem_kleinunternehmer", False)
+                if isinstance(source, dict)
+                else getattr(source, "is_tandem_kleinunternehmer", False)
+            )
+            video_ku = bool(
+                source.get("is_video_kleinunternehmer", False)
+                if isinstance(source, dict)
+                else getattr(source, "is_video_kleinunternehmer", False)
+            )
+            aff_ku = bool(
+                source.get("is_aff_teacher_kleinunternehmer", False)
+                if isinstance(source, dict)
+                else getattr(source, "is_aff_teacher_kleinunternehmer", False)
+            )
+        return (
+            (tandem_ku and BillingService._is_tandemmaster_jump_entry(entry))
+            or (video_ku and BillingService._is_video_jump_entry(entry))
+            or (aff_ku and BillingService._is_aff_teacher_jump_entry(entry))
+        )
+
+    @staticmethod
     def get_jump_item_calculation(
         *,
         entry: LoadEntry | None,
@@ -244,8 +292,17 @@ class BillingService:
         if gross == 0 and fallback_gross is not None:
             gross = BillingService._q2(fallback_gross)
 
+        vat_rate = (
+            BillingService._q2(
+                BillingService.get_entry_vat_rate(
+                    entry,
+                    ku_active_for_entry=ku_active_for_entry,
+                )
+            )
+            if entry
+            else Decimal("0.00")
+        )
         if ku_active_for_entry:
-            vat_rate = Decimal("0.00")
             payout_basis = BillingService.get_ku_credit_payout_basis_for_entry(entry=entry)
             payout_amount = BillingService.get_ku_credit_payout_amount_for_entry(
                 entry=entry,
@@ -255,7 +312,6 @@ class BillingService:
             price_source_eur = BillingService._q2(BillingService.calculate_price_for_entry(entry)) if entry else Decimal("0.00")
             price_source_vat_rate = BillingService._q2(BillingService.get_entry_vat_rate(entry)) if entry else Decimal("0.00")
         else:
-            vat_rate = BillingService._q2(BillingService.get_entry_vat_rate(entry)) if entry else Decimal("0.00")
             payout_basis = None
             payout_amount = None
             effective_amount = gross
@@ -304,28 +360,60 @@ class BillingService:
 
     @staticmethod
     def recalculate_invoice_ku_tax(invoice: Invoice) -> None:
-        """
-        Wendet §19 UStG ausschließlich auf ku-fähige Sprungpositionen an
-        (Tandemmaster + Video). Alle anderen Positionen bleiben unverändert.
-        """
-        is_tandem_ku = bool(getattr(invoice, "is_tandem_kleinunternehmer", False))
-        is_video_ku = bool(getattr(invoice, "is_video_kleinunternehmer", False))
-        is_aff_teacher_ku = bool(getattr(invoice, "is_aff_teacher_kleinunternehmer", False))
+        """Aktualisiert KU-Steuerwerte an Sprüngen und verlinkten automatischen Mieten."""
+        items = list(getattr(invoice, "items", []) or [])
+        rent_entries: Dict[int, LoadEntry] = {}
+        for item in items:
+            entry = getattr(item, "load_entry", None)
+            description = (getattr(item, "description", "") or "").strip()
+            if entry is None or not description.startswith(("Schirmmiete", "Fallschirmmiete")):
+                continue
+            try:
+                BillingService._parse_rent_description(description)
+                amount = Decimal(str(getattr(item, "amount", 0) or "0.00"))
+            except (PricingConfigurationError, InvalidOperation, ValueError) as exc:
+                raise PricingConfigurationError(
+                    f"Mietposition ID {getattr(item, 'id', '?')} ist für die KU-Umschaltung nicht eindeutig: {exc}"
+                ) from exc
+            if not amount.is_finite() or amount <= 0:
+                raise PricingConfigurationError(
+                    f"Mietposition ID {getattr(item, 'id', '?')} hat keinen positiven Bruttobetrag."
+                )
+            rent_entries[id(item)] = entry
 
-        for item in list(getattr(invoice, "items", []) or []):
-            if not BillingService._is_ku_eligible_jump_item(item):
+        for item in items:
+            entry = rent_entries.get(id(item)) or getattr(item, "load_entry", None)
+            if id(item) in rent_entries:
+                # Miete ist keine Gutschrift: Brutto, Anzahl, Beschreibung und
+                # KU-Gutschriftfelder bleiben unverändert.
+                ku_active = BillingService._is_ku_active_for_entry(
+                    entry,
+                    invoice=invoice,
+                )
+                vat_rate = BillingService._q2(
+                    BillingService.get_entry_vat_rate(
+                        entry,
+                        ku_active_for_entry=ku_active,
+                    )
+                )
+                gross = BillingService._q2(
+                    Decimal(str(getattr(item, "amount", 0) or "0.00"))
+                )
+                net, vat = BillingService.split_gross_into_net_and_vat(
+                    gross=gross,
+                    vat_rate=vat_rate,
+                )
+                item.vat_rate = vat_rate
+                item.net_amount = net
+                item.vat_amount = vat
                 continue
 
-            entry = getattr(item, "load_entry", None)
-            is_tandem_item = BillingService._is_tandemmaster_jump_entry(entry)
-            is_video_item = BillingService._is_video_jump_entry(entry)
-            is_aff_teacher_item = BillingService._is_aff_teacher_jump_entry(entry)
-            ku_active_for_item = (
-                (is_tandem_item and is_tandem_ku)
-                or (is_video_item and is_video_ku)
-                or (is_aff_teacher_item and is_aff_teacher_ku)
+            if not BillingService._is_ku_eligible_jump_item(item):
+                continue
+            ku_active_for_item = BillingService._is_ku_active_for_entry(
+                entry,
+                invoice=invoice,
             )
-
             gross = BillingService._q2(Decimal(str(getattr(item, "amount", 0) or "0.00")))
             calc = BillingService.get_jump_item_calculation(
                 entry=entry,
@@ -375,49 +463,33 @@ class BillingService:
     # MwSt-Satz für einen Entry bestimmen
     # ---------------------------------------------------------
     @staticmethod
-    def get_entry_vat_rate(entry: LoadEntry) -> Decimal:
-        # 1) Prefer eager-loaded relationship if present
-        if getattr(entry, "status_definition", None) and entry.status_definition.vat_rate is not None:
-            return Decimal(str(entry.status_definition.vat_rate))
-
-        # 2) Fallback: query active status definition by canonical code first
+    def get_entry_vat_rate(
+        entry: LoadEntry,
+        *,
+        ku_active_for_entry: bool = False,
+    ) -> Decimal:
+        if ku_active_for_entry:
+            return Decimal("0.00")
         code = normalize_status_code(getattr(entry, "status_code", "") or "")
-        sd = None
-        if code:
-            sd = (
-                StatusDefinition.query
-                .filter_by(code=code, is_active=True)
-                .order_by(StatusDefinition.valid_from.desc())
-                .first()
-            )
+        if not is_official_or_technical_status_code(code):
+            return Decimal("0.00")
 
-        # 3) Fallback: also resolve case-insensitive / variant matches
-        if not sd and code:
-            sd = (
-                StatusDefinition.query
-                .filter(StatusDefinition.code.is_not(None), StatusDefinition.code != "")
-                .filter(StatusDefinition.is_active.is_(True))
-                .filter(func.upper(StatusDefinition.code) == func.upper(code))
-                .order_by(StatusDefinition.valid_from.desc())
-                .first()
-            )
+        relationship = getattr(entry, "status_definition", None)
+        if (
+            relationship is not None
+            and normalize_status_code(relationship.code) == code
+            and relationship.vat_rate is not None
+        ):
+            return Decimal(str(relationship.vat_rate))
 
-        # 4) Fallback: direct raw-code lookup for legacy rows
-        if not sd:
-            raw_code = getattr(entry, "status_code", "") or ""
-            if raw_code:
-                sd = (
-                    StatusDefinition.query
-                    .filter(StatusDefinition.code.is_not(None), StatusDefinition.code != "")
-                    .filter(StatusDefinition.is_active.is_(True))
-                    .filter(func.upper(StatusDefinition.code) == func.upper(raw_code))
-                    .order_by(StatusDefinition.valid_from.desc())
-                    .first()
-                )
-
+        sd = (
+            StatusDefinition.query
+            .filter_by(code=code, is_active=True)
+            .order_by(StatusDefinition.valid_from.desc())
+            .first()
+        )
         if sd and sd.vat_rate is not None:
             return Decimal(str(sd.vat_rate))
-
         return Decimal("0.00")
 
     # ---------------------------------------------------------
@@ -481,7 +553,7 @@ class BillingService:
             return "gross"
 
         code = normalize_status_code(getattr(entry, "status_code", "") or "")
-        if code not in {"TD", "TD-Vereins-Schirm", "Video", "Aff-Lehrer"}:
+        if code not in {"TD", "Video", "Aff-Lehrer"}:
             return "gross"
 
         period_obj = period
@@ -604,87 +676,564 @@ class BillingService:
         )
 
     # =========================================================
-    # Schirmmiete (unverändert)
+    # Schirmmiete
     # =========================================================
     @staticmethod
-    def _entry_day(entry: LoadEntry) -> date:
-        # Fachregel: actual_time primär, scheduled_time nur Legacy-Fallback
+    def _entry_day(entry: LoadEntry, *, for_rent: bool = False) -> date:
         ld = getattr(entry, "load", None)
+        if for_rent:
+            dt = getattr(ld, "actual_time", None)
+            if dt is None:
+                load_id = getattr(ld, "id", None) or "?"
+                raise PricingConfigurationError(
+                    f"Load {load_id} hat keine Startzeit (actual_time). "
+                    "Die Mietberechnung benötigt die im Loadeditor eingetragene Startzeit."
+                )
+            return dt.date()
+
+        # Bestehender Nicht-Miet-Pfad (u. a. Orga) bleibt unverändert.
         dt = None
         if ld:
             dt = getattr(ld, "actual_time", None) or getattr(ld, "scheduled_time", None) or getattr(ld, "created_at", None)
         return (dt or getattr(entry, "created_at", None) or _local_now_naive()).date()
 
     @staticmethod
-    def _rent_category_from_status(status_code: str) -> Optional[str]:
-        status = normalize_status_code(status_code or "")
-        if status in BillingService.TM_STATUSES:
-            return "tm"
-        if status in BillingService.GUEST_STATUSES:
-            return "guest"
-        if status in BillingService.PARTNER_MEMBER_STATUSES:
-            return "partner_member"
-        if status in BillingService.MEMBER_STATUSES:
-            return "member"
-        return None
+    def _person_main_status(person: Optional[Person]) -> str:
+        """Zentrale Personenklassifikation für Billing und Mietkategorien."""
+        if bool(getattr(person, "is_tandem_guest", False)):
+            return "Tandemgast"
+        if bool(getattr(person, "is_partner_verein", False)):
+            return "Partner-Verein"
+        if bool(getattr(person, "is_member", False)):
+            return "Verein"
+        return "Gast"
 
     @staticmethod
-    def _rent_category_label(
-        category: str,
-        *,
-        has_partner_member: bool = False,
-        has_non_partner_member: bool = False,
-    ) -> str:
-        if category == "tm":
-            return "Tandemmaster"
-        if category == "guest":
-            return "Gast"
-        if category == "partner_member":
-            return "Partner-Verein"
-        if category == "member":
-            if has_partner_member and not has_non_partner_member:
-                return "Partner-Verein"
-            if has_non_partner_member and not has_partner_member:
-                return "Verein"
-            return "Verein/Partner-Verein"
-        return category
+    def _rent_category_for_entry(entry: LoadEntry) -> Optional[str]:
+        """Ermittelt die Mietkategorie aus Entry-Status und Personenmerkmalen."""
+        if entry is None:
+            return None
+        status = normalize_status_code(getattr(entry, "status_code", "") or "")
+        if status in BillingService.TM_STATUSES:
+            return "tm"
+        if status in BillingService.NO_RENT_STATUSES:
+            return None
+        if status not in BillingService.NORMAL_RENT_STATUSES:
+            return None
+
+        person = getattr(entry, "person", None)
+        if person is None:
+            # Keine erfundene Ersatzzuordnung ohne Personenkontext.
+            return None
+        main_status = BillingService._person_main_status(person)
+        if main_status == "Partner-Verein":
+            return "partner_member"
+        if main_status == "Verein":
+            return "member"
+        return "guest"
+
+    @staticmethod
+    def _rent_category_label(category: str) -> str:
+        return {
+            "member": "Fallschirmmiete Verein",
+            "partner_member": "Fallschirmmiete Partnerverein",
+            "guest": "Fallschirmmiete Gast",
+            "tm": "Fallschirmmiete Tandemmaster",
+        }.get(category, category)
 
     @staticmethod
     def _is_rent_eligible(entry: LoadEntry) -> bool:
         if not getattr(entry, "gear_rental", False):
             return False
-        status = normalize_status_code(getattr(entry, "status_code", "") or "")
-        if status in BillingService.NO_RENT_STATUSES:
-            return False
-        return BillingService._rent_category_from_status(status) is not None
+        return BillingService._rent_category_for_entry(entry) is not None
+
+    @staticmethod
+    def _validated_rent_price(raw: object, category: str) -> Decimal:
+        try:
+            text = str(raw).strip().replace("€", "").replace(" ", "").replace(",", ".")
+            value = Decimal(text)
+        except (InvalidOperation, ValueError, TypeError) as exc:
+            raise PricingConfigurationError(
+                f"Ungültiger Mietpreis für Kategorie '{category}': {raw!r}. "
+                "Erforderlich ist ein positiver Bruttobetrag."
+            ) from exc
+        if not value.is_finite() or value <= 0:
+            raise PricingConfigurationError(
+                f"Ungültiger Mietpreis für Kategorie '{category}': {raw!r}. "
+                "Erforderlich ist ein positiver Bruttobetrag."
+            )
+        return value
+
+    @staticmethod
+    def _validated_rent_cap(raw: object, category: str) -> int:
+        valid = False
+        value = 0
+        if isinstance(raw, int) and not isinstance(raw, bool):
+            value = raw
+            valid = True
+        elif isinstance(raw, str) and re.fullmatch(r"[0-9]+", raw.strip()):
+            value = int(raw.strip())
+            valid = True
+        if not valid or value < 1:
+            raise PricingConfigurationError(
+                f"Ungültige Tageshöchstgrenze für Kategorie '{category}': {raw!r}. "
+                "Erforderlich ist eine positive ganze Zahl ab 1."
+            )
+        return value
 
     @staticmethod
     def _rent_params(category: str, config: BillingConfig) -> Tuple[Decimal, int, Decimal]:
         if category == "member":
             return (
-                Decimal(str(config.canopy_rent_member_eur)),
-                int(config.canopy_rent_member_max_count or 0),
+                BillingService._validated_rent_price(config.canopy_rent_member_eur, category),
+                BillingService._validated_rent_cap(config.canopy_rent_member_max_count, category),
                 Decimal(str(config.canopy_rent_member_vat_rate)),
             )
         if category == "partner_member":
             return (
-                Decimal(str(getattr(config, "canopy_rent_partner_member_eur", config.canopy_rent_member_eur))),
-                int(getattr(config, "canopy_rent_partner_member_max_count", config.canopy_rent_member_max_count) or 0),
+                BillingService._validated_rent_price(
+                    getattr(config, "canopy_rent_partner_member_eur", config.canopy_rent_member_eur),
+                    category,
+                ),
+                BillingService._validated_rent_cap(
+                    getattr(config, "canopy_rent_partner_member_max_count", config.canopy_rent_member_max_count),
+                    category,
+                ),
                 Decimal(str(getattr(config, "canopy_rent_partner_member_vat_rate", config.canopy_rent_member_vat_rate))),
             )
         if category == "guest":
             return (
-                Decimal(str(config.canopy_rent_guest_eur)),
-                int(config.canopy_rent_guest_max_count or 0),
+                BillingService._validated_rent_price(config.canopy_rent_guest_eur, category),
+                BillingService._validated_rent_cap(config.canopy_rent_guest_max_count, category),
                 Decimal(str(config.canopy_rent_guest_vat_rate)),
             )
         if category == "tm":
             return (
-                Decimal(str(config.canopy_rent_tm_eur)),
-                int(config.canopy_rent_tm_max_count or 0),
+                BillingService._validated_rent_price(config.canopy_rent_tm_eur, category),
+                BillingService._validated_rent_cap(config.canopy_rent_tm_max_count, category),
                 Decimal(str(config.canopy_rent_tm_vat_rate)),
             )
-        return Decimal("0.00"), 0, Decimal("0.00")
+        raise PricingConfigurationError(f"Unbekannte Mietkategorie '{category}'.")
+
+    @staticmethod
+    def _parse_rent_description(description: str) -> Tuple[date, str, int]:
+        """Liest alte und neue automatische Mietbeschreibungen ohne Schätzung."""
+        text = (description or "").strip()
+        match = re.match(
+            r"^(?:Schirmmiete|Fallschirmmiete|Miete Fallschirm)\s+(?P<label>.+?)\s+am\s+"
+            r"(?P<day>\d{2}\.\d{2}\.\d{4}|\d{4}-\d{2}-\d{2})\s+"
+            r"\((?P<count>[0-9]+)\s*×\s*[^)]+\)",
+            text,
+        )
+        if not match:
+            raise PricingConfigurationError(
+                f"Mietpositionsbeschreibung ist nicht eindeutig lesbar: {text!r}."
+            )
+
+        label = match.group("label").strip()
+        if label.startswith("Fallschirmmiete "):
+            # Historischer Übergangsstand: 'Schirmmiete Fallschirmmiete …'.
+            label = label[len("Fallschirmmiete "):].strip()
+        # Alte Statuslabels enthielten Preis-/Cap-Zusätze in Klammern.
+        label = re.sub(r"\s*\([^()]*\)\s*$", "", label).strip()
+        category = {
+            "Verein": "member",
+            "member": "member",
+            "Partner-Verein": "partner_member",
+            "Partnerverein": "partner_member",
+            "partner_member": "partner_member",
+            "Gast": "guest",
+            "guest": "guest",
+            "Tandemmaster": "tm",
+            "tm": "tm",
+        }.get(label)
+        if category is None:
+            raise PricingConfigurationError(
+                f"Mietkategorie in Positionsbeschreibung ist nicht eindeutig: {label!r}."
+            )
+
+        raw_day = match.group("day")
+        try:
+            day = datetime.strptime(
+                raw_day,
+                "%d.%m.%Y" if "." in raw_day else "%Y-%m-%d",
+            ).date()
+        except ValueError as exc:
+            raise PricingConfigurationError(
+                f"Mietdatum in Positionsbeschreibung ist ungültig: {raw_day!r}."
+            ) from exc
+        count = int(match.group("count"))
+        if count < 1:
+            raise PricingConfigurationError(
+                f"Mietanzahl in Positionsbeschreibung muss positiv sein: {count}."
+            )
+        return day, category, count
+
+    @staticmethod
+    def _billed_rent_snapshots(person_ids: List[int]) -> List[Dict[str, Any]]:
+        """Liest gültige Mietpositionen finaler Rechnungen einschließlich ihrer Snapshots."""
+        ids = sorted({int(pid) for pid in (person_ids or []) if pid})
+        if not ids:
+            return []
+        rows = (
+            db.session.query(InvoiceItem, Invoice, LoadEntry, Load)
+            .join(Invoice, Invoice.id == InvoiceItem.invoice_id)
+            .outerjoin(LoadEntry, LoadEntry.id == InvoiceItem.load_entry_id)
+            .outerjoin(Load, Load.id == LoadEntry.load_id)
+            .filter(
+                Invoice.stage == "final",
+                Invoice.is_deleted.is_(False),
+                or_(
+                    InvoiceItem.description.like("Schirmmiete%"),
+                    InvoiceItem.description.like("Fallschirmmiete%"),
+                    InvoiceItem.description.like("Miete Fallschirm Verein%"),
+                    InvoiceItem.description.like("Miete Fallschirm Partner-Verein%"),
+                    InvoiceItem.description.like("Miete Fallschirm Partnerverein%"),
+                    InvoiceItem.description.like("Miete Fallschirm Gast%"),
+                    InvoiceItem.description.like("Miete Fallschirm Tandemmaster%"),
+                ),
+                or_(
+                    Invoice.person_id.in_(ids),
+                    LoadEntry.person_id.in_(ids),
+                ),
+            )
+            .order_by(InvoiceItem.id.asc())
+            .all()
+        )
+        result: List[Dict[str, Any]] = []
+        for item, invoice, entry, load in rows:
+            try:
+                day, category, count = BillingService._parse_rent_description(
+                    getattr(item, "description", "") or ""
+                )
+                amount = Decimal(str(getattr(item, "amount", 0) or "0.00"))
+                net_amount = Decimal(str(getattr(item, "net_amount", 0) or "0.00"))
+                vat_amount = Decimal(str(getattr(item, "vat_amount", 0) or "0.00"))
+                vat_rate = Decimal(str(getattr(item, "vat_rate", 0) or "0.00"))
+            except (PricingConfigurationError, InvalidOperation, ValueError) as exc:
+                raise PricingConfigurationError(
+                    f"Historische Mietposition ID {getattr(item, 'id', '?')} ist nicht eindeutig auswertbar: {exc}"
+                ) from exc
+            if not amount.is_finite() or amount <= 0:
+                raise PricingConfigurationError(
+                    f"Historische Mietposition ID {item.id} hat keinen positiven Bruttobetrag."
+                )
+
+            invoice_person_id = getattr(invoice, "person_id", None)
+            entry_person_id = getattr(entry, "person_id", None)
+            if (
+                invoice_person_id is not None
+                and entry_person_id is not None
+                and int(invoice_person_id) != int(entry_person_id)
+            ):
+                raise PricingConfigurationError(
+                    f"Historische Mietposition ID {item.id} ist keiner eindeutigen Person zuordenbar."
+                )
+            person_id = invoice_person_id if invoice_person_id is not None else entry_person_id
+            if person_id is None:
+                raise PricingConfigurationError(
+                    f"Historische Mietposition ID {item.id} hat keine eindeutige Person."
+                )
+
+            actual_time = getattr(load, "actual_time", None)
+            sort_key = None
+            if (
+                actual_time is not None
+                and actual_time.date() == day
+                and entry is not None
+                and load is not None
+            ):
+                sort_key = (
+                    actual_time,
+                    int(getattr(load, "id", 0) or 0),
+                    int(getattr(entry, "id", 0) or 0),
+                )
+            person = getattr(invoice, "person", None) or getattr(entry, "person", None)
+            result.append({
+                "invoice_item_id": int(item.id),
+                "invoice_id": int(invoice.id),
+                "invoice": invoice,
+                "load_entry_id": getattr(item, "load_entry_id", None),
+                "person_id": int(person_id),
+                "person_name": getattr(person, "full_name", "") or "",
+                "day": day,
+                "category": category,
+                "count": count,
+                "gross": BillingService._q2(amount),
+                "net": BillingService._q2(net_amount),
+                "vat": BillingService._q2(vat_amount),
+                "vat_rate": BillingService._q2(vat_rate),
+                "description": getattr(item, "description", "") or "",
+                "item_type": "Schirmmiete",
+                "item_source": getattr(item, "item_source", "") or "",
+                "load_id": getattr(load, "id", None),
+                "load_number": getattr(load, "load_number", "") or "",
+                "airfield": getattr(getattr(load, "airfield", None), "name", "") or "",
+                "sort_key": sort_key,
+                "incomplete_collision_context": bool(count > 1 or sort_key is None),
+            })
+        return result
+
+    @staticmethod
+    def _rent_counts_from_snapshots(
+        snapshots: List[Dict[str, Any]],
+    ) -> Dict[Tuple[int, date, str], Dict[str, Any]]:
+        """Aggregiert dieselben Cap-Zähler wie A2.4.2 aus gelesenen Snapshots."""
+        result: Dict[Tuple[int, date, str], Dict[str, Any]] = {}
+        for snapshot in snapshots:
+            key = (
+                int(snapshot["person_id"]),
+                snapshot["day"],
+                snapshot["category"],
+            )
+            info = result.setdefault(
+                key,
+                {"count": 0, "sort_keys": [], "incomplete_collision_context": False},
+            )
+            info["count"] += int(snapshot["count"])
+            if snapshot.get("sort_key") is not None:
+                info["sort_keys"].append(snapshot["sort_key"])
+            if snapshot.get("incomplete_collision_context"):
+                info["incomplete_collision_context"] = True
+        return result
+
+    @staticmethod
+    def _billed_rent_counts(person_ids: List[int]) -> Dict[Tuple[int, date, str], Dict[str, Any]]:
+        """Zählt tatsächlich vorhandene Mietpositionen finaler Rechnungen je Cap-Schlüssel."""
+        return BillingService._rent_counts_from_snapshots(
+            BillingService._billed_rent_snapshots(person_ids)
+        )
+
+    @staticmethod
+    def _calculate_rent_lines(
+        entries: List[LoadEntry],
+        config: BillingConfig,
+        *,
+        invoice: Invoice | None = None,
+        ku_flags: Optional[Dict[str, bool]] = None,
+        open_only: bool = False,
+        billed_counts: Optional[Dict[Tuple[int, date, str], Dict[str, Any]]] = None,
+        exclude_entry_ids: Optional[set[int]] = None,
+    ) -> Dict[str, Any]:
+        """Gemeinsame Cap-Auswahl; MwSt-Gruppierung erfolgt erst danach."""
+        groups: Dict[Tuple[int, date, str], List[Tuple[Tuple[datetime, int, int], LoadEntry]]] = {}
+        for entry in list(entries or []):
+            if entry is None:
+                continue
+            category = BillingService._rent_category_for_entry(entry)
+            if not category or not bool(getattr(entry, "gear_rental", False)):
+                continue
+            if open_only and bool(getattr(entry, "billed", False)):
+                continue
+            day = BillingService._entry_day(entry, for_rent=True)
+            person_id = getattr(entry, "person_id", None) or getattr(getattr(entry, "person", None), "id", None)
+            if person_id is None:
+                raise PricingConfigurationError(
+                    f"Mietpflichtiger Entry ID {getattr(entry, 'id', '?')} hat keine eindeutige Person."
+                )
+            load = getattr(entry, "load", None)
+            sort_key = (
+                getattr(load, "actual_time"),
+                int(getattr(load, "id", 0) or 0),
+                int(getattr(entry, "id", 0) or 0),
+            )
+            groups.setdefault((int(person_id), day, category), []).append((sort_key, entry))
+
+        if not groups:
+            return {"lines": [], "conflicts": []}
+        excluded_entry_ids = {int(entry_id) for entry_id in (exclude_entry_ids or set())}
+        if open_only:
+            if billed_counts is None:
+                snapshots = BillingService._billed_rent_snapshots([key[0] for key in groups])
+                counts = BillingService._rent_counts_from_snapshots(snapshots)
+                excluded_entry_ids.update(
+                    int(snapshot["load_entry_id"])
+                    for snapshot in snapshots
+                    if snapshot.get("load_entry_id") is not None
+                )
+            else:
+                counts = billed_counts
+            if excluded_entry_ids:
+                groups = {
+                    key: [
+                        pair for pair in items
+                        if int(getattr(pair[1], "id", 0) or 0) not in excluded_entry_ids
+                    ]
+                    for key, items in groups.items()
+                }
+                groups = {key: items for key, items in groups.items() if items}
+            if not groups:
+                return {"lines": [], "conflicts": []}
+        else:
+            counts = {}
+
+        lines: List[Dict[str, Any]] = []
+        conflicts: List[Dict[str, Any]] = []
+        for key, items in groups.items():
+            person_id, day, category = key
+            items.sort(key=lambda pair: pair[0])
+            price, cap, _legacy_config_vat = BillingService._rent_params(category, config)
+            info = counts.get(
+                key,
+                {"count": 0, "sort_keys": [], "incomplete_collision_context": False},
+            )
+            already_billed = int(info["count"]) if open_only else 0
+            remaining = max(cap - already_billed, 0)
+            selected = items[:remaining]
+            deferred = items[remaining:]
+
+            if open_only and already_billed:
+                billed_keys = info.get("sort_keys", [])
+                collision_items = [
+                    entry for sort_key, entry in items
+                    if billed_keys and sort_key < max(billed_keys)
+                ]
+                if collision_items:
+                    entry_ids = [getattr(entry, "id", None) for entry in collision_items]
+                    message = (
+                        f"Rückwirkungs-/Cap-Konflikt für Person {person_id} am {day.isoformat()} "
+                        f"({category}): Entry-IDs {entry_ids} würden die chronologische Auswahl "
+                        f"verändern. Bereits abgerechnete Anzahl {already_billed}; historische "
+                        "Rechnungen und MwSt-Snapshots bleiben unverändert."
+                    )
+                    conflicts.append({
+                        "type": "retroactive_cap",
+                        "message": message,
+                        "person_id": person_id,
+                        "day": day,
+                        "category": category,
+                        "entry_ids": entry_ids,
+                        "deferred_entry_ids": [getattr(entry, "id", None) for _, entry in deferred],
+                        "billed_count": already_billed,
+                        "cap": cap,
+                    })
+                if info.get("incomplete_collision_context"):
+                    message = (
+                        f"Kollisionskontext historischer Mietpositionen für Person {person_id} "
+                        f"am {day.isoformat()} ({category}) ist unvollständig. Bestand bleibt "
+                        "unverändert; offene Entries erhalten nur das nachweisbare Rest-Cap."
+                    )
+                    conflicts.append({
+                        "type": "incomplete_billed_context",
+                        "message": message,
+                        "person_id": person_id,
+                        "day": day,
+                        "category": category,
+                        "billed_count": already_billed,
+                        "cap": cap,
+                    })
+
+            by_vat: Dict[Decimal, List[LoadEntry]] = {}
+            for _sort_key, entry in selected:
+                ku_active = BillingService._is_ku_active_for_entry(
+                    entry,
+                    invoice=invoice,
+                    flags=ku_flags,
+                )
+                vat_rate = BillingService._q2(
+                    BillingService.get_entry_vat_rate(
+                        entry,
+                        ku_active_for_entry=ku_active,
+                    )
+                )
+                by_vat.setdefault(vat_rate, []).append(entry)
+            for vat_rate, tax_entries in by_vat.items():
+                count = len(tax_entries)
+                gross = BillingService._q2(price * Decimal(count))
+                net, vat = BillingService.split_gross_into_net_and_vat(
+                    gross=gross,
+                    vat_rate=vat_rate,
+                )
+                lines.append({
+                    "person_id": person_id,
+                    "day": day,
+                    "category": category,
+                    "entries": tax_entries,
+                    "entry_id": getattr(tax_entries[0], "id", None),
+                    "count": count,
+                    "price": price,
+                    "cap": cap,
+                    "billed_count": already_billed,
+                    "vat_rate": vat_rate,
+                    "gross": gross,
+                    "net": net,
+                    "vat": vat,
+                })
+
+        lines.sort(key=lambda line: (
+            line["person_id"], line["day"], line["category"],
+            line["vat_rate"], line["entry_id"] or 0,
+        ))
+        for conflict in conflicts:
+            _logger.warning(conflict["message"])
+        return {"lines": lines, "conflicts": conflicts}
+
+    @staticmethod
+    def _select_rent_snapshots_for_entries(
+        snapshots: List[Dict[str, Any]],
+        entries: List[LoadEntry],
+    ) -> List[Dict[str, Any]]:
+        """Wählt Snapshots filterbezogen aus und dedupliziert über InvoiceItem.id."""
+        entry_ids = {
+            int(getattr(entry, "id", 0) or 0)
+            for entry in entries
+            if int(getattr(entry, "id", 0) or 0) > 0
+        }
+        billed_keys = set()
+        for entry in entries:
+            if not bool(getattr(entry, "billed", False)):
+                continue
+            category = BillingService._rent_category_for_entry(entry)
+            if not category or not bool(getattr(entry, "gear_rental", False)):
+                continue
+            load = getattr(entry, "load", None)
+            actual_time = getattr(load, "actual_time", None)
+            person_id = getattr(entry, "person_id", None) or getattr(getattr(entry, "person", None), "id", None)
+            if actual_time is not None and person_id is not None:
+                billed_keys.add((int(person_id), actual_time.date(), category))
+
+        selected: List[Dict[str, Any]] = []
+        seen_item_ids = set()
+        for snapshot in snapshots:
+            item_id = int(snapshot["invoice_item_id"])
+            if item_id in seen_item_ids:
+                continue
+            seen_item_ids.add(item_id)
+            key = (
+                int(snapshot["person_id"]),
+                snapshot["day"],
+                snapshot["category"],
+            )
+            if snapshot.get("load_entry_id") in entry_ids or key in billed_keys:
+                selected.append(snapshot)
+        return selected
+
+    @staticmethod
+    def _rent_snapshot_item(snapshot: Dict[str, Any]) -> Dict[str, Any]:
+        """Übernimmt einen Miet-Snapshot unverändert in die Statistikzeile."""
+        return {
+            "date": snapshot["day"],
+            "time": "",
+            "load_id": snapshot.get("load_id"),
+            "load_number": snapshot.get("load_number", ""),
+            "airfield": snapshot.get("airfield", ""),
+            "person_id": snapshot["person_id"],
+            "person_name": snapshot.get("person_name", ""),
+            "desc": snapshot["description"],
+            "gross": snapshot["gross"],
+            "net": snapshot["net"],
+            "vat": snapshot["vat"],
+            "vat_rate": snapshot["vat_rate"],
+            "item_type": "Schirmmiete",
+            "item_source": snapshot.get("item_source", ""),
+            "category": snapshot["category"],
+            "count": int(snapshot["count"]),
+            "invoice_item_id": int(snapshot["invoice_item_id"]),
+            "invoice_id": int(snapshot["invoice_id"]),
+            "invoice": snapshot.get("invoice"),
+            "load_entry_id": snapshot.get("load_entry_id"),
+            "snapshot": True,
+        }
 
     @staticmethod
     def compute_extras_for_entries(
@@ -693,10 +1242,12 @@ class BillingService:
         entry_matches: Optional[Callable[[LoadEntry], bool]] = None,
         include_rental_items: bool = False,
         include_orga_items: bool = False,
+        include_billed_snapshots: bool = True,
+        ku_flags: Optional[Dict[str, bool]] = None,
     ) -> Dict[str, Any]:
         """
-        Zentrale Berechnung für Zusatzpositionen (Schirmmiete + Orga).
-        Kann von Abrechnung und Statistik mit unterschiedlicher Datenbasis genutzt werden.
+        Zentrale Zusatzpositionsberechnung: Miet-Snapshots plus offene Live-Miete.
+        Mit include_billed_snapshots=False werden nur offene Beträge ausgewiesen.
         """
         def _money(v) -> Decimal:
             try:
@@ -732,111 +1283,120 @@ class BillingService:
         except Exception:
             config = None
 
-        # --- Schirmmiete: pro Tag/Kategorie mit max_count-Cap ---
+        # --- Schirmmiete: Snapshots unverändert, offene Entries live mit Rest-Cap ---
+        rental_conflicts: List[Dict[str, Any]] = []
+        open_entries = [e for e in filtered_entries if not bool(getattr(e, "billed", False))]
+        rent_person_ids = set()
+        snapshot_person_ids = set()
+        for entry in filtered_entries:
+            category = BillingService._rent_category_for_entry(entry)
+            person_id = getattr(entry, "person_id", None) or getattr(getattr(entry, "person", None), "id", None)
+            if person_id is not None:
+                snapshot_person_ids.add(int(person_id))
+            if category and person_id is not None and bool(getattr(entry, "gear_rental", False)):
+                rent_person_ids.add(int(person_id))
+        if not include_billed_snapshots:
+            snapshot_person_ids = rent_person_ids
+        need_snapshots = bool(snapshot_person_ids) and (
+            include_billed_snapshots or bool(config and open_entries)
+        )
+        snapshots = (
+            BillingService._billed_rent_snapshots(sorted(snapshot_person_ids))
+            if need_snapshots
+            else []
+        )
+        billed_counts = BillingService._rent_counts_from_snapshots(snapshots)
         if config:
-            rent_counts: Dict[Tuple[date, str], int] = defaultdict(int)
-            for e in filtered_entries:
-                try:
-                    if not BillingService._is_rent_eligible(e):
-                        continue
-                    cat = BillingService._rent_category_from_status(getattr(e, "status_code", None))
-                    if not cat:
-                        continue
-                    day_key = BillingService._entry_day(e)
-                    rent_counts[(day_key, cat)] += 1
-                except Exception:
-                    continue
+            live_result = BillingService._calculate_rent_lines(
+                open_entries,
+                config,
+                ku_flags=ku_flags,
+                open_only=True,
+                billed_counts=billed_counts,
+                exclude_entry_ids={
+                    int(snapshot["load_entry_id"])
+                    for snapshot in snapshots
+                    if snapshot.get("load_entry_id") is not None
+                },
+            )
+        else:
+            live_result = {"lines": [], "conflicts": []}
+        rental_conflicts = live_result["conflicts"]
 
-            for (day_key, cat), count in rent_counts.items():
-                try:
-                    price, max_count, vat_rate = BillingService._rent_params(cat, config)
-                except Exception:
-                    continue
+        rent_values: List[Dict[str, Any]] = []
+        if include_billed_snapshots:
+            selected_snapshots = BillingService._select_rent_snapshots_for_entries(
+                snapshots,
+                filtered_entries,
+            )
+            rent_values.extend(
+                BillingService._rent_snapshot_item(snapshot)
+                for snapshot in selected_snapshots
+            )
 
-                max_count_int = None
-                try:
-                    max_count_int = int(max_count) if max_count is not None else None
-                except Exception:
-                    max_count_int = None
+        for line in live_result["lines"]:
+            gross = line["gross"]
+            net = line["net"]
+            vat = line["vat"]
+            vat_rate = line["vat_rate"]
+            price = line["price"]
+            charged = line["count"]
+            day_key = line["day"]
+            cat = line["category"]
+            price_str = (
+                "{:,.2f}".format(_money(price))
+                .replace(",", "X")
+                .replace(".", ",")
+                .replace("X", ".")
+            )
+            person_names = []
+            for entry in line["entries"]:
+                person = getattr(entry, "person", None)
+                if person:
+                    name = f"{getattr(person, 'last_name', '')} {getattr(person, 'first_name', '')}".strip()
+                else:
+                    name = f"Person #{getattr(entry, 'person_id', '')}"
+                if name and name not in person_names:
+                    person_names.append(name)
+            person_str = ", ".join(person_names)
+            label = BillingService._rent_category_label(cat)
+            desc = (
+                f"{label} am {day_key.strftime('%Y-%m-%d')} "
+                f"({charged} × {price_str})"
+            )
+            if person_str:
+                desc += f" — {person_str}"
+            first_entry = line["entries"][0]
+            load = getattr(first_entry, "load", None)
+            rent_values.append({
+                "date": day_key,
+                "time": "",
+                "load_id": None,
+                "load_number": "",
+                "airfield": getattr(getattr(load, "airfield", None), "name", ""),
+                "person_id": line["person_id"],
+                "person_name": person_str,
+                "desc": desc,
+                "gross": gross,
+                "net": net,
+                "vat": vat,
+                "vat_rate": vat_rate,
+                "item_type": "Schirmmiete",
+                "category": cat,
+                "count": charged,
+                "invoice_item_id": None,
+                "invoice_id": None,
+                "load_entry_id": line.get("entry_id"),
+                "snapshot": False,
+            })
 
-                charged = min(count, max_count_int) if max_count_int and max_count_int > 0 else count
-                if charged <= 0:
-                    continue
-
-                try:
-                    gross = BillingService._q2(_money(price) * Decimal(charged))
-                    net, vat = BillingService.split_gross_into_net_and_vat(
-                        gross=gross,
-                        vat_rate=_money(vat_rate),
-                    )
-                except Exception:
-                    gross = net = vat = Decimal("0.00")
-
-                rental_sum_gross += gross
-                rental_sum_net += net
-                rental_sum_vat += vat
-
-                if include_rental_items:
-                    price_str = (
-                        "{:,.2f}".format(_money(price))
-                        .replace(",", "X")
-                        .replace(".", ",")
-                        .replace("X", ".")
-                    )
-                    day_label = day_key.strftime("%Y-%m-%d")
-                    # Personen für diese Schirmmiete-Position sammeln
-                    person_names = []
-                    for e in filtered_entries:
-                        try:
-                            cat_e = BillingService._rent_category_from_status(getattr(e, "status_code", None))
-                            day_e = BillingService._entry_day(e)
-                            if cat_e == cat and day_e == day_key:
-                                person = getattr(e, "person", None)
-                                if person:
-                                    name = f"{getattr(person, 'last_name', '')} {getattr(person, 'first_name', '')}".strip()
-                                else:
-                                    name = f"Person #{getattr(e, 'person_id', '')}"
-                                if name and name not in person_names:
-                                    person_names.append(name)
-                        except Exception:
-                            continue
-                    person_str = ", ".join(person_names)
-                    desc = f"Schirmmiete {cat} am {day_label} ({charged} × {price_str})"
-                    if person_str:
-                        desc += f" — {person_str}"
-                    # Datum und Flugplatz aus den zugehörigen Einträgen bestimmen (erster Treffer)
-                    date_val = None
-                    airfield_val = ""
-                    person_id_val = None
-                    for e in filtered_entries:
-                        try:
-                            cat_e = BillingService._rent_category_from_status(getattr(e, "status_code", None))
-                            day_e = BillingService._entry_day(e)
-                            if cat_e == cat and day_e == day_key:
-                                if not date_val:
-                                    date_val = day_e
-                                ld = getattr(e, "load", None)
-                                if ld and not airfield_val:
-                                    airfield_val = getattr(getattr(ld, "airfield", None), "name", "")
-                                if person_id_val is None:
-                                    person_id_val = getattr(e, "person_id", None)
-                        except Exception:
-                            continue
-                    rental_items.append({
-                        "date": date_val,
-                        "time": "",  # Uhrzeit entfällt
-                        "load_id": None,
-                        "load_number": "",
-                        "airfield": airfield_val,
-                        "person_id": person_id_val,
-                        "person_name": person_str,
-                        "desc": desc,
-                        "gross": gross,
-                        "net": net,
-                        "vat": vat,
-                        "vat_rate": _money(vat_rate),
-                        "item_type": "Schirmmiete",
-                    })
+        for item in rent_values:
+            rental_sum_gross += item["gross"]
+            rental_sum_net += item["net"]
+            rental_sum_vat += item["vat"]
+        rental_count = sum(int(item.get("count", 0) or 0) for item in rent_values)
+        if include_rental_items:
+            rental_items.extend(rent_values)
 
         # --- Orga: pro Person + Periode, mit Merge identischer Konfiguration ---
         by_person: Dict[int, List[LoadEntry]] = defaultdict(list)
@@ -972,6 +1532,8 @@ class BillingService:
 
         return {
             "rental_items": rental_items,
+            "rental_count": rental_count,
+            "rental_conflicts": rental_conflicts,
             "orga_items": orga_items,
             "rental_sum_net": rental_sum_net,
             "rental_sum_vat": rental_sum_vat,
@@ -1136,10 +1698,9 @@ class BillingService:
             gross = BillingService._q2(
                 BillingService.calculate_price_for_entry(entry)
             )
-            ku_active_for_entry = (
-                (bool(getattr(invoice, "is_tandem_kleinunternehmer", False)) and BillingService._is_tandemmaster_jump_entry(entry))
-                or (bool(getattr(invoice, "is_video_kleinunternehmer", False)) and BillingService._is_video_jump_entry(entry))
-                or (bool(getattr(invoice, "is_aff_teacher_kleinunternehmer", False)) and BillingService._is_aff_teacher_jump_entry(entry))
+            ku_active_for_entry = BillingService._is_ku_active_for_entry(
+                entry,
+                invoice=invoice,
             )
             calc = BillingService.get_jump_item_calculation(
                 entry=entry,
@@ -1192,85 +1753,44 @@ class BillingService:
         invoice: Invoice,
         entries: List[LoadEntry],
         config: Optional[BillingConfig]
-    ) -> None:
-        """
-        Schirmmiete-Positionen (1:1 Logik, zentralisiert).
-        """
+    ) -> List[Dict[str, Any]]:
+        """Erzeugt ausschließlich neue, positive Mietpositionen für offene Entries."""
         if not config:
-            return
-
-        counts: Dict[Tuple[date, str], Dict[str, Optional[int]]] = defaultdict(
-            lambda: {
-                "count": 0,
-                "rep": None,
-                "has_partner_member": 0,
-                "has_non_partner_member": 0,
-            }
+            return []
+        result = BillingService._calculate_rent_lines(
+            entries,
+            config,
+            invoice=invoice,
+            open_only=True,
         )
-
-        for e in entries:
-            if not BillingService._is_rent_eligible(e):
-                continue
-            cat = BillingService._rent_category_from_status(e.status_code)
-            if not cat:
-                continue
-            key = (BillingService._entry_day(e), cat)
-            counts[key]["count"] += 1
-            counts[key]["rep"] = counts[key]["rep"] or e.id
-            if cat == "member":
-                status = normalize_status_code(getattr(e, "status_code", "") or "")
-                if status in BillingService.PARTNER_MEMBER_STATUSES:
-                    counts[key]["has_partner_member"] = 1
-                else:
-                    counts[key]["has_non_partner_member"] = 1
-
-        for (day, cat), info in counts.items():
-            price, max_count, vat_rate = BillingService._rent_params(cat, config)
-
-            # max_count == 0 bedeutet "unbegrenzt"
-            if max_count and max_count > 0:
-                charged = min(int(info["count"] or 0), int(max_count))
-            else:
-                charged = int(info["count"] or 0)
-
-            if charged <= 0:
-                continue
-
-            gross = BillingService._q2(
-                Decimal(str(price or "0.00")) * Decimal(charged)
-            )
-            net, vat = BillingService.split_gross_into_net_and_vat(
-                gross=gross,
-                vat_rate=vat_rate
-            )
-
+        for line in result["lines"]:
+            day = line["day"]
+            cat = line["category"]
+            charged = line["count"]
+            price = line["price"]
             price_str = (
                 "{:,.2f}".format(price)
                 .replace(",", "X")
                 .replace(".", ",")
                 .replace("X", ".")
             )
-            label = BillingService._rent_category_label(
-                cat,
-                has_partner_member=bool(info.get("has_partner_member")),
-                has_non_partner_member=bool(info.get("has_non_partner_member")),
-            )
+            label = BillingService._rent_category_label(cat)
             description = (
-                f"Schirmmiete {label} am {day.strftime('%d.%m.%Y')} "
+                f"{label} am {day.strftime('%d.%m.%Y')} "
                 f"({charged} × {price_str})"
             )
-
             db.session.add(
                 InvoiceItem(
                     invoice_id=invoice.id,
-                    load_entry_id=info["rep"],
-                    amount=gross,
-                    vat_rate=vat_rate,
-                    net_amount=net,
-                    vat_amount=vat,
+                    load_entry_id=line["entry_id"],
+                    amount=line["gross"],
+                    vat_rate=line["vat_rate"],
+                    net_amount=line["net"],
+                    vat_amount=line["vat"],
                     description=description,
                 )
             )
+        return result["conflicts"]
 
     @staticmethod
     def _group_entries_for_orga(
@@ -1357,13 +1877,13 @@ class BillingService:
 
         for entry in list(entries or []):
             try:
-                is_tandemmaster_jump = BillingService._is_tandemmaster_jump_entry(entry)
-                is_video_jump = BillingService._is_video_jump_entry(entry)
-                is_aff_teacher_jump = BillingService._is_aff_teacher_jump_entry(entry)
-                ku_active_for_entry = (
-                    (is_tandem_kleinunternehmer and is_tandemmaster_jump)
-                    or (is_video_kleinunternehmer and is_video_jump)
-                    or (is_aff_teacher_kleinunternehmer and is_aff_teacher_jump)
+                ku_active_for_entry = BillingService._is_ku_active_for_entry(
+                    entry,
+                    flags={
+                        "is_tandem_kleinunternehmer": is_tandem_kleinunternehmer,
+                        "is_video_kleinunternehmer": is_video_kleinunternehmer,
+                        "is_aff_teacher_kleinunternehmer": is_aff_teacher_kleinunternehmer,
+                    },
                 )
                 calc = BillingService.get_jump_item_calculation(
                     entry=entry,

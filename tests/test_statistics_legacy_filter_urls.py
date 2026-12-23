@@ -54,13 +54,13 @@ def _assert_form_without_legacy_fields(html):
         assert f'name="{name}"' not in form
         assert name not in selects
     assert ">Tanken</label>" not in form
-    assert ">Schirmmiete</label>" not in form
+    assert ">Fallschirmmiete</label>" not in form
     assert "Anwenden" in form and "Reset" in form
     assert "col-xl-12 d-flex gap-2 align-self-end" in form
     assert "Schnellfilter:" in html
     assert '<div class="d-flex gap-2 flex-wrap ms-md-auto">' in html
     assert "Tank‑Loads" in html
-    assert "Schirmmiete-Positionen" in html
+    assert "Fallschirmmiete-Positionen" in html
 
 
 def _assert_export_links_keep_args(html, args):
@@ -94,7 +94,7 @@ def _assert_legacy_pdfs(app, monkeypatch, args, context):
         assert pdf_bytes.startswith(b"%PDF")
         _assert_summary_text(_pdf_top(pdf_html), context)
         assert "Tank-Stops" in pdf_html
-        assert "Schirmmiete-Positionen" in pdf_html
+        assert "Fallschirmmiete-Positionen" in pdf_html
         assert_operational_tiles(document, expected_invoice_count=context["invoice_count"])
         _assert_pdf_page_geometry(document)
 
@@ -173,4 +173,4 @@ def test_combined_legacy_urls_keep_intersection_and_export_parameters(
     assert context["tank_loads"] == 1
     assert context["gear_entries"] == (1 if wanted else 0)
     html = _assert_legacy_html(app, args, context)
-    assert "Tank‑Loads" in html and "Schirmmiete-Positionen" in html
+    assert "Tank‑Loads" in html and "Fallschirmmiete-Positionen" in html

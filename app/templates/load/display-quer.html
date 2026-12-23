@@ -232,6 +232,7 @@
 {% endblock %}
 
 {% block content %}
+{% include "load/partials/status_registry.html" %}
 
 <div class="display-topbar">
   <div class="display-now">
@@ -322,7 +323,7 @@
                 <div>{{ e.status_code }}</div>
                 <div>{{ e.height_m }} m</div>
                 {% if e.gear_rental %}
-                  <div>Schirmmiete 🪂</div>
+                  <div>Fallschirmmiete 🪂</div>
                 {% endif %}
               </div>
             </div>

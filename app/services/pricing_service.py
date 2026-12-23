@@ -13,7 +13,11 @@ from sqlalchemy import text
 
 from app import db
 from app.constants import TRAINING_STATUSES_ORDERED
-from app.helpers.status_code import normalize_status_code, status_display_label
+from app.helpers.status_code import (
+    normalize_status_code,
+    status_code_write_error,
+    status_display_label,
+)
 from app.models.billing_config import BillingPrice, BillingPricePeriod
 from app.models.flugplatz import Flugplatz
 from app.models.invoice import Invoice
@@ -194,34 +198,40 @@ def activate_work_period(period_id: int, *, user: str) -> BillingPricePeriod:
 # ---------------------------------------------------------
 
 def _active_status_defs_canonical() -> Dict[str, StatusDefinition]:
-    """
-    Liefert aktive StatusDefinition ohne Dopplungen:
-    - kanonisiert code
-    - pro canonical code erste Definition (sort_order asc) behalten
-    - fehlende offizielle Ausbildungsstatus als pflegbare Fallback-Zeilen ergänzen
-    """
-    rows = (
+    """Liefert exakte offizielle/technische Definitionen oder meldet Konflikte."""
+    all_rows = (
         StatusDefinition.query
-        .filter_by(is_active=True)
         .order_by(StatusDefinition.sort_order.asc(), StatusDefinition.valid_from.desc())
         .all()
     )
-    out: Dict[str, StatusDefinition] = {}
-    for sd in rows:
-        c = normalize_status_code(sd.code)
-        if c not in out:
-            out[c] = sd
-
-    existing_any = {
-        normalize_status_code(sd.code) for sd in StatusDefinition.query.all()
-    }
-    for offset, status_code in enumerate(TRAINING_STATUSES_ORDERED, start=1):
-        canon = normalize_status_code(status_code)
-        if not canon or canon in out or canon in existing_any:
+    for sd in all_rows:
+        if not sd.is_active:
             continue
-        out[canon] = SimpleNamespace(
-            code=canon,
-            label=status_display_label(canon),
+        error = status_code_write_error(sd.code)
+        if error:
+            raise PricingConfigurationError(
+                f"Nichtkanonische Statusdefinition ID {sd.id}: {error}"
+            )
+
+    out: Dict[str, StatusDefinition] = {}
+    for sd in all_rows:
+        if not sd.is_active:
+            continue
+        code = normalize_status_code(sd.code)
+        if code in out:
+            raise PricingConfigurationError(
+                f"Doppelte aktive Statusdefinition '{code}' (ID {sd.id})."
+            )
+        out[code] = sd
+
+    existing_any = {normalize_status_code(sd.code) for sd in all_rows}
+    for offset, status_code in enumerate(TRAINING_STATUSES_ORDERED, start=1):
+        code = normalize_status_code(status_code)
+        if not code or code in out or code in existing_any:
+            continue
+        out[code] = SimpleNamespace(
+            code=code,
+            label=status_display_label(code),
             vat_rate=Decimal("0.00"),
             sort_order=200 + offset,
             valid_from=None,
@@ -234,12 +244,10 @@ def _active_status_defs_canonical() -> Dict[str, StatusDefinition]:
 # Preis-Map Helpers
 # ---------------------------------------------------------
 
-def _load_prices_map(period_id: int) -> Dict[Tuple[str, int], BillingPrice]:
-    """
-    GLOBAL: Lädt BillingPrice für eine Periode unabhängig vom Flugplatz.
-    Wenn mehrere Flugplätze existieren, liegen mehrere Zeilen je (status,height) vor.
-    Wir nehmen für die Anzeige die letzte (höchste ID).
-    """
+def _load_prices_map(
+    period_id: int, *, include_historical: bool = False
+) -> Dict[Tuple[str, int], BillingPrice]:
+    """Lädt exakte Preisschlüssel; historische Rohcodes nur für PDF-Doku."""
     rows = (
         BillingPrice.query
         .filter_by(period_id=period_id)
@@ -247,9 +255,19 @@ def _load_prices_map(period_id: int) -> Dict[Tuple[str, int], BillingPrice]:
         .all()
     )
     tmp: Dict[Tuple[str, int], BillingPrice] = {}
-    for r in rows:
-        canon = normalize_status_code(r.status_code)
-        tmp[(canon, int(r.height_m))] = r
+    for row in rows:
+        code = normalize_status_code(row.status_code)
+        error = status_code_write_error(code)
+        if error and not include_historical:
+            raise PricingConfigurationError(
+                f"Nichtkanonischer Preisstatus ID {row.id}: {error}"
+            )
+        key = (code, int(row.height_m))
+        if key in tmp:
+            raise PricingConfigurationError(
+                f"Doppelter Preis '{key[0]}' / {key[1]} m in Periode {period_id}."
+            )
+        tmp[key] = row
     return tmp
 
 

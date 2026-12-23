@@ -28,7 +28,7 @@ PDF_BLOCK_HEADINGS = {
     "ranking": "Springer-Ranking",
     "positions": "Gefilterte Positionen",
     "invoices": "Rechnungen (1)",
-    "rental": "Zusatzpositionen Schirmmiete",
+    "rental": "Zusatzpositionen Fallschirmmiete",
     "orga": "Zusatzpositionen Organisationspauschale",
 }
 

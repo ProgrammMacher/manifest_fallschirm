@@ -23,11 +23,16 @@ from app.models.billing_config import (
 from app.models.status_definition import StatusDefinition
 from app.models.course import Course, CoursePrice
 from app.models.price_audit_log import PriceAuditLog
-from app.services.price_seed_service import PriceSeedService
+from app.services.price_seed_service import (
+    PriceSeedService,
+    _canonical_price_status_code,
+    _group_price_rows,
+)
 from app.helpers.status_code import (
     OFFICIAL_STATUS_CODES,
     is_ku_credit_payout_applicable_status,
     normalize_status_code,
+    status_code_write_error,
     status_display_label,
 )
 from app.security.admin import admin_denied_message, redirect_to_admin_login
@@ -256,25 +261,25 @@ def _build_canopy_rent_config(config: Optional[BillingConfig]) -> Dict[str, dict
     if not config:
         return {
             "verein": {
-                "label": "Miete Fallschirm Verein, maximale Berechnung x pro Tag",
+                "label": BillingService._rent_category_label("member"),
                 "price": z,
                 "max_count": 0,
                 "vat_rate": z,
             },
             "partner_verein": {
-                "label": "Miete Fallschirm Partner-Verein, maximale Berechnung x pro Tag",
+                "label": BillingService._rent_category_label("partner_member"),
                 "price": z,
                 "max_count": 0,
                 "vat_rate": z,
             },
             "gast": {
-                "label": "Miete Fallschirm Gast, maximale Berechnung x pro Tag",
+                "label": BillingService._rent_category_label("guest"),
                 "price": z,
                 "max_count": 0,
                 "vat_rate": z,
             },
             "tandemmaster": {
-                "label": "Miete Fallschirm Tandemmaster, maximale Berechnung x pro Tag",
+                "label": BillingService._rent_category_label("tm"),
                 "price": z,
                 "max_count": 0,
                 "vat_rate": z,
@@ -284,26 +289,26 @@ def _build_canopy_rent_config(config: Optional[BillingConfig]) -> Dict[str, dict
     # Normale Konfiguration aus BillingConfig
     return {
         "verein": {
-            "label": "Miete Fallschirm Verein, maximale Berechnung x pro Tag",
+            "label": BillingService._rent_category_label("member"),
             "price": Decimal(str(getattr(config, "canopy_rent_member_eur", 0) or "0.00")),
             "max_count": int(getattr(config, "canopy_rent_member_max_count", 0) or 0),
             "vat_rate": Decimal(str(getattr(config, "canopy_rent_member_vat_rate", 0) or "0.00")),
         },
         # Partner-Verein nutzt dieselbe Logik/Preise wie Verein.
         "partner_verein": {
-            "label": "Miete Fallschirm Partner-Verein, maximale Berechnung x pro Tag",
+            "label": BillingService._rent_category_label("partner_member"),
             "price": Decimal(str(getattr(config, "canopy_rent_partner_member_eur", 0) or "0.00")),
             "max_count": int(getattr(config, "canopy_rent_partner_member_max_count", 0) or 0),
             "vat_rate": Decimal(str(getattr(config, "canopy_rent_partner_member_vat_rate", 0) or "0.00")),
         },
         "gast": {
-            "label": "Miete Fallschirm Gast, maximale Berechnung x pro Tag",
+            "label": BillingService._rent_category_label("guest"),
             "price": Decimal(str(getattr(config, "canopy_rent_guest_eur", 0) or "0.00")),
             "max_count": int(getattr(config, "canopy_rent_guest_max_count", 0) or 0),
             "vat_rate": Decimal(str(getattr(config, "canopy_rent_guest_vat_rate", 0) or "0.00")),
         },
         "tandemmaster": {
-            "label": "Miete Fallschirm Tandemmaster, maximale Berechnung x pro Tag",
+            "label": BillingService._rent_category_label("tm"),
             "price": Decimal(str(getattr(config, "canopy_rent_tm_eur", 0) or "0.00")),
             "max_count": int(getattr(config, "canopy_rent_tm_max_count", 0) or 0),
             "vat_rate": Decimal(str(getattr(config, "canopy_rent_tm_vat_rate", 0) or "0.00")),
@@ -1219,7 +1224,7 @@ def price_list_pdf():
         )
 
     statuses = _active_status_defs_canonical()
-    prices_map = _load_prices_map(period_id)
+    prices_map = _load_prices_map(period_id, include_historical=True)
     # Aktive Status entsprechen der HTML-Verwaltung. Deaktivierte oder nicht
     # mehr bekannte Status werden nur bei einem Preis in dieser Matrix ergänzt.
     pdf_statuses = dict(statuses)
@@ -1522,6 +1527,43 @@ def price_list_pdf():
 # ---------------------------------------------------------
 @bp_pricing.route("/save", methods=["POST"])
 def save_prices():
+    # Vor jeder Sonderstatus- oder Preisaktion: abgeschaffte und historisch
+    # gesperrte Codes vollständig ablehnen, ohne andere Formularaktionen auszuführen.
+    for code_raw in request.form.getlist("status_code"):
+        write_error = status_code_write_error(code_raw)
+        if write_error:
+            period_id = request.form.get("period_id", type=int)
+            flash(write_error, "danger")
+            return redirect(url_for("pricing.pricing_matrix", period_id=period_id))
+
+    # Vor jedem Schreibzugriff dieser Route: alle Mietpreise/Caps validieren.
+    # Fehlende Felder älterer Teilformulare behalten ihren gespeicherten Wert.
+    period_id = request.form.get("period_id", type=int)
+    rent_values: Dict[str, Tuple[Decimal, int]] = {}
+    rent_config = BillingConfig.query.first()
+    rent_fields = (
+        ("member", "canopy_rent_verein_eur", "canopy_rent_verein_max_count", "canopy_rent_member_eur", "canopy_rent_member_max_count"),
+        ("partner_member", "canopy_rent_partner_verein_eur", "canopy_rent_partner_verein_max_count", "canopy_rent_partner_member_eur", "canopy_rent_partner_member_max_count"),
+        ("guest", "canopy_rent_gast_eur", "canopy_rent_gast_max_count", "canopy_rent_guest_eur", "canopy_rent_guest_max_count"),
+        ("tm", "canopy_rent_tandemmaster_eur", "canopy_rent_tandemmaster_max_count", "canopy_rent_tm_eur", "canopy_rent_tm_max_count"),
+    )
+    if rent_config:
+        for category, price_form, cap_form, price_attr, cap_attr in rent_fields:
+            raw_price = request.form.get(price_form)
+            raw_cap = request.form.get(cap_form)
+            if raw_price is None:
+                raw_price = getattr(rent_config, price_attr)
+            if raw_cap is None:
+                raw_cap = getattr(rent_config, cap_attr)
+            try:
+                rent_values[category] = (
+                    BillingService._validated_rent_price(raw_price, category),
+                    BillingService._validated_rent_cap(raw_cap, category),
+                )
+            except PricingConfigurationError as exc:
+                flash(str(exc), "danger")
+                return redirect(url_for("pricing.pricing_matrix", period_id=period_id))
+
     reactivate_status_id = request.form.get("reactivate_special_status_id", type=int)
     if reactivate_status_id:
         special_status = PricingSpecialStatus.query.get_or_404(reactivate_status_id)
@@ -1537,7 +1579,6 @@ def save_prices():
     # -----------------------------------------------------
     # 0) Pflichtparameter: Preisperiode
     # -----------------------------------------------------
-    period_id = request.form.get("period_id", type=int)
     if not period_id:
         flash("Preisperiode erforderlich.", "danger")
         return redirect(url_for("pricing.pricing_matrix"))
@@ -1708,8 +1749,7 @@ def save_prices():
 
                 # MwSt-Satz aktualisieren (StatusDefinition)
                 vat_val = _dec(request.form.get(f"vat_{code}"), default=Decimal("0.00"))
-                # Denselben kanonischen Datensatz wie in der HTML-Anzeige
-                # aktualisieren – auch bei historischen Codes wie AFF-LEHRER.
+                # Denselben exakten Datensatz wie in der HTML-Anzeige aktualisieren.
                 sd = statuses.get(code)
                 if not isinstance(sd, StatusDefinition):
                     sd = None
@@ -1759,36 +1799,36 @@ def save_prices():
                     kind, price_val = _parse_price_token(raw_value)
                     token = f"{code}|{int(h)}"
 
-                    # Alle BillingPrice-Zeilen dieser Periode/Höhe laden und per
-                    # Normalisierung zuordnen. Historische Schreibweisen wie
-                    # "Schueler_Ek1" und "Schüler Ek 1" betreffen denselben Status.
+                    # Exakte Codes; Aliasse oder Dubletten werden nicht still bereinigt.
                     candidates = (
                         BillingPrice.query
                         .filter_by(period_id=period_id, height_m=int(h))
                         .order_by(BillingPrice.id.asc())
                         .all()
                     )
-                    canonical_rows = []
-                    legacy_rows = []
                     for cand in candidates:
-                        if normalize_status_code(cand.status_code) != code:
-                            continue
-                        if cand.status_code == code:
-                            canonical_rows.append(cand)
-                        else:
-                            legacy_rows.append(cand)
+                        candidate_error = status_code_write_error(cand.status_code)
+                        if candidate_error:
+                            raise PricingConfigurationError(
+                                f"Nichtkanonischer Preisstatus ID {cand.id}: {candidate_error}"
+                            )
+                    canonical_rows = [
+                        cand for cand in candidates if cand.status_code == code
+                    ]
+                    if len(canonical_rows) > 1:
+                        raise PricingConfigurationError(
+                            f"Doppelter Preis '{code}' / {int(h)} m in Periode {period_id}."
+                        )
 
-                    # NZ: "nicht zulässig" -> alle zugehörigen BillingPrice-Zeilen
-                    # entfernen (auch historische Schreibweisen). Bereits in Rechnung
-                    # verwendete Preise niemals löschen.
+                    # NZ: nur exakt zugehörige Zeilen; verwendete Preise bleiben gesperrt.
                     if kind == "nz":
-                        if canonical_rows or legacy_rows:
+                        if canonical_rows:
                             if token in used_price_tokens:
                                 _remember_locked(
                                     _format_price_conflict_label(code, int(h), statuses)
                                 )
                             else:
-                                for row_to_delete in (canonical_rows + legacy_rows):
+                                for row_to_delete in canonical_rows:
                                     db.session.delete(row_to_delete)
                         continue
 
@@ -1796,8 +1836,8 @@ def save_prices():
                         # Durch Vorab-Validierung ausgeschlossen; defensiv überspringen.
                         continue
 
-                    # Referenzzeile für alten Preis: kanonische Zeile bevorzugen.
-                    bp = canonical_rows[0] if canonical_rows else (legacy_rows[0] if legacy_rows else None)
+                    # Referenzzeile für alten Preis: nur der exakte Official-Code.
+                    bp = canonical_rows[0] if canonical_rows else None
                     old_price = (
                         Decimal(str(bp.price_eur))
                         if bp is not None and bp.price_eur is not None
@@ -1832,8 +1872,7 @@ def save_prices():
                         continue
 
                     if bp is not None:
-                        # Keeper auf kanonische Schreibweise vereinheitlichen + aktualisieren.
-                        bp.status_code = code
+                        # Vorhandene exakte Preiszeile aktualisieren.
                         bp.price_eur = price_val
                         bp.ku_credit_payout_basis = payout_basis_for_height
                     else:
@@ -1846,12 +1885,6 @@ def save_prices():
                                 ku_credit_payout_basis=payout_basis_for_height,
                             )
                         )
-
-                    # Überzählige Varianten (weitere kanonische/legacy Zeilen) bereinigen.
-                    for duplicate in (canonical_rows[1:] + legacy_rows):
-                        if duplicate is bp:
-                            continue
-                        db.session.delete(duplicate)
 
             # =================================================
             # 4b) KURSPREISE (Ausbildungskurse) – ausschließlich course_price
@@ -2061,26 +2094,26 @@ def save_prices():
             # =================================================
             # 6) SCHIRMMIETE (BillingConfig – global)
             # =================================================
-            config = BillingConfig.query.first()
+            config = rent_config
             if config:
-                config.canopy_rent_member_eur = _dec(request.form.get("canopy_rent_verein_eur"))
-                config.canopy_rent_member_max_count = _int(request.form.get("canopy_rent_verein_max_count"))
+                config.canopy_rent_member_eur = rent_values["member"][0]
+                config.canopy_rent_member_max_count = rent_values["member"][1]
                 config.canopy_rent_member_vat_rate = _dec(request.form.get("canopy_rent_verein_vat_rate"))
 
-                config.canopy_rent_partner_member_eur = _dec(request.form.get("canopy_rent_partner_verein_eur"))
-                config.canopy_rent_partner_member_max_count = _int(request.form.get("canopy_rent_partner_verein_max_count"))
+                config.canopy_rent_partner_member_eur = rent_values["partner_member"][0]
+                config.canopy_rent_partner_member_max_count = rent_values["partner_member"][1]
                 config.canopy_rent_partner_member_vat_rate = _dec(request.form.get("canopy_rent_partner_verein_vat_rate"))
 
-                config.canopy_rent_guest_eur = _dec(request.form.get("canopy_rent_gast_eur"))
-                config.canopy_rent_guest_max_count = _int(request.form.get("canopy_rent_gast_max_count"))
+                config.canopy_rent_guest_eur = rent_values["guest"][0]
+                config.canopy_rent_guest_max_count = rent_values["guest"][1]
                 config.canopy_rent_guest_vat_rate = _dec(request.form.get("canopy_rent_gast_vat_rate"))
 
-                config.canopy_rent_tm_eur = _dec(request.form.get("canopy_rent_tandemmaster_eur"))
-                config.canopy_rent_tm_max_count = _int(request.form.get("canopy_rent_tandemmaster_max_count"))
+                config.canopy_rent_tm_eur = rent_values["tm"][0]
+                config.canopy_rent_tm_max_count = rent_values["tm"][1]
                 config.canopy_rent_tm_vat_rate = _dec(request.form.get("canopy_rent_tandemmaster_vat_rate"))
             else:
                 flash(
-                    "Hinweis: Keine BillingConfig vorhanden – Schirmmiete wurde nicht gespeichert.",
+                    "Hinweis: Keine BillingConfig vorhanden – Fallschirmmiete wurde nicht gespeichert.",
                     "warning",
                 )
 
@@ -2258,6 +2291,22 @@ def period_new():
     return redirect(url_for("pricing.pricing_matrix", period_id=period.id))
 
 
+def _group_orga_rules_for_copy(rows) -> Dict[str, list]:
+    """Gruppiert exakte Orga-Codes und meldet jede Dublette als Konflikt."""
+    groups: Dict[str, list] = {}
+    for row in rows:
+        code = _canonical_price_status_code(row.status_code)
+        groups.setdefault(code, []).append(row)
+    for code, items in groups.items():
+        if len(items) > 1:
+            literals = ", ".join(repr(row.status_code) for row in items)
+            raise PricingConfigurationError(
+                f"Konflikt in der Orga-Quelle: '{code}' ist mehrfach vorhanden "
+                f"({literals}). Kopie abgebrochen."
+            )
+    return groups
+
+
 # ---------------------------------------------------------
 # POST – Preismatrix aus bestehender Preismatrix kopieren
 # (GLOBAL: Preismatrix gilt flugplatzunabhängig)
@@ -2299,6 +2348,41 @@ def copy_from_matrix():
             if source_period is None:
                 raise PricingConfigurationError("Die Vorlage-Preismatrix existiert nicht.")
 
+            # Preise aus der Vorlage-Periode
+            src_prices = (
+                BillingPrice.query
+                .filter_by(period_id=source_period_id)
+                .order_by(BillingPrice.id.asc())
+                .all()
+            )
+            src_special_prices = (
+                PricingSpecialStatusPrice.query
+                .filter_by(period_id=source_period_id)
+                .all()
+            )
+
+            # Orga-Regeln aus der Vorlage-Periode
+            src_rules = (
+                BillingOrgaRule.query
+                .filter_by(period_id=source_period_id)
+                .order_by(BillingOrgaRule.id.asc())
+                .all()
+            )
+
+            # Orga-Config inklusive Legacy-Fallback aus der Vorlage-Periode
+            src_cfg = _load_orga_for_period(source_period_id)
+
+            # Ausbildungskurse: Kurspreise der Vorlage-Periode übernehmen (falls vorhanden).
+            src_course_prices = (
+                CoursePrice.query
+                .filter_by(period_id=source_period_id)
+                .all()
+            )
+
+            # Erst nach vollständiger Konfliktprüfung wird die Zielperiode angelegt.
+            price_groups = _group_price_rows(src_prices, role="Quelle")
+            rule_groups = _group_orga_rules_for_copy(src_rules)
+
             new_period = BillingPricePeriod(
                 name=name,
                 valid_from=vf,
@@ -2313,43 +2397,15 @@ def copy_from_matrix():
             db.session.add(new_period)
             db.session.flush()
 
-            # Preise aus der Vorlage-Periode
-            src_prices = (
-                BillingPrice.query
-                .filter_by(period_id=source_period_id)
-                .all()
-            )
-            src_special_prices = (
-                PricingSpecialStatusPrice.query
-                .filter_by(period_id=source_period_id)
-                .all()
-            )
-
-            # Orga-Regeln aus der Vorlage-Periode
-            src_rules = (
-                BillingOrgaRule.query
-                .filter_by(period_id=source_period_id)
-                .all()
-            )
-
-            # Orga-Config inklusive Legacy-Fallback aus der Vorlage-Periode
-            src_cfg = _load_orga_for_period(source_period_id)
-
-            # Ausbildungskurse: Kurspreise der Vorlage-Periode übernehmen (falls vorhanden).
-            src_course_prices = (
-                CoursePrice.query
-                .filter_by(period_id=source_period_id)
-                .all()
-            )
-
-            for p in src_prices:
+            for (status_code, height), items in price_groups.items():
+                source = items[0]
                 db.session.add(
                     BillingPrice(
                         period_id=new_period.id,
-                        status_code=p.status_code,
-                        height_m=int(p.height_m),
-                        price_eur=p.price_eur,
-                        ku_credit_payout_basis=p.ku_credit_payout_basis,
+                        status_code=status_code,
+                        height_m=height,
+                        price_eur=source.price_eur,
+                        ku_credit_payout_basis=source.ku_credit_payout_basis,
                     )
                 )
 
@@ -2371,12 +2427,13 @@ def copy_from_matrix():
                     price_eur=p.price_eur,
                 ))
 
-            for r in src_rules:
+            for status_code, items in rule_groups.items():
+                source = items[0]
                 db.session.add(
                     BillingOrgaRule(
                         period_id=new_period.id,
-                        status_code=r.status_code,
-                        apply_orga=bool(r.apply_orga),
+                        status_code=status_code,
+                        apply_orga=bool(source.apply_orga),
                     )
                 )
 
@@ -2446,47 +2503,6 @@ def reset_prices():
     deleted_total = int(PriceSeedService.reset_prices_for_period(period_id=period_id) or 0)
 
     flash(f"{deleted_total} Preiszeilen gelöscht.", "warning")
-    return redirect(url_for("pricing.pricing_matrix", period_id=period_id))
-
-
-# ---------------------------------------------------------
-# POST: Normalize (global tolerant)
-# ---------------------------------------------------------
-# HTTP-Endpunkt deaktiviert; die Funktion bleibt intern aufrufbar.
-def normalize_prices():
-    period_id = request.form.get("period_id", type=int)
-
-    if not period_id:
-        flash("Bitte Preisperiode auswählen.", "warning")
-        return redirect(url_for("pricing.pricing_matrix"))
-
-    deleted_total = 0
-    updated_total = 0
-
-    rows = (
-        BillingPrice.query
-        .filter_by(period_id=period_id)
-        .order_by(BillingPrice.id.asc())
-        .all()
-    )
-    groups: Dict[Tuple[str, int], List[BillingPrice]] = {}
-    for r in rows:
-        canon = normalize_status_code(r.status_code)
-        key = (canon, int(r.height_m))
-        groups.setdefault(key, []).append(r)
-
-    with db.session.begin_nested():
-        for (canon, _h), items in groups.items():
-            keeper = items[-1]
-            if keeper.status_code != canon:
-                keeper.status_code = canon
-                updated_total += 1
-            for dup in items[:-1]:
-                db.session.delete(dup)
-                deleted_total += 1
-        db.session.commit()
-
-    flash(f"Kanonisiert: {updated_total} geändert, {deleted_total} Duplikate gelöscht.", "success")
     return redirect(url_for("pricing.pricing_matrix", period_id=period_id))
 
 
