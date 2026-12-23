@@ -4,16 +4,17 @@
 > andere KI-Agenten, Hilfsskripte, Browser-/Playwright-/Selenium-Tests und
 > menschliche Mitwirkende mit Automatisierung.
 
-## 1. Geschützte Datenbank
+## 1. Geschützte Datenbanken
 
-Die Datei
+Die folgenden Dateien enthalten **reale Vereinsdaten** und sind **niemals** als
+Testdatenbanken zu verwenden:
 
     C:\manifest_fallschirm\data\manifest.db
+    C:\manifest_fallschirm\data\database\manifest.db
+    C:\ProgramData\ManifestFallschirm\data\manifest.db
+    C:\ProgramData\ManifestFallschirm\data\database\manifest.db
 
-ist die **reale Entwicklungs-/Echtdatenbank** (reale Vereinsdaten). Sie ist
-**niemals** als Testdatenbank zu verwenden.
-
-Standardmodus für diese Datei und ihre Ableger (Backups, WAL-/Journal-Dateien):
+Standardmodus für diese Dateien und ihre Ableger (Backups, WAL-/Journal-Dateien):
 
     READ ONLY
 
@@ -46,8 +47,8 @@ Automatisierte Tests dürfen ausschließlich mit arbeiten:
 - isolierten Fixture-Datenbanken
 - isolierten Kopien
 
-Tests dürfen **niemals** gegen `C:\manifest_fallschirm\data\manifest.db` laufen.
-Jeder Test, der `create_app()` aufruft, muss `MANIFEST_DB_PATH` oder
+Tests dürfen **niemals** gegen eine der in Abschnitt 1 genannten Echtdatenbanken
+laufen. Jeder Test, der `create_app()` aufruft, muss `MANIFEST_DB_PATH` oder
 `MANIFEST_RUNTIME_HOME` auf ein temporäres Verzeichnis setzen.
 
 ## 5. Pflicht vor jeder Datenänderung (an Echtdaten)
@@ -79,7 +80,8 @@ Relevante Umgebungsvariablen, die den Pfad beeinflussen:
 ## 7. Bekannte Schreib-Risikopunkte (nur mit Freigabe ausführen)
 
 Diese Dateien können die geschützte DB verändern und dürfen ohne ausdrückliche
-Freigabe nicht gegen `data/manifest.db` ausgeführt werden:
+Freigabe nicht gegen `data/manifest.db`, `data/database/manifest.db` oder eine
+der unter Abschnitt 1 genannten ProgramData-Datenbanken ausgeführt werden:
 
 - `smoketest.py`, `live_check.py`
 - `migrations/migrate_bil*.py`
@@ -90,7 +92,8 @@ Freigabe nicht gegen `data/manifest.db` ausgeführt werden:
 
 ## 8. Grundsatz
 
-`C:\manifest_fallschirm\data\manifest.db` ist standardmäßig schützenswerte
-Echtdatenbank. Ohne ausdrückliche Freigabe gilt:
+Die in Abschnitt 1 genannten alten und neuen Entwicklung- und
+Produktionsdatenbanken sind standardmäßig schützenswerte Echtdatenbanken. Ohne
+ausdrückliche Freigabe gilt:
 
     READ ONLY

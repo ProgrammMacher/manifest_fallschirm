@@ -107,11 +107,12 @@ arbeitete korrekt.
 ### Tatsächliche Fachregel
 
 Für die Erstellung einer Beitragsrechnung gilt die **zum Zeitpunkt der
-Rechnungserstellung aktive Preisperiode**. Technisch:
+Rechnungserstellung ausdrücklich bestätigte zentrale Arbeitsmatrix**. Technisch:
 `_membership_period()` in [billing.py](../app/routes/billing.py) ruft den
-bestehenden `BillingService.get_active_price_period(day=heute)` auf (Periode,
-die heute gilt und eine Preismatrix besitzt; bei mehreren die mit dem
-jüngsten `valid_from`).
+bestehenden `BillingService.get_active_price_period(day=heute)` auf. Maßgeblich
+ist allein diese Matrix, sofern sie heute gilt und Preise besitzt; eine
+automatische Auswahl nach jüngstem `valid_from` oder aus der Session findet
+nicht statt.
 
 Mitgliedsbeiträge werden regelmäßig bereits im Vorjahr für das Folgejahr
 erzeugt. Beispiel:
