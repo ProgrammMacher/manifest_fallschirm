@@ -19,44 +19,46 @@ _B3_REVISION = "20261223_b3_load_pricing_fk"
 _B3_PREDECESSOR = "20261223_a2_4_4_label_cleanup"
 
 
-def _get_b3_legacy_startup_validator(scripts, connection, source_versions):
-    """Liefert einen Read-only-Validator nur für genau eine ausstehende B3-Revision.
+def _get_b3_upgrade_module(scripts, source_versions):
+    """Liefert das B3-Modul nur fuer einen eindeutigen ausstehenden Upgrade-Pfad."""
+    heads = set(scripts.get_heads())
+    if _B3_REVISION not in heads:
+        return None
+    if len(source_versions) != 1:
+        raise RuntimeError("B3-Upgrade erfordert genau einen Alembic-Ausgangsstand.")
 
-    Die Begrenzung auf genau diesen Graphen verhindert, dass ältere, spätere
-    oder parallele Migrationen still übersprungen werden. Der Callback führt
-    die strikte B3-Vorprüfung aus und schreibt nicht in die Datenbank.
-    """
-    if len(source_versions) != 1 or source_versions[0] != _B3_PREDECESSOR:
-        return None
-    if set(scripts.get_heads()) != {_B3_REVISION}:
-        return None
+    source = source_versions[0]
     pending = [
         revision.revision
         for revision in scripts.iterate_revisions(
-            (_B3_REVISION,), tuple(source_versions)
+            (_B3_REVISION,), (source,)
         )
     ]
-    if pending != [_B3_REVISION]:
-        return None
+    if not pending:
+        if source == _B3_REVISION and heads == {_B3_REVISION}:
+            return None
+        raise RuntimeError("B3-Revisionsgraph ist fuer den Ausgangsstand nicht eindeutig.")
+    if heads != {_B3_REVISION}:
+        raise RuntimeError("B3-Upgrade mit weiteren Heads wird kontrolliert abgelehnt.")
+    if source == _B3_PREDECESSOR:
+        if pending != [_B3_REVISION]:
+            raise RuntimeError("Unerwarteter Upgrade-Pfad zum B3-Vorgänger.")
+    elif len(pending) < 2 or pending[1] != _B3_PREDECESSOR:
+        raise RuntimeError("B3-Vorgänger fehlt im ausstehenden Upgrade-Pfad.")
+
     module = scripts.get_revision(_B3_REVISION).module
     if module.down_revision != _B3_PREDECESSOR:
-        return None
-    validator = getattr(module, "is_known_legacy_startup", None)
-    if validator is None:
-        raise RuntimeError(
-            "B3-Startup-Validierung fehlt; der Start wird kontrolliert abgebrochen."
-        )
-    raw_connection = connection.connection.driver_connection
-
-    def validate() -> bool:
-        return bool(validator(raw_connection))
-
-    return validate
+        raise RuntimeError("B3-Vorgänger entspricht nicht dem freigegebenen Revisionsgraph.")
+    if not callable(getattr(module, "is_known_legacy_startup", None)) or not callable(
+        getattr(module, "run_dedicated_upgrade", None)
+    ):
+        raise RuntimeError("B3-Validierung oder dedizierter Runner fehlt.")
+    return module
 
 
 def run_safe_startup_migrations(db_path: str, migrations_dir: str, *,
                                 auto_upgrade: bool, auto_create: bool) -> None:
-    """Run all existing-database startup changes in one SQLite transaction."""
+    """Run startup changes; a pending B3 upgrade uses two atomic phases."""
     from alembic import command
     from alembic.script import ScriptDirectory
     from flask_migrate import Migrate
@@ -65,6 +67,9 @@ def run_safe_startup_migrations(db_path: str, migrations_dir: str, *,
 
     backup_path = None
     committed = False
+    phase_a_committed = False
+    b3_committed = False
+    b3_module = None
     try:
         db.session.execute(text("BEGIN IMMEDIATE"))
         connection = db.session.connection()
@@ -83,23 +88,8 @@ def run_safe_startup_migrations(db_path: str, migrations_dir: str, *,
         config = current_app.extensions["migrate"].migrate.get_config(migrations_dir)
         scripts = ScriptDirectory.from_config(config)
         required_versions = set(scripts.get_heads())
-        b3_validator = None
-        deferred_b3 = False
         if auto_upgrade:
-            b3_validator = _get_b3_legacy_startup_validator(
-                scripts, connection, source_versions
-            )
-            if b3_validator is not None:
-                if not b3_validator():
-                    raise RuntimeError(
-                        "B3-Startup-Prüfung: Weder das freigegebene Legacy-Schema "
-                        "noch ein eindeutiger Startup-Kontext wurde bestätigt; "
-                        "dedizierter Runner erforderlich."
-                    )
-                deferred_b3 = True
-                # Nur Vergleichswert für die anschließende Leseprüfung;
-                # ausdrücklich kein Alembic-Stamp oder sonstiger Versionsschreibzugriff.
-                required_versions = {_B3_PREDECESSOR}
+            b3_module = _get_b3_upgrade_module(scripts, source_versions)
         if not auto_upgrade and set(source_versions) != required_versions:
             raise RuntimeError(
                 "Datenbankversion entspricht nicht der Anwendung; "
@@ -125,37 +115,81 @@ def run_safe_startup_migrations(db_path: str, migrations_dir: str, *,
             backup_path = None
             raise
 
-        if auto_upgrade and not deferred_b3:
+        def record_migration(ctx, step, heads, run_args):
+            applied.extend(revision.revision for revision in step.up_revisions)
+
+        def run_schema_startup(*, b3_deferred=False):
+            run_startup_migrations(b3_deferred=b3_deferred)
+            if auto_create:
+                db.metadata.create_all(bind=connection)
+            if auto_upgrade:
+                inspector = inspect(connection)
+                table_names = set(inspector.get_table_names())
+                missing = []
+                for table in db.metadata.sorted_tables:
+                    if table.name not in table_names:
+                        missing.append(table.name)
+                        continue
+                    columns = {column["name"] for column in inspector.get_columns(table.name)}
+                    missing.extend(
+                        f"{table.name}.{column.name}"
+                        for column in table.columns
+                        if column.name not in columns
+                    )
+                if missing:
+                    raise RuntimeError("Unvollständiges Datenbankschema: " + ", ".join(missing))
+
+        if b3_module is not None:
+            # Phase A: alle normalen Revisionen bis unmittelbar vor B3. Diese
+            # Transaktion wird vor der dedizierten B3-Verbindung abgeschlossen.
             config.attributes["connection"] = connection
-
-            def record_migration(ctx, step, heads, run_args):
-                applied.extend(revision.revision for revision in step.up_revisions)
-
             config.attributes["on_version_apply"] = record_migration
-            command.upgrade(config, "heads")
+            if set(source_versions) != {_B3_PREDECESSOR}:
+                command.upgrade(config, _B3_PREDECESSOR)
+            phase_a_versions = MigrationContext.configure(connection).get_current_heads()
+            if set(phase_a_versions) != {_B3_PREDECESSOR}:
+                raise RuntimeError(
+                    f"B3-Phase A bei {phase_a_versions} statt {_B3_PREDECESSOR}."
+                )
+            if not b3_module.is_known_legacy_startup(driver_connection):
+                raise RuntimeError("B3-Phase A: freigegebenes Legacy-Schema nicht bestätigt.")
+            run_schema_startup(b3_deferred=True)
+            db.session.commit()
+            phase_a_committed = True
+            db.session.remove()
+            db.engine.dispose()
 
-        if deferred_b3:
-            run_startup_migrations(b3_deferred=True)
+            # Phase B: ausschließlich der vorhandene Runner auf einer frischen
+            # Verbindung. Er besitzt eigenen IMMEDIATE-/Rollback-/FK-Schutz.
+            config.attributes.pop("connection", None)
+            dedicated_connection = db.engine.connect()
+            try:
+                b3_module.run_dedicated_upgrade(
+                    config, dedicated_connection, db_path
+                )
+                if _B3_REVISION not in applied:
+                    applied.append(_B3_REVISION)
+                b3_committed = True
+            finally:
+                dedicated_connection.close()
+            connection = db.session.connection()
+            driver_connection = connection.connection.driver_connection
         else:
-            run_startup_migrations()
-        if auto_create:
-            db.metadata.create_all(bind=connection)
-        if auto_upgrade:
-            inspector = inspect(connection)
-            table_names = set(inspector.get_table_names())
-            missing = []
-            for table in db.metadata.sorted_tables:
-                if table.name not in table_names:
-                    missing.append(table.name)
-                    continue
-                columns = {column["name"] for column in inspector.get_columns(table.name)}
-                missing.extend(f"{table.name}.{column.name}" for column in table.columns if column.name not in columns)
-            if missing:
-                raise RuntimeError("Unvollständiges Datenbankschema: " + ", ".join(missing))
+            if auto_upgrade:
+                config.attributes["connection"] = connection
+                config.attributes["on_version_apply"] = record_migration
+                command.upgrade(config, "heads")
+            run_schema_startup()
+
         target_versions = MigrationContext.configure(connection).get_current_heads()
-        data_changed = connection.exec_driver_sql(
-            "SELECT total_changes()"
-        ).scalar_one() > data_changes_before
+        if b3_module is not None:
+            # total_changes() ist verbindungsbezogen und nach dem bewussten
+            # Verbindungswechsel nicht mit dem Ausgangswert vergleichbar.
+            data_changed = bool(applied)
+        else:
+            data_changed = connection.exec_driver_sql(
+                "SELECT total_changes()"
+            ).scalar_one() > data_changes_before
         schema_after = tuple(connection.exec_driver_sql(
             "SELECT type, name, tbl_name, sql FROM sqlite_master "
             "WHERE type IN ('table', 'index', 'trigger', 'view') ORDER BY type, name"
@@ -171,13 +205,6 @@ def run_safe_startup_migrations(db_path: str, migrations_dir: str, *,
         classification, warnings, statuses, prices = review_database(
             connection.connection.driver_connection
         )
-        if deferred_b3:
-            classification = "Manuelle Prüfung erforderlich"
-            warnings.insert(
-                0,
-                "B3-Migration wurde nicht ausgeführt; "
-                "dedizierter Runner und gesonderte Freigabe erforderlich.",
-            )
         if not auto_upgrade:
             classification = "Manuelle Prüfung erforderlich"
             warnings.insert(0, "Automatisches Alembic-Upgrade ist deaktiviert")
@@ -191,9 +218,14 @@ def run_safe_startup_migrations(db_path: str, migrations_dir: str, *,
             f"Freigabeklassifikation: {classification}",
             "Die Plausibilitätsprüfung ist nicht vollständig und ersetzt keine fachliche Prüfung.",
         ]
+        if b3_module is not None:
+            report.append(
+                "Transaktionsphasen: Phase A (Alembic bis B3-Vorgänger) und "
+                "Phase B (dedizierter B3-Runner) wurden getrennt committed; "
+                "keine gemeinsame Gesamttransaktion."
+            )
         for heading, items in (
             ("Ausgeführte Migrationen", applied),
-            ("Aufgeschobene Revisionen", [_B3_REVISION] if deferred_b3 else []),
             ("Warnungen", warnings),
             ("Erkannte Sonderstatus", statuses),
             ("Erkannte Sonderpreisregeln", prices),
@@ -264,10 +296,22 @@ def run_safe_startup_migrations(db_path: str, migrations_dir: str, *,
     except Exception as exc:
         if not committed:
             db.session.rollback()
-        outcome = (
-            "Die Migration wurde bereits übernommen; der Upgrade-Bericht konnte nicht erstellt werden."
-            if committed else "Datenbankmigration fehlgeschlagen; der Start wurde abgebrochen."
-        )
+        if b3_module is not None and phase_a_committed and not b3_committed:
+            outcome = (
+                "Upgrade-Phase A ist committed (Zwischenstand "
+                f"{_B3_PREDECESSOR}); Phase B wurde nicht erfolgreich abgeschlossen. "
+                "Der nächste Start prüft den Bestand und setzt gegebenenfalls fort."
+            )
+        elif committed or b3_committed:
+            outcome = (
+                "Die Migration wurde bereits übernommen; der Upgrade-Abschluss "
+                "oder -Bericht konnte nicht erstellt werden."
+            )
+        else:
+            outcome = (
+                "Datenbankmigration fehlgeschlagen; die aktive Phase wurde "
+                "zurückgerollt und der Start abgebrochen."
+            )
         raise RuntimeError(
             f"{outcome} Sicherung: {backup_path or 'nicht erstellt'}. Ursache: {exc}"
         ) from exc

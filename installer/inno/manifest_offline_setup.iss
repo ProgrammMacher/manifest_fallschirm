@@ -15,6 +15,7 @@
 AppId={{A8C3B004-9B21-4BE2-B54A-97E0C28C2AA1}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
+AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 DefaultDirName={autopf}\MANIFeST OU
 DefaultGroupName=MANIFeST OU
@@ -25,7 +26,9 @@ Compression=lzma
 SolidCompression=yes
 WizardStyle=modern
 WizardImageFile=manifest_wizard.bmp
+WizardImageBackColor=#F5F6FA
 WizardSmallImageFile=manifest_wizard_small.png
+WizardSmallImageBackColor=#F5F6FA
 PrivilegesRequired=admin
 ArchitecturesInstallIn64BitMode=x64compatible
 SetupIconFile={#StageDir}\app\static\img\manifest_ou.ico
@@ -33,6 +36,15 @@ UninstallDisplayIcon={app}\app\static\img\manifest_ou.ico
 
 [Languages]
 Name: "german"; MessagesFile: "compiler:Languages\German.isl"
+
+[Messages]
+WelcomeLabel1=Willkommen bei [name]
+WelcomeLabel2=Dieser Assistent installiert [name/ver] auf Ihrem Computer.%n%nBitte beenden Sie andere Anwendungen, bevor Sie fortfahren.
+PreparingDesc=Die Installation von [name/ver] wird vorbereitet. Bitte warten Sie.
+InstallingLabel=[name/ver] wird installiert. Bitte warten Sie, während Dateien aktualisiert werden.
+FinishedHeadingLabel=Installation von [name] abgeschlossen
+FinishedLabel=[name/ver] wurde erfolgreich installiert. Sie können die Anwendung jetzt starten.
+ClickFinish=Klicken Sie auf "Fertigstellen", um den Assistenten zu beenden.
 
 [Files]
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs
@@ -111,11 +123,25 @@ Filename: "{app}\start_manifest_prod.vbs"; Description: "MANIFeST OU starten"; F
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""$ErrorActionPreference = 'SilentlyContinue'; try {{ Invoke-WebRequest -Uri 'http://127.0.0.1:5000/pwa/runtime/shutdown' -Method POST -TimeoutSec 2 -UseBasicParsing | Out-Null }} catch {{}}; for ($i = 0; $i -lt 20; $i++) {{ $portOpen = $false; try {{ $c = New-Object System.Net.Sockets.TcpClient; $c.Connect('127.0.0.1', 5000); $portOpen = $true; $c.Close() }} catch {{}}; if (-not $portOpen) {{ break }}; Start-Sleep -Milliseconds 250 }}"""; Flags: runhidden waituntilterminated
 
 [Code]
+const
+  { TColor uses BGR: #D60000, #1F1F1F, #505050, #F5F6FA and #D2D6DC. }
+  COLOR_BRAND_RED = $000000D6;
+  COLOR_TEXT_DARK = $001F1F1F;
+  COLOR_TEXT_MUTED = $00505050;
+  COLOR_SURFACE_LIGHT = $00FAF6F5;
+  COLOR_BORDER_LIGHT = $00DCD6D2;
+  COLOR_SIDEBAR_INACTIVE = $00B4B4B4;
+
 var
   LicensePage: TInputQueryWizardPage;
   PasswordPage: TInputQueryWizardPage;
   PasswordFrames: array[0..3] of TPanel;
-  PreparationInfoLabel: TNewStaticText;
+  SidebarPanel, SidebarAccentPanel, SidebarPhaseMarkerPanel: TPanel;
+  SidebarBrandLabel, SidebarSectionLabel: TNewStaticText;
+  SidebarPhasePreparationLabel, SidebarPhaseInstallationLabel: TNewStaticText;
+  SidebarPhaseFinishLabel: TNewStaticText;
+  PreparationStatusPanel, PreparationAccentPanel: TPanel;
+  SidebarWidth: Integer;
 
 function SetEnvironmentVariable(lpName, lpValue: String): Boolean;
   external 'SetEnvironmentVariableW@kernel32.dll stdcall';
@@ -181,7 +207,7 @@ var
 begin
   for I := 0 to 3 do
     if Sender = PasswordPage.Edits[I] then
-      PasswordFrames[I].Color := clHighlight;
+      PasswordFrames[I].Color := COLOR_BRAND_RED;
 end;
 
 procedure PasswordEditExit(Sender: TObject);
@@ -190,7 +216,176 @@ var
 begin
   for I := 0 to 3 do
     if Sender = PasswordPage.Edits[I] then
-      PasswordFrames[I].Color := clWindowFrame;
+      PasswordFrames[I].Color := COLOR_BORDER_LIGHT;
+end;
+
+function CreateSidebarLabel(const ACaption: String; ATop, AFontSize: Integer;
+  ABold: Boolean): TNewStaticText;
+var
+  L: TNewStaticText;
+begin
+  L := TNewStaticText.Create(SidebarPanel);
+  L.Parent := SidebarPanel;
+  L.Left := ScaleX(16);
+  L.Top := ATop;
+  L.Width := SidebarWidth - ScaleX(32);
+  L.Anchors := [akLeft, akTop, akRight];
+  L.AutoSize := False;
+  L.WordWrap := True;
+  L.Color := clBlack;
+  L.Font.Name := 'Segoe UI';
+  L.Font.Size := AFontSize;
+  L.Font.Color := clWhite;
+  if ABold then
+    L.Font.Style := [fsBold]
+  else
+    L.Font.Style := [];
+  L.Caption := ACaption;
+  WizardForm.AdjustLabelHeight(L);
+  Result := L;
+end;
+
+procedure UpdateInstallPhase(const PageID: Integer);
+var
+  ActiveLabel: TNewStaticText;
+begin
+  if not Assigned(SidebarPhaseMarkerPanel) then
+    exit;
+
+  SidebarPhasePreparationLabel.Font.Color := COLOR_SIDEBAR_INACTIVE;
+  SidebarPhasePreparationLabel.Font.Style := [];
+  SidebarPhaseInstallationLabel.Font.Color := COLOR_SIDEBAR_INACTIVE;
+  SidebarPhaseInstallationLabel.Font.Style := [];
+  SidebarPhaseFinishLabel.Font.Color := COLOR_SIDEBAR_INACTIVE;
+  SidebarPhaseFinishLabel.Font.Style := [];
+
+  if PageID = wpInstalling then
+    ActiveLabel := SidebarPhaseInstallationLabel
+  else if PageID = wpFinished then
+    ActiveLabel := SidebarPhaseFinishLabel
+  else
+    ActiveLabel := SidebarPhasePreparationLabel;
+
+  ActiveLabel.Font.Color := clWhite;
+  ActiveLabel.Font.Style := [fsBold];
+  SidebarPhaseMarkerPanel.Top := ActiveLabel.Top;
+  SidebarPhaseMarkerPanel.Height := ActiveLabel.Height;
+  SidebarPhaseMarkerPanel.Visible := True;
+end;
+
+procedure CreateSidebar;
+var
+  OriginalWidth, PhaseTop: Integer;
+begin
+  OriginalWidth := WizardForm.ClientWidth;
+  SidebarWidth := (OriginalWidth * 25) div 100;
+
+  { Keep the existing content width and add a separate left column. }
+  WizardForm.OuterNotebook.Anchors := [akLeft, akTop, akBottom];
+  WizardForm.ClientWidth := OriginalWidth + SidebarWidth;
+  WizardForm.OuterNotebook.Left := SidebarWidth;
+
+  WizardForm.MainPanel.Color := COLOR_SURFACE_LIGHT;
+  WizardForm.WelcomePage.Color := COLOR_SURFACE_LIGHT;
+  WizardForm.InnerPage.Color := COLOR_SURFACE_LIGHT;
+  WizardForm.ReadyPage.Color := COLOR_SURFACE_LIGHT;
+  WizardForm.SelectDirPage.Color := COLOR_SURFACE_LIGHT;
+  WizardForm.SelectTasksPage.Color := COLOR_SURFACE_LIGHT;
+  WizardForm.PreparingPage.Color := COLOR_SURFACE_LIGHT;
+  WizardForm.InstallingPage.Color := COLOR_SURFACE_LIGHT;
+  WizardForm.InfoAfterPage.Color := COLOR_SURFACE_LIGHT;
+  WizardForm.FinishedPage.Color := COLOR_SURFACE_LIGHT;
+
+  SidebarPanel := TPanel.Create(WizardForm);
+  SidebarPanel.Parent := WizardForm;
+  SidebarPanel.BevelOuter := bvNone;
+  SidebarPanel.StyleElements := [];
+  SidebarPanel.Color := clBlack;
+  SidebarPanel.Anchors := [akLeft, akTop, akBottom];
+  SidebarPanel.SetBounds(0, 0, SidebarWidth, WizardForm.ClientHeight);
+  SidebarPanel.SendToBack;
+
+  SidebarAccentPanel := TPanel.Create(SidebarPanel);
+  SidebarAccentPanel.Parent := SidebarPanel;
+  SidebarAccentPanel.BevelOuter := bvNone;
+  SidebarAccentPanel.StyleElements := [];
+  SidebarAccentPanel.Color := COLOR_BRAND_RED;
+  SidebarAccentPanel.Anchors := [akTop, akRight, akBottom];
+  SidebarAccentPanel.SetBounds(SidebarWidth - ScaleX(4), 0,
+    ScaleX(4), SidebarPanel.ClientHeight);
+
+  SidebarBrandLabel := CreateSidebarLabel('MANIFeST OU', ScaleY(24),
+    WizardForm.PageNameLabel.Font.Size + 4, True);
+  SidebarSectionLabel := CreateSidebarLabel('INSTALLATION',
+    SidebarBrandLabel.Top + SidebarBrandLabel.Height + ScaleY(12),
+    WizardForm.PageDescriptionLabel.Font.Size, True);
+
+  PhaseTop := SidebarSectionLabel.Top + SidebarSectionLabel.Height + ScaleY(28);
+  SidebarPhasePreparationLabel := CreateSidebarLabel('Vorbereitung', PhaseTop,
+    WizardForm.PageDescriptionLabel.Font.Size, False);
+  SidebarPhaseInstallationLabel := CreateSidebarLabel('Installation',
+    SidebarPhasePreparationLabel.Top + SidebarPhasePreparationLabel.Height + ScaleY(12),
+    WizardForm.PageDescriptionLabel.Font.Size, False);
+  SidebarPhaseFinishLabel := CreateSidebarLabel('Abschluss',
+    SidebarPhaseInstallationLabel.Top + SidebarPhaseInstallationLabel.Height + ScaleY(12),
+    WizardForm.PageDescriptionLabel.Font.Size, False);
+
+  SidebarPhaseMarkerPanel := TPanel.Create(SidebarPanel);
+  SidebarPhaseMarkerPanel.Parent := SidebarPanel;
+  SidebarPhaseMarkerPanel.BevelOuter := bvNone;
+  SidebarPhaseMarkerPanel.StyleElements := [];
+  SidebarPhaseMarkerPanel.Color := COLOR_BRAND_RED;
+  SidebarPhaseMarkerPanel.Anchors := [akLeft, akTop];
+  SidebarPhaseMarkerPanel.SetBounds(0, SidebarPhasePreparationLabel.Top,
+    ScaleX(4), SidebarPhasePreparationLabel.Height);
+
+  WizardForm.BeveledLabel.Enabled := True;
+  WizardForm.BeveledLabel.Color := clBlack;
+  WizardForm.BeveledLabel.Font.Color := clWhite;
+  WizardForm.BeveledLabel.Left := ScaleX(16);
+  WizardForm.BeveledLabel.Width := SidebarWidth - ScaleX(32);
+  WizardForm.BeveledLabel.AutoSize := False;
+  WizardForm.BeveledLabel.WordWrap := True;
+  WizardForm.AdjustLabelHeight(WizardForm.BeveledLabel);
+  WizardForm.BeveledLabel.Top := WizardForm.ClientHeight -
+    WizardForm.BeveledLabel.Height - ScaleY(12);
+end;
+
+procedure CreatePreparationStatusArea;
+begin
+  PreparationStatusPanel := TPanel.Create(WizardForm.PreparingPage);
+  PreparationStatusPanel.Parent := WizardForm.PreparingPage;
+  PreparationStatusPanel.BevelOuter := bvNone;
+  PreparationStatusPanel.StyleElements := [];
+  PreparationStatusPanel.Color := clWindow;
+  PreparationStatusPanel.Anchors := [akLeft, akTop, akRight, akBottom];
+  PreparationStatusPanel.SetBounds(0, 0, WizardForm.PreparingPage.ClientWidth,
+    WizardForm.PreparingPage.ClientHeight);
+  PreparationStatusPanel.SendToBack;
+
+  PreparationAccentPanel := TPanel.Create(WizardForm.PreparingPage);
+  PreparationAccentPanel.Parent := WizardForm.PreparingPage;
+  PreparationAccentPanel.BevelOuter := bvNone;
+  PreparationAccentPanel.StyleElements := [];
+  PreparationAccentPanel.Color := COLOR_BRAND_RED;
+  PreparationAccentPanel.Anchors := [akLeft, akTop, akBottom];
+  PreparationAccentPanel.SetBounds(0, 0, ScaleX(4),
+    WizardForm.PreparingPage.ClientHeight);
+
+  WizardForm.PreparingErrorBitmapImage.Left := ScaleX(4);
+  WizardForm.PreparingLabel.Left := ScaleX(24);
+  WizardForm.PreparingLabel.Top := ScaleY(12);
+  WizardForm.PreparingLabel.Width := WizardForm.PreparingPage.ClientWidth - ScaleX(48);
+  WizardForm.PreparingLabel.Font.Size := WizardForm.PageDescriptionLabel.Font.Size + 1;
+  WizardForm.PreparingLabel.Font.Color := COLOR_TEXT_DARK;
+  WizardForm.AdjustLabelHeight(WizardForm.PreparingLabel);
+end;
+
+procedure CreateCorporateLayout;
+begin
+  CreateSidebar;
+  CreatePreparationStatusArea;
+  UpdateInstallPhase(WizardForm.CurPageID);
 end;
 
 procedure InitializeWizard;
@@ -199,6 +394,21 @@ var
   RowHeight, RowTop, FrameWidth, I: Integer;
   HintTop: Integer;
 begin
+  WizardForm.Caption := 'MANIFeST OU {#MyAppVersion} – Installation';
+  WizardForm.BeveledLabel.Caption := ' MANIFeST OU {#MyAppVersion} ';
+  WizardForm.BeveledLabel.Font.Name := 'Segoe UI';
+  WizardForm.BeveledLabel.Font.Color := COLOR_BRAND_RED;
+  WizardForm.BeveledLabel.Font.Style := [fsBold];
+  WizardForm.PageNameLabel.Font.Name := 'Segoe UI';
+  WizardForm.PageNameLabel.Font.Color := COLOR_TEXT_DARK;
+  WizardForm.PageNameLabel.Font.Style := [fsBold];
+  WizardForm.PageDescriptionLabel.Font.Name := 'Segoe UI';
+  WizardForm.PageDescriptionLabel.Font.Color := COLOR_TEXT_MUTED;
+  WizardForm.PreparingLabel.Font.Name := 'Segoe UI';
+  WizardForm.PreparingLabel.Font.Color := COLOR_TEXT_MUTED;
+  WizardForm.StatusLabel.Font.Name := 'Segoe UI';
+  WizardForm.StatusLabel.Font.Color := COLOR_TEXT_MUTED;
+
   LicensePage := CreateInputQueryPage(
     wpSelectDir,
     'Lizenzschluessel',
@@ -206,6 +416,12 @@ begin
     'Der Schluessel wird lokal gespeichert und bei jedem Start geprueft.'
   );
   LicensePage.Add('Lizenzschluessel:', False);
+  LicensePage.Surface.Color := COLOR_SURFACE_LIGHT;
+  LicensePage.PromptLabels[0].Font.Name := 'Segoe UI';
+  LicensePage.PromptLabels[0].Font.Color := COLOR_TEXT_DARK;
+  LicensePage.Edits[0].Font.Name := 'Segoe UI';
+  LicensePage.Edits[0].Font.Color := COLOR_TEXT_DARK;
+  LicensePage.Edits[0].Color := clWindow;
 
   PasswordPage := CreateInputQueryPage(
     LicensePage.ID,
@@ -217,10 +433,16 @@ begin
   PasswordPage.Add('Admin-Passwort wiederholen:', False);
   PasswordPage.Add('DB-Admin-Passwort:', False);
   PasswordPage.Add('DB-Admin-Passwort wiederholen:', False);
+  PasswordPage.Surface.Color := COLOR_SURFACE_LIGHT;
 
   for I := 0 to 3 do
   begin
+    PasswordPage.PromptLabels[I].Font.Name := 'Segoe UI';
+    PasswordPage.PromptLabels[I].Font.Color := COLOR_TEXT_DARK;
     PasswordPage.PromptLabels[I].Font.Style := [fsBold];
+    PasswordPage.Edits[I].Font.Name := 'Segoe UI';
+    PasswordPage.Edits[I].Font.Color := COLOR_TEXT_DARK;
+    PasswordPage.Edits[I].Color := clWindow;
     PasswordPage.Edits[I].Font.Size := PasswordPage.Edits[I].Font.Size + 3;
     PasswordPage.Edits[I].BorderStyle := bsSingle;
     PasswordPage.Edits[I].OnEnter := @PasswordEditEnter;
@@ -237,7 +459,7 @@ begin
     PasswordFrames[I].Parent := PasswordPage.Surface;
     PasswordFrames[I].BevelOuter := bvNone;
     PasswordFrames[I].StyleElements := [];
-    PasswordFrames[I].Color := clWindowFrame;
+    PasswordFrames[I].Color := COLOR_BORDER_LIGHT;
     PasswordFrames[I].SetBounds(PasswordPage.Edits[I].Left,
       PasswordPage.Edits[I].Top - ScaleY(2), PasswordPage.Edits[I].Width,
       PasswordPage.Edits[I].Height + ScaleY(4));
@@ -254,6 +476,8 @@ begin
   HintHeaderLabel.Top := HintTop;
   HintHeaderLabel.Width := PasswordPage.Surface.Width;
   HintHeaderLabel.AutoSize := True;
+  HintHeaderLabel.Font.Name := 'Segoe UI';
+  HintHeaderLabel.Font.Color := COLOR_BRAND_RED;
   HintHeaderLabel.Font.Style := [fsBold];
   HintHeaderLabel.Font.Size := HintHeaderLabel.Font.Size + 1;
   HintHeaderLabel.Caption := 'Wichtig:';
@@ -269,30 +493,28 @@ begin
   HintBodyLabel.Height := PasswordPage.Surface.Height - HintBodyLabel.Top;
   HintBodyLabel.AutoSize := False;
   HintBodyLabel.WordWrap := True;
+  HintBodyLabel.Font.Name := 'Segoe UI';
+  HintBodyLabel.Font.Color := COLOR_TEXT_MUTED;
   HintBodyLabel.Font.Size := HintBodyLabel.Font.Size + 1;
   HintBodyLabel.Caption :=
     'Bitte beide Passwoerter sicher aufbewahren: Sie werden fuer administrative ' +
     'Funktionen benoetigt. Sie sind nur als Hash gespeichert und nicht anzeigbar. Bei Verlust ' +
     'ist eine erneute Runtime-Konfiguration erforderlich.';
-
-  PreparationInfoLabel := TNewStaticText.Create(WizardForm);
-  PreparationInfoLabel.Parent := WizardForm;
-  PreparationInfoLabel.Left := ScaleX(20);
-  PreparationInfoLabel.Top := WizardForm.PageNameLabel.Top + WizardForm.PageNameLabel.Height + ScaleY(40);
-  PreparationInfoLabel.Width := WizardForm.ClientWidth - ScaleX(40);
-  PreparationInfoLabel.AutoSize := False;
-  PreparationInfoLabel.WordWrap := True;
-  PreparationInfoLabel.Font.Size := 11;
-  PreparationInfoLabel.Font.Style := [fsBold];
-  PreparationInfoLabel.Visible := False;
+  CreateCorporateLayout;
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
-  if CurPageID = wpPreparing then
-    PreparationInfoLabel.Visible := True
-  else if CurPageID = wpInstalling then
-    PreparationInfoLabel.Visible := False;
+  UpdateInstallPhase(CurPageID);
+  if CurPageID = wpReady then
+  begin
+    if FileExists(ProgramDataSecretsPath('')) then
+      WizardForm.PageDescriptionLabel.Caption :=
+        'Bestehende Installation wird aktualisiert. Daten, Lizenz und Sicherungen bleiben erhalten.'
+    else
+      WizardForm.PageDescriptionLabel.Caption :=
+        'MANIFeST OU {#MyAppVersion} wird installiert. Prüfen Sie den Zielordner und klicken Sie auf Installieren.';
+  end;
 end;
 
 function AlternateConfigurationExists: Boolean;
@@ -401,6 +623,16 @@ begin
   SetEnvironmentVariable('MANIFEST_INSTALL_DB_ADMIN_PASSWORD_CONFIRM', '');
 end;
 
+procedure SetPreparationStatus(const StatusText: String);
+begin
+  WizardForm.PreparingLabel.Caption := StatusText;
+  WizardForm.PreparingLabel.WordWrap := True;
+  WizardForm.PreparingLabel.Visible := True;
+  WizardForm.AdjustLabelHeight(WizardForm.PreparingLabel);
+  WizardForm.PreparingLabel.Update;
+  WizardForm.Update;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   L, A, AC, D, DC: String;
@@ -409,11 +641,10 @@ var
   resultCode: Integer;
   execOk: Boolean;
 begin
-  PreparationInfoLabel.Caption :=
-    'MANIFeST OU wird fuer die Installation vorbereitet.' #13#10 +
-    'Die Installation prueft Lizenz und Laufzeitkonfiguration.' #13#10 +
-    'Dieser Vorgang kann einen Moment dauern - bitte warten Sie.';
-  WizardForm.Update;
+  SetPreparationStatus(
+    'MANIFeST OU wird für die Installation vorbereitet.' #13#10 +
+    'Die Installation prüft Lizenz und Laufzeitkonfiguration.' #13#10 +
+    'Dieser Vorgang kann einen Moment dauern – bitte warten Sie.');
   Result := '';
   if not FileExists(ProgramDataSecretsPath('')) then
   begin
@@ -461,8 +692,7 @@ begin
     end;
   end;
 
-  PreparationInfoLabel.Caption := 'Erforderliche Pruefdateien werden bereitgestellt – bitte warten …';
-  WizardForm.Update;
+  SetPreparationStatus('Erforderliche Prüfdateien werden bereitgestellt – bitte warten …');
   try
     ExtractTemporaryFiles('{app}\runtime\python\*');
     ExtractTemporaryFiles('{app}\app\*');
@@ -472,8 +702,7 @@ begin
     exit;
   end;
 
-  PreparationInfoLabel.Caption := 'Lizenz und Laufzeitkonfiguration werden geprueft …';
-  WizardForm.Update;
+  SetPreparationStatus('Lizenz und Laufzeitkonfiguration werden geprüft …');
 
   tempRoot := ExpandConstant('{tmp}') + '\{app}';
   pythonExe := tempRoot + '\runtime\python\python.exe';
@@ -500,8 +729,7 @@ begin
   end;
   paramsLine := '-s -B "' + scriptPath + '" --secrets-path "' + ProgramDataSecretsPath('') +
     '" --error-file "' + errorPath + '"';
-  PreparationInfoLabel.Caption := 'Installationsdaten werden geprueft und gespeichert …';
-  WizardForm.Update;
+  SetPreparationStatus('Installationsdaten werden geprüft und gespeichert …');
   try
     execOk := Exec(pythonExe, paramsLine, tempRoot, SW_HIDE, ewWaitUntilTerminated, resultCode);
   finally

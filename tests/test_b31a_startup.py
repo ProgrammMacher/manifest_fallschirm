@@ -1,8 +1,8 @@
-"""B3.1a: Normaler Startup mit Legacy- und B3-Zielschema, nur mit Temp-DBs."""
+"""B3/B4.1: Startup-Upgrades mit Legacy- und Zielschema, nur mit Temp-DBs."""
 from __future__ import annotations
 
 from contextlib import closing
-from datetime import datetime
+from datetime import date, datetime
 import hashlib
 import importlib
 import importlib.util
@@ -20,6 +20,8 @@ import app.models as models
 
 
 ROOT = Path(__file__).resolve().parents[1]
+OLDER = "20261219_loadentry_aff_single"
+A2_STATUS = "20261223_a2_status_cleanup"
 PREVIOUS = "20261223_a2_4_4_label_cleanup"
 REVISION = "20261223_b3_load_pricing_fk"
 MIGRATION_PATH = ROOT / "migrations" / "versions" / f"{REVISION}.py"
@@ -64,7 +66,9 @@ def _dispose(app: Flask) -> None:
         db.engine.dispose()
 
 
-def _create_legacy_database(path: Path) -> Path:
+def _create_legacy_database(
+    path: Path, *, revision: str = PREVIOUS, with_a2_data: bool = False
+) -> Path:
     """Vollständiges synthetisches Schema, nur load auf bekanntem Legacy-Stand."""
     path.parent.mkdir(parents=True, exist_ok=True)
     app = Flask(f"b31a-fixture-{path.stem}")
@@ -83,8 +87,24 @@ def _create_legacy_database(path: Path) -> Path:
         connection.execute(LEGACY_LOAD_DDL)
         for name, column in LOAD_INDEXES:
             connection.execute(f"CREATE INDEX {name} ON load ({column})")
+        connection.execute("DROP TABLE IF EXISTS alembic_version")
         connection.execute("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)")
-        connection.execute("INSERT INTO alembic_version VALUES (?)", (PREVIOUS,))
+        connection.execute("INSERT INTO alembic_version VALUES (?)", (revision,))
+        if with_a2_data:
+            connection.executemany(
+                "INSERT INTO status_definitions "
+                "(id, code, label, sort_order, vat_rate, valid_from, is_active) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    (7, "Video", "Videomann", 70, 19, "2026-01-01 00:00:00", 1),
+                    (11, "Aff-Lehrer", "AFF-Lehrer", 41, 19, "2026-01-01 00:00:00", 1),
+                    (14, "Schueler-Aff-2", "Schüler-AFF-2", 61, 19, "2026-01-01 00:00:00", 1),
+                    (15, "Schueler-Aff-1", "Schüler-AFF-1", 62, 19, "2026-01-01 00:00:00", 1),
+                    (16, "Miete Verein", "Miete Fallschirm Verein (max. 45 €/Tag)", 100, 7, "2026-01-01 00:00:00", 1),
+                    (17, "Miete Gast", "Miete Fallschirm Gast (max. 60 €/Tag)", 100, 7, "2026-01-01 00:00:00", 1),
+                    (18, "Miete Tandemmaster", "Miete Fallschirm Tandemmaster (ohne Maximalgrenze)", 100, 19, "2026-01-01 00:00:00", 1),
+                ),
+            )
         connection.commit()
         assert connection.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
@@ -132,26 +152,230 @@ def _migration_app(path: Path) -> Flask:
     return app
 
 
-def test_legacy_start_defers_b3_without_any_database_change(tmp_path, monkeypatch):
+def _add_business_data(path: Path) -> None:
+    app = _migration_app(path)
+    try:
+        with app.app_context():
+            from app.models.aircraft import Aircraft
+            from app.models.billing_config import BillingPrice, BillingPricePeriod
+            from app.models.flugplatz import Flugplatz
+            from app.models.invoice import Invoice
+            from app.models.invoice_item import InvoiceItem
+            from app.models.load import Load
+            from app.models.load_entry import LoadEntry
+            from app.models.person import Person
+
+            db.session.add_all((
+                Flugplatz(id=1, name="Testplatz", color="#123456", active=True),
+                Aircraft(id=1, type="Cessna", registration="D-TEST", seats=4, active=True),
+                Person(id=1, first_name="Bestand", last_name="Person", phone="123", weight_kg=80),
+                BillingPricePeriod(id=1, name="Bestandsmatrix", valid_from=date(2026, 1, 1)),
+            ))
+            db.session.flush()
+            db.session.add_all((
+                Load(
+                    id=1, load_number=1, status="open", height_m=3000,
+                    airfield_id=1, aircraft_id=1, pricing_model_id=1,
+                    created_at=datetime(2026, 1, 1, 8, 0),
+                ),
+                BillingPrice(
+                    id=1, period_id=1, status_code="Gast", height_m=3000,
+                    price_eur=35, ku_credit_payout_basis="gross",
+                ),
+            ))
+            db.session.flush()
+            db.session.add_all((
+                LoadEntry(
+                    id=1, load_id=1, person_id=1, status_code="Gast",
+                    seat=1, height_m=3000,
+                    created_at=datetime(2026, 1, 1, 9, 0),
+                ),
+                Invoice(
+                    id=1, person_id=1, created_at=datetime(2026, 1, 2, 10, 0),
+                    stage="final", seq_number=1, invoice_year=2026,
+                    payment_state="open", total_amount=35,
+                ),
+            ))
+            db.session.flush()
+            db.session.add(InvoiceItem(
+                id=1, invoice_id=1, load_entry_id=1, amount=35,
+                net_amount=35, vat_amount=0, vat_rate=0,
+                description="Bestandsposition",
+            ))
+            db.session.commit()
+    finally:
+        _dispose(app)
+
+
+def _business_rows(path: Path) -> dict:
+    tables = (
+        "person", "flugplatz", "aircraft", "load", "load_entry",
+        "invoice", "invoice_item", "billing_price_period", "billing_price",
+    )
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
+        return {
+            table: connection.execute(f"SELECT * FROM {table} ORDER BY id").fetchall()
+            for table in tables
+        }
+
+
+def _backups(path: Path) -> list[Path]:
+    directory = path.parent / "runtime" / "data" / "backup"
+    return sorted(directory.glob(f"{path.stem}_*.db"))
+
+
+def _assert_same_logical_snapshot(before: dict, after: dict) -> None:
+    assert after["dump"] == before["dump"]
+    assert after["version"] == before["version"]
+    assert after["load_fks"] == before["load_fks"]
+
+
+def test_legacy_start_upgrades_with_backup_and_target_restart_is_noop(tmp_path, monkeypatch):
     path = _create_legacy_database(tmp_path / "legacy.db")
+    _add_business_data(path)
     before = _snapshot(path)
+    business_before = _business_rows(path)
 
-    def forbidden_alembic_upgrade(*_args, **_kwargs):
-        raise AssertionError("Beim allein ausstehenden B3 darf kein Alembic-Upgrade laufen")
-
-    monkeypatch.setattr(command, "upgrade", forbidden_alembic_upgrade)
     app = _start_app(path, monkeypatch)
     try:
-        warnings = app.config.get("DATABASE_UPGRADE_WARNINGS", [])
-        assert any("B3-Migration wurde nicht ausgeführt" in item for item in warnings)
-        assert _snapshot(path) == before
-        assert before["version"] == [(PREVIOUS,)]
-        assert {
-            (row[2], row[3], row[4]) for row in before["load_fks"]
-        } == {
-            ("aircraft", "aircraft_id", "id"),
-            ("flugplatz", "airfield_id", "id"),
+        migrated = _snapshot(path)
+        assert migrated["version"] == [(REVISION,)]
+        assert ("billing_price_period", "pricing_model_id", "id") in {
+            (row[2], row[3], row[4]) for row in migrated["load_fks"]
         }
+        assert _business_rows(path) == business_before
+        assert not any(
+            "B3-Migration wurde nicht ausgeführt" in item
+            for item in app.config.get("DATABASE_UPGRADE_WARNINGS", [])
+        )
+        with app.app_context():
+            assert db.session.execute(db.text("PRAGMA foreign_keys")).scalar_one() == 1
+
+        backups = _backups(path)
+        assert len(backups) == 1
+        _assert_same_logical_snapshot(before, _snapshot(backups[0]))
+        with closing(sqlite3.connect(backups[0].resolve().as_uri() + "?mode=ro", uri=True)) as backup:
+            assert backup.execute("PRAGMA quick_check").fetchone() == ("ok",)
+    finally:
+        _dispose(app)
+
+    app = _start_app(path, monkeypatch)
+    try:
+        assert _snapshot(path) == migrated
+    finally:
+        _dispose(app)
+
+
+def test_older_start_runs_a2_then_b3_and_preserves_business_data(tmp_path, monkeypatch):
+    path = _create_legacy_database(
+        tmp_path / "older.db", revision=OLDER, with_a2_data=True
+    )
+    _add_business_data(path)
+    before = _snapshot(path)
+    business_before = _business_rows(path)
+
+    app = _start_app(path, monkeypatch)
+    try:
+        migrated = _snapshot(path)
+        assert migrated["version"] == [(REVISION,)]
+        assert ("billing_price_period", "pricing_model_id", "id") in {
+            (row[2], row[3], row[4]) for row in migrated["load_fks"]
+        }
+        assert _business_rows(path) == business_before
+
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
+            labels = dict(connection.execute(
+                "SELECT id, label FROM status_definitions WHERE id IN (7, 16, 17, 18)"
+            ).fetchall())
+        assert labels == {
+            7: "Video",
+            16: "Fallschirmmiete Verein",
+            17: "Fallschirmmiete Gast",
+            18: "Fallschirmmiete Tandemmaster",
+        }
+
+        event = app.config["DATABASE_MIGRATION_EVENT"]
+        assert event["applied_revisions"] == [A2_STATUS, PREVIOUS, REVISION]
+        report = Path(app.config["DATABASE_UPGRADE_REPORT"]).read_text(encoding="utf-8")
+        assert "Phase A" in report and "Phase B" in report
+        assert "keine gemeinsame Gesamttransaktion" in report
+
+        backups = _backups(path)
+        assert len(backups) == 1
+        _assert_same_logical_snapshot(before, _snapshot(backups[0]))
+    finally:
+        _dispose(app)
+
+
+def test_phase_a_failure_rolls_back_and_preserves_original_backup(tmp_path, monkeypatch):
+    path = _create_legacy_database(
+        tmp_path / "phase-a.db", revision=OLDER, with_a2_data=True
+    )
+    _add_business_data(path)
+    before = _snapshot(path)
+    business_before = _business_rows(path)
+    real_upgrade = command.upgrade
+
+    def fail_phase_a(config, revision):
+        assert revision == PREVIOUS
+        real_upgrade(config, A2_STATUS)
+        raise RuntimeError("injected phase A failure")
+
+    monkeypatch.setattr(command, "upgrade", fail_phase_a)
+    with pytest.raises(RuntimeError, match="injected phase A failure"):
+        _start_app(path, monkeypatch)
+
+    _assert_same_logical_snapshot(before, _snapshot(path))
+    assert _business_rows(path) == business_before
+    backups = _backups(path)
+    assert len(backups) == 1
+    _assert_same_logical_snapshot(before, _snapshot(backups[0]))
+
+
+def test_phase_b_failure_preserves_phase_a_and_restart_resumes(tmp_path, monkeypatch):
+    path = _create_legacy_database(
+        tmp_path / "phase-b.db", revision=OLDER, with_a2_data=True
+    )
+    _add_business_data(path)
+    before = _snapshot(path)
+    business_before = _business_rows(path)
+    real_upgrade = command.upgrade
+
+    def fail_phase_b(config, revision):
+        if revision == REVISION:
+            raise RuntimeError("injected phase B failure")
+        return real_upgrade(config, revision)
+
+    monkeypatch.setattr(command, "upgrade", fail_phase_b)
+    with pytest.raises(RuntimeError, match="Upgrade-Phase A ist committed"):
+        _start_app(path, monkeypatch)
+
+    intermediate = _snapshot(path)
+    assert intermediate["version"] == [(PREVIOUS,)]
+    assert ("billing_price_period", "pricing_model_id", "id") not in {
+        (row[2], row[3], row[4]) for row in intermediate["load_fks"]
+    }
+    assert _business_rows(path) == business_before
+    backups = _backups(path)
+    assert len(backups) == 1
+    _assert_same_logical_snapshot(before, _snapshot(backups[0]))
+    original_backup = _snapshot(backups[0])
+
+    monkeypatch.setattr(command, "upgrade", real_upgrade)
+    app = _start_app(path, monkeypatch)
+    try:
+        migrated = _snapshot(path)
+        assert migrated["version"] == [(REVISION,)]
+        assert ("billing_price_period", "pricing_model_id", "id") in {
+            (row[2], row[3], row[4]) for row in migrated["load_fks"]
+        }
+        assert _business_rows(path) == business_before
+        assert app.config["DATABASE_MIGRATION_EVENT"]["applied_revisions"] == [REVISION]
+        with app.app_context():
+            assert db.session.execute(db.text("PRAGMA foreign_keys")).scalar_one() == 1
+            assert db.session.execute(db.text("PRAGMA foreign_key_check")).fetchall() == []
+        assert len(_backups(path)) == 2
+        assert _snapshot(backups[0]) == original_backup
     finally:
         _dispose(app)
 

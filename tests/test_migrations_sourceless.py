@@ -116,26 +116,90 @@ def test_existing_db_second_start_upgrades_cleanly(tmp_path, monkeypatch):
         assert row[0] != "20260504_add_fuel_required_to_load"
 
 
-def test_transactional_upgrade_with_compiled_only_migrations(tmp_path, monkeypatch):
+def test_transactional_b3_upgrade_with_compiled_only_migrations(tmp_path, monkeypatch):
     from app import db
     from app.helpers.db_migrations import run_safe_startup_migrations
-    from flask_migrate import downgrade
 
+    older = "20261219_loadentry_aff_single"
+    revision = "20261223_b3_load_pricing_fk"
     compiled_dir = _compile_only_copy(tmp_path)
-    app = _make_app(tmp_path, "compiled_upgrade", monkeypatch)
+    app = _make_app(tmp_path, "compiled_b3", monkeypatch)
     path = os.environ["MANIFEST_DB_PATH"]
     with app.app_context():
-        downgrade(directory=str(compiled_dir), revision="20261201_pricing_special")
-        db.session.remove()
-        run_safe_startup_migrations(
-            path, str(compiled_dir), auto_upgrade=True, auto_create=True
-        )
-        assert db.session.execute(db.text("SELECT version_num FROM alembic_version")).scalar() == (
-            "20261219_loadentry_aff_single"
-        )
+        assert db.session.execute(
+            db.text("SELECT version_num FROM alembic_version")
+        ).scalar_one() == revision
         db.session.remove()
         db.engine.dispose()
-    assert len(list((tmp_path / "compiled_upgrade" / "backup").glob("*.db"))) == 1
+
+    migration_path = os.path.join(
+        REAL_MIGRATIONS_DIR, "versions", f"{revision}.py"
+    )
+    spec = importlib.util.spec_from_file_location("compiled_b3_fixture", migration_path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+
+    with sqlite3.connect(path) as connection:
+        connection.execute("PRAGMA foreign_keys=OFF")
+        connection.execute("DROP TABLE load")
+        connection.execute(migration.LEGACY_LOAD_DDL)
+        for name, columns in migration.EXPECTED_INDEXES.items():
+            connection.execute(f"CREATE INDEX {name} ON load ({columns[0]})")
+        connection.execute(
+            "DELETE FROM status_definitions WHERE id IN (7, 16, 17, 18) "
+            "OR code IN ('Video', 'Miete Verein', 'Miete Gast', 'Miete Tandemmaster')"
+        )
+        connection.executemany(
+            "INSERT INTO status_definitions "
+            "(id, code, label, sort_order, vat_rate, valid_from, is_active) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                (7, "Video", "Videomann", 70, 19, "2026-01-01 00:00:00", 1),
+                (16, "Miete Verein", "Miete Fallschirm Verein (max. 45 €/Tag)", 100, 7, "2026-01-01 00:00:00", 1),
+                (17, "Miete Gast", "Miete Fallschirm Gast (max. 60 €/Tag)", 100, 7, "2026-01-01 00:00:00", 1),
+                (18, "Miete Tandemmaster", "Miete Fallschirm Tandemmaster (ohne Maximalgrenze)", 100, 19, "2026-01-01 00:00:00", 1),
+            ),
+        )
+        connection.execute(
+            "UPDATE alembic_version SET version_num = ?", (older,)
+        )
+        prices_before = connection.execute(
+            "SELECT * FROM billing_price ORDER BY id"
+        ).fetchall()
+        connection.commit()
+        assert connection.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+
+    try:
+        with app.app_context():
+            run_safe_startup_migrations(
+                path, str(compiled_dir), auto_upgrade=True, auto_create=True
+            )
+            assert db.session.execute(
+                db.text("SELECT version_num FROM alembic_version")
+            ).scalar_one() == revision
+            foreign_keys = db.session.execute(
+                db.text("PRAGMA foreign_key_list(load)")
+            ).fetchall()
+            assert ("billing_price_period", "pricing_model_id", "id") in {
+                (row[2], row[3], row[4]) for row in foreign_keys
+            }
+            assert db.session.execute(
+                db.text("PRAGMA foreign_keys")
+            ).scalar_one() == 1
+            assert db.session.execute(
+                db.text("SELECT * FROM billing_price ORDER BY id")
+            ).fetchall() == prices_before
+    finally:
+        with app.app_context():
+            db.session.remove()
+            db.engine.dispose()
+
+    backups = list((tmp_path / "compiled_b3" / "data" / "backup").glob("manifest_*.db"))
+    assert len(backups) == 1
+    with sqlite3.connect(backups[0].resolve().as_uri() + "?mode=ro", uri=True) as backup:
+        assert backup.execute("PRAGMA quick_check").fetchone() == ("ok",)
+        assert backup.execute("SELECT version_num FROM alembic_version").fetchone() == (older,)
 
 
 @pytest.mark.parametrize("failure_point", ["alembic", "legacy"])

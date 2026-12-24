@@ -139,6 +139,13 @@ class LoadRegressionTests(unittest.TestCase):
                         })
                         with client.session_transaction() as session:
                             flashes = session.pop("_flashes", [])
+                        # Both implementations share this in-memory database. Normalize
+                        # only the auto-assigned ID of the load created by this call.
+                        own_load_label = f"Load {load.id} "
+                        flashes = [
+                            (category, message.replace(own_load_label, "Load <id> "))
+                            for category, message in flashes
+                        ]
                         db.session.expire_all()
                         saved = db.session.get(Load, load.id)
                         if saved is None:
