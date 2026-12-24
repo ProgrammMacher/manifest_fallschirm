@@ -5,9 +5,31 @@ from flask_mail import Mail
 from zoneinfo import ZoneInfo
 from datetime import datetime, date
 from tzlocal import get_localzone_name
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
 import os
 import time
 import logging
+import sqlite3
+
+
+def _enable_sqlite_foreign_keys(dbapi_connection, _connection_record) -> None:
+    """Aktiviert FK-Prüfung bei jeder neuen SQLAlchemy-SQLite-Verbindung."""
+    if not isinstance(dbapi_connection, sqlite3.Connection):
+        return
+    cursor = dbapi_connection.cursor()
+    try:
+        # Der connect-Event läuft vor jeder Transaktion auf dieser Verbindung.
+        cursor.execute("PRAGMA foreign_keys=ON")
+    finally:
+        cursor.close()
+
+
+# Klassenweiter Listener: gilt auch für Hilfs-Engines und Test-Engines, nicht
+# nur für die eine Flask-SQLAlchemy-Engine. Die Registrierung erfolgt einmal
+# beim Import des zentralen Anwendungsmoduls.
+event.listen(Engine, "connect", _enable_sqlite_foreign_keys)
+
 
 # ✅ Datenbank
 db = SQLAlchemy()

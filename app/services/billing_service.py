@@ -198,13 +198,6 @@ class BillingService:
         return code in BillingService.VIDEO_STATUSES
 
     @staticmethod
-    def _is_ku_eligible_jump_entry(entry: LoadEntry | None) -> bool:
-        return (
-            BillingService._is_tandemmaster_jump_entry(entry)
-            or BillingService._is_video_jump_entry(entry)
-        )
-
-    @staticmethod
     def _is_tandemmaster_jump_item(item: InvoiceItem | None) -> bool:
         if not item:
             return False

@@ -952,10 +952,6 @@ def _is_aff_teacher_entry(entry: LoadEntry | None) -> bool:
     return normalize_status_code(getattr(entry, "status_code", "") or "") == "Aff-Lehrer"
 
 
-def _is_ku_eligible_entry(entry: LoadEntry | None) -> bool:
-    return _is_tandemmaster_entry(entry) or _is_video_entry(entry) or _is_aff_teacher_entry(entry)
-
-
 def _is_jump_item(item: InvoiceItem | None) -> bool:
     if not item:
         return False
@@ -981,10 +977,6 @@ def _is_aff_teacher_jump_item(item: InvoiceItem | None) -> bool:
     if not _is_jump_item(item):
         return False
     return _is_aff_teacher_entry(getattr(item, "load_entry", None))
-
-
-def _is_ku_eligible_jump_item(item: InvoiceItem | None) -> bool:
-    return _is_tandemmaster_jump_item(item) or _is_video_jump_item(item) or _is_aff_teacher_jump_item(item)
 
 
 def _invoice_has_tandem_jump_positions(invoice: Invoice | None) -> bool:

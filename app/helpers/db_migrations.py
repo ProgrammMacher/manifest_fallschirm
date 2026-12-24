@@ -15,6 +15,45 @@ from app import db
 from app.helpers.database_paths import backup_dir, resolve_data_dir, upgrade_report_path
 
 
+_B3_REVISION = "20261223_b3_load_pricing_fk"
+_B3_PREDECESSOR = "20261223_a2_4_4_label_cleanup"
+
+
+def _get_b3_legacy_startup_validator(scripts, connection, source_versions):
+    """Liefert einen Read-only-Validator nur für genau eine ausstehende B3-Revision.
+
+    Die Begrenzung auf genau diesen Graphen verhindert, dass ältere, spätere
+    oder parallele Migrationen still übersprungen werden. Der Callback führt
+    die strikte B3-Vorprüfung aus und schreibt nicht in die Datenbank.
+    """
+    if len(source_versions) != 1 or source_versions[0] != _B3_PREDECESSOR:
+        return None
+    if set(scripts.get_heads()) != {_B3_REVISION}:
+        return None
+    pending = [
+        revision.revision
+        for revision in scripts.iterate_revisions(
+            (_B3_REVISION,), tuple(source_versions)
+        )
+    ]
+    if pending != [_B3_REVISION]:
+        return None
+    module = scripts.get_revision(_B3_REVISION).module
+    if module.down_revision != _B3_PREDECESSOR:
+        return None
+    validator = getattr(module, "is_known_legacy_startup", None)
+    if validator is None:
+        raise RuntimeError(
+            "B3-Startup-Validierung fehlt; der Start wird kontrolliert abgebrochen."
+        )
+    raw_connection = connection.connection.driver_connection
+
+    def validate() -> bool:
+        return bool(validator(raw_connection))
+
+    return validate
+
+
 def run_safe_startup_migrations(db_path: str, migrations_dir: str, *,
                                 auto_upgrade: bool, auto_create: bool) -> None:
     """Run all existing-database startup changes in one SQLite transaction."""
@@ -42,8 +81,26 @@ def run_safe_startup_migrations(db_path: str, migrations_dir: str, *,
         if "migrate" not in current_app.extensions:
             Migrate(current_app, db)
         config = current_app.extensions["migrate"].migrate.get_config(migrations_dir)
-        expected_versions = set(ScriptDirectory.from_config(config).get_heads())
-        if not auto_upgrade and set(source_versions) != expected_versions:
+        scripts = ScriptDirectory.from_config(config)
+        required_versions = set(scripts.get_heads())
+        b3_validator = None
+        deferred_b3 = False
+        if auto_upgrade:
+            b3_validator = _get_b3_legacy_startup_validator(
+                scripts, connection, source_versions
+            )
+            if b3_validator is not None:
+                if not b3_validator():
+                    raise RuntimeError(
+                        "B3-Startup-Prüfung: Weder das freigegebene Legacy-Schema "
+                        "noch ein eindeutiger Startup-Kontext wurde bestätigt; "
+                        "dedizierter Runner erforderlich."
+                    )
+                deferred_b3 = True
+                # Nur Vergleichswert für die anschließende Leseprüfung;
+                # ausdrücklich kein Alembic-Stamp oder sonstiger Versionsschreibzugriff.
+                required_versions = {_B3_PREDECESSOR}
+        if not auto_upgrade and set(source_versions) != required_versions:
             raise RuntimeError(
                 "Datenbankversion entspricht nicht der Anwendung; "
                 "das automatische Upgrade ist deaktiviert."
@@ -68,14 +125,19 @@ def run_safe_startup_migrations(db_path: str, migrations_dir: str, *,
             backup_path = None
             raise
 
-        if auto_upgrade:
+        if auto_upgrade and not deferred_b3:
             config.attributes["connection"] = connection
+
             def record_migration(ctx, step, heads, run_args):
                 applied.extend(revision.revision for revision in step.up_revisions)
+
             config.attributes["on_version_apply"] = record_migration
             command.upgrade(config, "heads")
 
-        run_startup_migrations()
+        if deferred_b3:
+            run_startup_migrations(b3_deferred=True)
+        else:
+            run_startup_migrations()
         if auto_create:
             db.metadata.create_all(bind=connection)
         if auto_upgrade:
@@ -99,16 +161,23 @@ def run_safe_startup_migrations(db_path: str, migrations_dir: str, *,
             "WHERE type IN ('table', 'index', 'trigger', 'view') ORDER BY type, name"
         ).all())
         schema_changed = schema_after != schema_before
-        if set(target_versions) != expected_versions:
+        if set(target_versions) != required_versions:
             raise RuntimeError(
                 f"Unerwartete Datenbankversion nach dem Upgrade: {target_versions}; "
-                f"erwartet: {sorted(expected_versions)}"
+                f"erwartet: {sorted(required_versions)}"
             )
         from app.helpers.upgrade_review import review_database
 
         classification, warnings, statuses, prices = review_database(
             connection.connection.driver_connection
         )
+        if deferred_b3:
+            classification = "Manuelle Prüfung erforderlich"
+            warnings.insert(
+                0,
+                "B3-Migration wurde nicht ausgeführt; "
+                "dedizierter Runner und gesonderte Freigabe erforderlich.",
+            )
         if not auto_upgrade:
             classification = "Manuelle Prüfung erforderlich"
             warnings.insert(0, "Automatisches Alembic-Upgrade ist deaktiviert")
@@ -124,6 +193,7 @@ def run_safe_startup_migrations(db_path: str, migrations_dir: str, *,
         ]
         for heading, items in (
             ("Ausgeführte Migrationen", applied),
+            ("Aufgeschobene Revisionen", [_B3_REVISION] if deferred_b3 else []),
             ("Warnungen", warnings),
             ("Erkannte Sonderstatus", statuses),
             ("Erkannte Sonderpreisregeln", prices),
@@ -236,34 +306,58 @@ def _column_exists(table_name: str, column_name: str) -> bool:
     return False
 
 
-def ensure_load_pricing_model_id_column() -> None:
-    """
-    Idempotente Migration:
-    - Fügt load.pricing_model_id hinzu, falls nicht vorhanden.
-    - Legt einen Index an.
-    - Ist sicher bei:
-        * leerer DB
-        * mehrfachen App-Starts
-        * bereits existierendem Schema
-    """
+def _has_load_pricing_model_fk() -> bool:
+    """Prüft den physischen FK, nicht nur die Modelldeklaration."""
+    rows = db.session.execute(text("PRAGMA foreign_key_list(load)")).fetchall()
+    return any(
+        len(row) >= 5
+        and str(row[2]).lower() == "billing_price_period"
+        and str(row[3]).lower() == "pricing_model_id"
+        and str(row[4]).lower() == "id"
+        for row in rows
+    )
 
-    # Tabelle existiert noch nicht → Migration überspringen
+
+def ensure_load_pricing_model_id_column() -> None:
+    """Ergänzt die Matrixspalte nur mit nachweisbar korrektem FK.
+
+    SQLite kann beim Hinzufügen einer nullable Spalte einen FK inline
+    anlegen. Für eine bereits vorhandene Spalte ohne FK ist dagegen ein
+    Tabellenneuaufbau erforderlich. Dieser gehört ausschließlich zu B3;
+    der Altbestand wird hier nicht still als repariert ausgegeben.
+    """
     if not _table_exists("load"):
         return
 
     if not _column_exists("load", "pricing_model_id"):
+        if not _table_exists("billing_price_period"):
+            raise RuntimeError(
+                "load.pricing_model_id kann nicht mit FK ergänzt werden: "
+                "billing_price_period fehlt. B3-Migration erforderlich."
+            )
         db.session.execute(
-            text("ALTER TABLE load ADD COLUMN pricing_model_id INTEGER")
+            text(
+                "ALTER TABLE load ADD COLUMN pricing_model_id INTEGER "
+                "REFERENCES billing_price_period(id)"
+            )
+        )
+        db.session.flush()
+
+    if not _has_load_pricing_model_fk():
+        raise RuntimeError(
+            "load.pricing_model_id besitzt keinen FK auf "
+            "billing_price_period.id. Der Altbestand wurde nicht verändert. "
+            "B3 erfordert eine gesicherte Tabellenmigration mit "
+            "Tabellenneuaufbau unter Erhalt aller IDs und Referenzen; "
+            "ein alleiniger ALTER-TABLE-Aufruf ist dafür nicht zulässig."
         )
 
-    # Index immer sicherstellen
     db.session.execute(
         text(
             "CREATE INDEX IF NOT EXISTS "
             "ix_load_pricing_model_id ON load (pricing_model_id)"
         )
     )
-
     db.session.flush()
 
 
@@ -1260,12 +1354,17 @@ def ensure_aircraft_offered_height_table() -> None:
     db.session.flush()
 
 
-def run_startup_migrations() -> None:
+def run_startup_migrations(*, b3_deferred: bool = False) -> None:
     """
     Sammelpunkt für alle Startup-Migrationen.
     Der Aufrufer verwaltet die gemeinsame Transaktion.
+
+    ``b3_deferred`` wird ausschließlich nach der engen Legacy-Prüfung in
+    ``run_safe_startup_migrations`` gesetzt. Dann entfällt nur der B3-FK-Umbau;
+    alle übrigen Startup-Prüfungen und die strikte Direktprüfung bleiben bestehen.
     """
-    ensure_load_pricing_model_id_column()
+    if not b3_deferred:
+        ensure_load_pricing_model_id_column()
     ensure_person_partner_verein_column()
     ensure_person_tandemmaster_column()
     ensure_person_tandem_kleinunternehmer_column()
