@@ -1,5 +1,13 @@
 <!doctype html>
 <html lang="de">
+{% macro render_flash_messages(messages) %}
+  {% for category, message in messages %}
+    <div class="alert alert-{{ category }} alert-dismissible fade show" role="alert">
+      {{ message }}
+      <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Meldung schließen"></button>
+    </div>
+  {% endfor %}
+{% endmacro %}
 <head>
   <meta charset="utf-8">
   <title>{% block title %}Manifest{% endblock %}</title>
@@ -144,6 +152,103 @@
       width: auto;
     }
 
+    /* Flash-Header und DZ-Logo ausschließlich für die Bildschirmdarstellung.
+       Druck/PDF nutzt den unveränderten Fallback unter dem Header. */
+    .header-flash-messages {
+      display: none;
+    }
+
+    /* Der Login besitzt einen eigenen Alert-Block. Die zentrale Meldung
+       bleibt sichtbar; nur dessen Duplikat wird unterdrückt. */
+    .admin-login-page .card-body > .alert-dismissible {
+      display: none;
+    }
+
+    @media screen {
+      .content-header .brand-logo-dz-screen {
+        height: 145px;
+        width: auto;
+        object-fit: contain;
+      }
+
+      .content-header > h1.header-title-with-flash {
+        order: 1;
+        flex: 0 1 auto !important;
+        min-width: 0;
+        white-space: normal;
+      }
+
+      .content-header .header-brand-with-flash {
+        order: 2;
+        margin-left: auto;
+      }
+
+      .content-header .header-flash-messages {
+        display: flex;
+        order: 0;
+        flex: 1 1 0;
+        min-width: 12rem;
+        max-width: none;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 4px;
+        margin: 0;
+      }
+
+      .content-header .header-flash-messages .alert {
+        position: relative;
+        display: flex;
+        align-items: center;
+        width: 100%;
+        min-height: 40px;
+        margin: 0;
+        padding: 6px 48px 6px 10px;
+        font-size: .85rem;
+        line-height: 1.25;
+        overflow-wrap: anywhere;
+      }
+
+      .content-header .header-flash-messages .alert .btn-close {
+        top: 50%;
+        right: 8px;
+        transform: translateY(-50%);
+        width: 20px;
+        height: 20px;
+        margin: 0;
+        padding: 4px;
+        font-size: 16px;
+        line-height: 1;
+        background-size: 16px 16px;
+      }
+
+      .header-flash-fallback {
+        display: none;
+      }
+
+      .header-flash-fallback.flash-outside-header {
+        display: block;
+      }
+    }
+
+    @media screen and (max-width: 1200px) {
+      .content-header > h1.header-title-with-flash {
+        order: 1;
+        flex: 1 1 12rem !important;
+      }
+
+      .content-header .header-brand-with-flash {
+        order: 2;
+        margin-left: auto;
+      }
+
+      .content-header .header-flash-messages {
+        order: 3;
+        flex: 1 1 100%;
+        min-width: 0;
+        max-width: 100%;
+      }
+    }
+
     /* MOBILE SIDEBAR */
     @media (max-width: 992px) {
       #sidebar {
@@ -162,7 +267,7 @@
   </style>
 </head>
 
-<body>
+<body{% if request.endpoint == 'admin_auth.admin_login' %} class="admin-login-page"{% endif %}>
 
 	<div class="d-flex">
 
@@ -424,36 +529,39 @@
 
       {% block mobile_branding %}{% endblock %}
 
+      {% set flash_outside_header = request.endpoint == 'person.mobile_intake_new' %}
+      {% set pdf_render = is_pdf_render|default(false) %}
+      {% with messages = get_flashed_messages(with_categories=true) %}
       <div class="content-header">
         <button id="sidebarToggle" class="btn btn-dark d-lg-none">
           <i class="bi bi-list"></i>
         </button>
 
-        <h1 class="fw-bold m-0 flex-grow-1 text-nowrap">
+        <h1 class="fw-bold m-0 flex-grow-1 text-nowrap{% if messages and not flash_outside_header and not pdf_render %} header-title-with-flash{% endif %}">
           {% block header %}{% endblock %}
         </h1>
 
-        <div class="d-flex align-items-center flex-shrink-0">
+        {% if messages and not flash_outside_header and not pdf_render %}
+          <div class="header-flash-messages">
+            {{ render_flash_messages(messages) }}
+          </div>
+        {% endif %}
+
+        <div class="d-flex align-items-center flex-shrink-0 header-brand{% if messages and not flash_outside_header and not pdf_render %} header-brand-with-flash{% endif %}">
           <img src="{{ url_for('static', filename='img/HU_Bleistift.png') }}" class="brand-logo-left" alt="Logo HU">
           <div class="brand-badge ms-2 me-2">
             <div class="brand-title">MANIFeST OU</div>
             <div class="brand-version">Vers. {{ app_version }}</div>
           </div>
-          <img src="{{ url_for('static', filename='img/Logo_DZ.png') }}" alt="Logo DZ">
+          <img src="{{ url_for('static', filename='img/Logo_DZ.png') }}" class="brand-logo-dz-screen" alt="Logo DZ">
         </div>
       </div>
 
-      {% with messages = get_flashed_messages(with_categories=true) %}
-        {% if messages %}
-          <div class="mt-2">
-            {% for category, message in messages %}
-              <div class="alert alert-{{ category }} alert-dismissible fade show" role="alert">
-                {{ message }}
-                <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
-              </div>
-            {% endfor %}
-          </div>
-        {% endif %}
+      {% if messages %}
+        <div class="mt-2 header-flash-fallback{% if flash_outside_header %} flash-outside-header{% endif %}">
+          {{ render_flash_messages(messages) }}
+        </div>
+      {% endif %}
       {% endwith %}
 
       {% block content %}{% endblock %}

@@ -1,5 +1,5 @@
 <!-- C:\manifest_fallschirm\app\templates\load\partials\editor_inner.html -->
-<div class="container-fluid mt-4">
+<div class="container-fluid mt-4{% if is_split_view %} load-editor-split{% endif %}">
   {% include "load/partials/editor_styles.html" %}
 
   {# Zentrale Höhenquelle für das Editor-JS (Single Source: app.constants) #}
@@ -11,15 +11,15 @@
   {% include "load/partials/status_registry.html" %}
 
   <!-- ================= LOAD HEADER ================= -->
-  <div class="mb-4 d-flex justify-content-between align-items-baseline">
-    <div>
-      <h1 class="fw-bold display-5 mb-0">Load {{ load.load_number }}</h1>
-      <div class="text-muted small">
+  <div class="mb-4 d-flex justify-content-between align-items-baseline{% if is_split_view %} load-editor-header{% endif %}">
+    <div{% if is_split_view %} class="load-editor-heading"{% endif %}>
+      <h1 class="fw-bold display-5 mb-0{% if is_split_view %} load-editor-title{% endif %}">Load {{ load.load_number }}</h1>
+      <div class="text-muted small{% if is_split_view %} load-editor-subtitle{% endif %}">
         {{ load.operation_datetime.strftime("%d.%m.%Y – %H:%M Uhr") }}
       </div>
     </div>
 
-    <div class="d-flex align-items-center gap-2">
+    <div class="d-flex align-items-center gap-2{% if is_split_view %} load-editor-header-actions{% endif %}">
       {% if load.actual_time %}
         <span class="badge bg-success">{{ load.actual_time.strftime("%H:%M") }}</span>
       {% else %}
@@ -51,7 +51,7 @@
   {% set load_locked = (load.status == "completed" and not session.get('is_admin')) %}
 
   {% if load_locked %}
-    <div class="alert alert-secondary" role="status">
+    <div class="alert alert-secondary{% if is_split_view %} load-editor-locked-alert{% endif %}" role="status">
       <strong><i class="bi bi-lock-fill" aria-hidden="true"></i> Archivierter Load · Nur lesbar</strong><br>
       Dieser Load ist archiviert und kann nicht mehr bearbeitet werden.
     </div>
@@ -72,13 +72,13 @@
 
 	<!-- ================= ZEIT & LOAD-HÖHE ================= -->
 	{% if session.get('is_admin') or load.status != "completed" %}
-	  <div class="card mb-3">
-		<div class="card-body">
-		  <h5 class="fw-bold mb-3">
+	  <div class="card mb-3{% if is_split_view %} load-editor-card load-editor-time-card{% endif %}">
+		<div class="card-body{% if is_split_view %} load-editor-card-body{% endif %}">
+		  <h5 class="fw-bold mb-3{% if is_split_view %} load-editor-section-title{% endif %}">
 			<i class="bi bi-clock"></i> Zeit &amp; Absprunghöhe
 		  </h5>
 
-		  <div class="row g-3 align-items-end">
+		  <div class="row g-3 align-items-end{% if is_split_view %} load-editor-time-grid{% endif %}">
 
 			<!-- Datum -->
 			<div class="col-md-3">
@@ -104,7 +104,7 @@
 			<div class="col-md-3">
 			  <label class="form-label fw-bold">Load‑Höhe</label>
 
-			  <div class="d-flex align-items-center gap-2">
+			  <div class="d-flex align-items-center gap-2{% if is_split_view %} load-editor-height-control{% endif %}">
 				<select id="load_height_m"
 						name="height_m"
 						class="form-select"
@@ -154,16 +154,16 @@
 	{% endif %}
 
     <!-- ================= GRUNDDATEN ================= -->
-    <div class="card mb-3">
-      <div class="card-body">
-        <h5 class="fw-bold mb-3">
+    <div class="card mb-3{% if is_split_view %} load-editor-card load-editor-basic-card{% endif %}">
+      <div class="card-body{% if is_split_view %} load-editor-card-body load-editor-basic-body{% endif %}">
+        <h5 class="fw-bold mb-3{% if is_split_view %} load-editor-section-title{% endif %}">
           <i class="bi bi-sliders"></i> Load‑Grunddaten
         </h5>
 			
 		<!-- ================= PREISMODELL (READ-ONLY) ================= -->
 		{% if load.pricing_model %}
-		<div class="row mb-3">
-		  <div class="col-md-12">
+		<div class="row mb-3{% if is_split_view %} load-editor-price-row{% endif %}">
+		  <div class="col-md-12{% if is_split_view %} load-editor-price-field{% endif %}">
 			<label class="form-label fw-bold">
 			  <i class="bi bi-currency-euro"></i> Preismodell
 			</label>
@@ -195,8 +195,8 @@
 		  </div>
 		</div>
 		{% else %}
-		<div class="row mb-3">
-		  <div class="col-md-12">
+		<div class="row mb-3{% if is_split_view %} load-editor-price-row{% endif %}">
+		  <div class="col-md-12{% if is_split_view %} load-editor-price-field{% endif %}">
 			<div class="alert alert-warning mb-0">
 			  <strong>Achtung:</strong>
 			  Für diesen Load ist kein Preismodell hinterlegt.
@@ -206,8 +206,8 @@
 		</div>
 		{% endif %}		
 		
-        <div class="row g-3">
-          <div class="col-md-6">
+        <div class="row g-3{% if is_split_view %} load-editor-airfield-row{% endif %}">
+          <div class="col-md-6{% if is_split_view %} load-editor-airfield-field{% endif %}">
             <label class="form-label fw-bold">Flugplatz</label>
             <select name="airfield_id" class="form-select" {% if load_locked %}disabled{% endif %}>
               {% for af in airfields %}
@@ -217,7 +217,7 @@
               {% endfor %}
             </select>
           </div>
-          <div class="col-md-6">
+          <div class="col-md-6{% if is_split_view %} load-editor-aircraft-field{% endif %}">
             <label class="form-label fw-bold">Flugzeug</label>
             <select name="aircraft_id" class="form-select" {% if load_locked %}disabled{% endif %}>
               {% for ac in aircrafts %}
@@ -255,7 +255,7 @@
 
     <input type="hidden" id="extra_seats_ui" name="extra_seats_ui" value="{{ occupied_extra_seats.count if occupied_extra_seats.count <= 4 else 4 }}">
 
-    <div class="mb-3">
+    <div class="mb-3{% if is_split_view %} load-editor-payload{% endif %}">
       {% if load.status == "completed" %}
       <div id="payload_sum_display" data-payload-static="1" class="fw-bold payload-{{ load.payload_state }}" role="status">Nutzlast: {{ "%.0f"|format(load.payload_display_kg) }} kg / {% if load.effective_payload_limit_kg is none %}Grenze nicht hinterlegt{% else %}{{ "%.0f"|format(load.effective_payload_limit_kg) }} kg{% endif %}</div>
       {% else %}
@@ -265,7 +265,7 @@
     </div>
 
     {% if not load_locked %}
-    <div class="form-text mb-3">
+    <div class="form-text mb-3{% if is_split_view %} load-editor-copy-hint{% endif %}">
       Beim Übernehmen werden Person und Status kopiert; die Höhe stammt aus dem Ziel-Load.
     </div>
     {% endif %}
@@ -288,10 +288,10 @@
     <table class="table table-bordered table-sm align-middle resizable-table" id="load-editor-table">
       <thead class="table-light">
         <tr>
-          <th style="width:60px;">Sitz</th>
+          <th style="width:{% if is_split_view %}40{% else %}60{% endif %}px;">Sitz</th>
           <th>Person</th>
-          <th style="width:180px;">Status</th>
-          <th style="width:120px;">Höhe</th>
+          <th style="width:{% if is_split_view %}132{% else %}180{% endif %}px;">Status</th>
+          <th style="width:{% if is_split_view %}96{% else %}120{% endif %}px;">Höhe</th>
           <th style="width:40px;"></th>
         </tr>
       </thead>
@@ -406,7 +406,7 @@
   </form>
 
   <!-- ================= SPEICHERN + LOAD DURCHGEFÜHRT ================= -->
-  <div class="d-flex justify-content-between align-items-center gap-3">
+  <div class="d-flex justify-content-between align-items-center gap-3{% if is_split_view %} load-editor-footer{% endif %}">
 
     {% if (session.get('is_admin') or load.status != 'completed') and load.status != 'completed' %}
       <div class="position-relative complete-form-wrapper">
