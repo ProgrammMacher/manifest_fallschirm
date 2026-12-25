@@ -1,8 +1,12 @@
 {% extends "base.html" %}
+{% from "billing/_navigation.html" import overview_link %}
 {% block title %}Preismatrix{% endblock %}
 
 {% block content %}
 <div class="container">
+  <div class="mb-3">
+    {{ overview_link() }}
+  </div>
   <h2 class="fw-bold mb-3">Preismatrix (Bruttopreise)</h2>
 
   <style>
@@ -1050,6 +1054,10 @@
       Bruttopreise. Dezimaltrennzeichen: Komma – Tausendertrennzeichen: Punkt (z. B. 1.000.000,00).
     </small>
   </form>
+
+  <div class="mt-3">
+    {{ overview_link() }}
+  </div>
 
   {% endif %}
 </div>

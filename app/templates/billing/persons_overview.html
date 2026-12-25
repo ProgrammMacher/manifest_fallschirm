@@ -1,4 +1,7 @@
 {% extends "base.html" %}
+{% from "billing/_navigation.html" import overview_link, invoice_list_link %}
+{% from "macros/navigation.html" import return_url_hidden %}
+{% set persons_return_url = url_for('billing.persons_overview', search=search|default(''), filters=filters_str|default(''), sort=sort|default('last_name'), direction=direction|default('asc')) %}
 {% block title %}Abrechnung – Personen{% endblock %}
 {% block header %}
 Abrechnung – Personen
@@ -6,6 +9,10 @@ Abrechnung – Personen
 
 {% block content %}
 <div class="container">
+  <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+    {{ overview_link() }}
+    {{ invoice_list_link() }}
+  </div>
   <h2 class="fw-bold mb-4">Abrechnungsfähige Personen</h2>
 
   <div class="card shadow-sm mb-3">
@@ -244,7 +251,7 @@ Abrechnung – Personen
 
           <td class="text-center">
             <!-- Details / offene Sprünge -->
-            <a href="{{ url_for('billing.person_billing', person_id=row.person.id) }}"
+            <a href="{{ url_for('billing.person_billing', person_id=row.person.id, return_url=persons_return_url) }}"
                class="btn btn-sm btn-outline-secondary me-1">
               Details
             </a>
@@ -253,6 +260,7 @@ Abrechnung – Personen
             <form method="post"
                   action="{{ url_for('billing.create_invoice_for_person', person_id=row.person.id) }}"
                   style="display:inline">
+              {{ return_url_hidden(persons_return_url) }}
               {% if row.split_output_allowed %}
               <div class="form-check form-check-inline mb-2">
                 <input class="form-check-input" type="checkbox" id="split_output_{{ row.person.id }}" name="split_output" value="1">
@@ -290,10 +298,5 @@ Abrechnung – Personen
   </div>
   {% endif %}
 
-  <div class="mt-4">
-    <a href="{{ url_for('billing.overview') }}" class="btn btn-outline-secondary">
-      ← Zur Abrechnungsübersicht
-    </a>
-  </div>
 </div>
 {% endblock %}

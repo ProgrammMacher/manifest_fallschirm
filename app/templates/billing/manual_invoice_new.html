@@ -1,16 +1,13 @@
 {% extends "base.html" %}
+{% from "billing/_navigation.html" import overview_link, invoice_list_link %}
 {% block title %}Manuelle Rechnung erstellen{% endblock %}
 {% block header %}Manuelle Rechnung erstellen{% endblock %}
 
 {% block content %}
 <div class="container" id="manualInvoiceRoot">
-  <div class="d-flex align-items-center gap-2 mb-3">
-    <a href="{{ url_for('billing.overview') }}" class="btn btn-outline-secondary">
-      <i class="bi bi-arrow-left"></i> Zur Abrechnungsübersicht
-    </a>
-    <a href="{{ url_for('billing.invoice_list') }}" class="btn btn-outline-secondary">
-      <i class="bi bi-receipt"></i> Zur Rechnungsübersicht
-    </a>
+  <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+    {{ overview_link() }}
+    {{ invoice_list_link() }}
   </div>
 
   <div class="card shadow-sm mb-3">

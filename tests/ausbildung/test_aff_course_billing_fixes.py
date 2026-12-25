@@ -302,7 +302,7 @@ def test_aff2_without_invoice_cancel_prevents_save(app):
 # ---------------------------------------------------------------------------
 def test_overview_contains_course_link(app):
     html = _client(app).get("/billing/overview").get_data(as_text=True)
-    assert "Zu Ausbildungskursen" in html
+    assert "Ausbildungskurse" in html
     assert "/billing/courses" in html
 
 

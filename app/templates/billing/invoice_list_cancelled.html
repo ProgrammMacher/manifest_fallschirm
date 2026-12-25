@@ -1,9 +1,13 @@
 {% extends "base.html" %}
+{% from "billing/_navigation.html" import overview_link %}
 {% block title %}Stornierte Rechnungen{% endblock %}
 {% block header %}Stornierte Rechnungen{% endblock %}
 
 {% block content %}
 <div class="container">
+  <div class="mb-3">
+    {{ overview_link() }}
+  </div>
   <div class="mb-2">
     <h2 class="fw-bold mb-0">Stornierte Rechnungen</h2>
   </div>

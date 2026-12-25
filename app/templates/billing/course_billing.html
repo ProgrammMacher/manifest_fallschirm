@@ -1,10 +1,16 @@
 {% extends "base.html" %}
+{% from "billing/_navigation.html" import overview_link, invoice_list_link %}
 {% block title %}Ausbildungskurse abrechnen{% endblock %}
 
 {% block header %}Ausbildungskurse abrechnen{% endblock %}
 
 {% block content %}
 <div class="container">
+
+  <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+    {{ overview_link() }}
+    {{ invoice_list_link() }}
+  </div>
 
   <div class="d-flex justify-content-between align-items-start mb-4">
     <div>
@@ -17,7 +23,6 @@
         {% endif %}
       </div>
     </div>
-    <a href="{{ url_for('billing.overview') }}" class="btn btn-outline-secondary">Zurück zur Übersicht</a>
   </div>
 
   {% if not course_options or not period %}

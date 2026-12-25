@@ -17,7 +17,7 @@ Abrechnung – Übersicht
     <!-- ========================= -->
     <div class="col-md-3">
       <div class="card shadow-sm h-100">
-        <div class="card-body">
+        <div class="card-body d-flex flex-column">
           <h5 class="card-title">
             <i class="bi bi-people-fill me-2"></i>
             Personenabrechnung
@@ -32,8 +32,8 @@ Abrechnung – Übersicht
           </p>
 
           <a href="{{ url_for('billing.persons_overview') }}"
-             class="btn btn-primary">
-            Zur Personenliste
+             class="btn btn-outline-primary mt-auto align-self-start">
+            Personenliste
           </a>
         </div>
       </div>
@@ -44,7 +44,7 @@ Abrechnung – Übersicht
     <!-- ========================= -->
     <div class="col-md-3">
       <div class="card shadow-sm h-100">
-        <div class="card-body">
+        <div class="card-body d-flex flex-column">
           <h5 class="card-title">
             <i class="bi bi-receipt me-2"></i>
             Rechnungen
@@ -59,8 +59,8 @@ Abrechnung – Übersicht
           </p>
 
           <a href="{{ url_for('billing.invoice_list') }}"
-             class="btn btn-primary">
-            Zur Rechnungsübersicht
+             class="btn btn-outline-primary mt-auto align-self-start">
+            Rechnungsübersicht
           </a>
         </div>
       </div>
@@ -71,11 +71,12 @@ Abrechnung – Übersicht
     <!-- ========================= -->
     <div class="col-md-3">
       <div class="card shadow-sm h-100">
-        <div class="card-body">
+        <div class="card-body d-flex flex-column">
           <h5 class="card-title">
             <i class="bi bi-cash-stack me-2"></i>
-            Preise &amp; Matrix
+            Preismatrix
           </h5>
+          <div class="small text-muted mb-2">Administration</div>
 
           <p class="text-muted mb-3">
             Preismatrix als Grundlage für die Abrechnung.
@@ -86,8 +87,8 @@ Abrechnung – Übersicht
           </p>
 
           <a href="{{ url_for('pricing.pricing_matrix') }}"
-             class="btn btn-outline-secondary">
-            Zur Preismatrix
+             class="btn btn-outline-primary mt-auto align-self-start">
+            Preismatrix
           </a>
         </div>
       </div>
@@ -95,7 +96,7 @@ Abrechnung – Übersicht
 
     <div class="col-md-3">
       <div class="card shadow-sm h-100">
-        <div class="card-body">
+        <div class="card-body d-flex flex-column">
           <h5 class="card-title">
             <i class="bi bi-file-earmark-text me-2"></i>
             Manuelle Rechnung
@@ -110,8 +111,8 @@ Abrechnung – Übersicht
           </p>
 
           <a href="{{ url_for('billing.manual_invoice_new') }}"
-             class="btn btn-outline-primary">
-            Zur manuellen Rechnung
+             class="btn btn-outline-primary mt-auto align-self-start">
+            Manuelle Rechnung
           </a>
         </div>
       </div>
@@ -119,7 +120,7 @@ Abrechnung – Übersicht
 
     <div class="col-md-3">
       <div class="card shadow-sm h-100">
-        <div class="card-body">
+        <div class="card-body d-flex flex-column">
           <h5 class="card-title">
             <i class="bi bi-mortarboard me-2"></i>
             Ausbildungskurse
@@ -133,8 +134,8 @@ Abrechnung – Übersicht
             </small>
           </p>
           <a href="{{ url_for('billing.course_invoices') }}"
-             class="btn btn-primary">
-            Zu Ausbildungskursen
+             class="btn btn-outline-primary mt-auto align-self-start">
+            Ausbildungskurse
           </a>
         </div>
       </div>
@@ -142,10 +143,11 @@ Abrechnung – Übersicht
 
     <div class="col-md-3">
       <div class="card shadow-sm h-100">
-        <div class="card-body">
+        <div class="card-body d-flex flex-column">
           <h5 class="card-title">Mitgliedsbeiträge</h5>
           <p class="text-muted">Mitglieder für ein Beitragsjahr auswählen und abrechnen.</p>
-          <a href="{{ url_for('billing.membership_overview') }}" class="btn btn-primary">Zu den Mitgliedsbeiträgen</a>
+          <a href="{{ url_for('billing.membership_overview') }}"
+             class="btn btn-outline-primary mt-auto align-self-start">Mitgliedsbeiträge</a>
         </div>
       </div>
     </div>

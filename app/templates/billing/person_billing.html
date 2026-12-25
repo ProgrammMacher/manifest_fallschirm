@@ -1,4 +1,6 @@
 {% extends "base.html" %}
+{% from "billing/_navigation.html" import overview_link, persons_list_link %}
+{% from "macros/navigation.html" import return_url_hidden %}
 {% block title %}Abrechnung – {{ person.full_name }}{% endblock %}
 
 {% block header %}
@@ -8,15 +10,19 @@ Abrechnung – {{ person.full_name }}
 {% block content %}
 <div class="container" id="personBillingRoot">
 
+  <div class="mb-2">
+    {{ overview_link() }}
+  </div>
+  <div class="mb-3">
+    {{ persons_list_link() }}
+  </div>
+
   <!-- Kopfzeile -->
   <div class="d-flex justify-content-between align-items-center mb-3">
     <h2 class="fw-bold mb-0">
       Abrechnungsdetails – {{ person.full_name }}
     </h2>
     <div class="d-flex gap-2">
-      <a href="{{ url_for('billing.overview') }}" class="btn btn-outline-secondary">
-        <i class="bi bi-arrow-left"></i> Übersicht
-      </a>
       <a href="{{ url_for('billing.invoice_list') }}" class="btn btn-outline-secondary">
         <i class="bi bi-receipt"></i> Rechnungen
       </a>
@@ -475,6 +481,7 @@ Abrechnung – {{ person.full_name }}
 
     <!-- Formular für abweichende Rechnungsanschrift und E-Mail -->
   <form method="post" action="{{ url_for('billing.create_invoice_for_person', person_id=person.id) }}" class="mb-4">
+    {{ return_url_hidden(request.args.get('return_url') or url_for('billing.invoice_list')) }}
     <div class="card mb-3">
       <div class="card-body">
         <h5 class="fw-bold mb-3">Abweichende Rechnungsanschrift (optional)</h5>

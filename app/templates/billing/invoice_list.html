@@ -4,6 +4,7 @@
 
 {% block content %}
 {% from "macros/navigation.html" import detail_link %}
+{% from "billing/_navigation.html" import overview_link %}
 <div class="container" id="invoiceListRoot"
      data-sepa-download-export-id="{{ request.args.get('sepa_download_export_id', '') }}"
      data-sepa-download-file-name="{{ request.args.get('sepa_download_export_id', '') }}">
@@ -30,9 +31,7 @@
 
   <!-- Kopf -->
   <div class="d-flex align-items-center gap-2 mb-3">
-    <a href="{{ url_for('billing.overview') }}" class="btn btn-outline-secondary">
-      <i class="bi bi-arrow-left"></i> Zur Abrechnungsübersicht
-    </a>
+    {{ overview_link() }}
      <a href="{{ url_for('billing.invoice_list_pdf', period=period, from_date=load_from, to_date=load_to, invoice_from=invoice_from, invoice_to=invoice_to, person=f_person, person_id=f_person_id, text=f_text, status=f_status, payment=f_payment, email=f_email, content_status=f_content_status, invoice_year=f_invoice_year, invoice_source=f_invoice_source, deposit_only=f_deposit_only, sort=f_sort, delta_scope=f_delta_scope) }}"
        id="invoiceListPdfLink"
        data-base-href="{{ url_for('billing.invoice_list_pdf') }}"
@@ -1095,6 +1094,9 @@
     </div>
   {% endif %}
 
+  <div class="mt-3">
+    {{ overview_link() }}
+  </div>
 </div>
 
 <script>

@@ -1,8 +1,13 @@
 {% extends "base.html" %}
+{% from "billing/_navigation.html" import overview_link, invoice_list_link %}
 {% block title %}Mitgliedsbeiträge{% endblock %}
 {% block header %}Mitgliedsbeiträge{% endblock %}
 {% block content %}
 <div class="container">
+  <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+    {{ overview_link() }}
+    {{ invoice_list_link() }}
+  </div>
   <h2>Mitgliedsbeiträge</h2>
   <form method="get" class="d-flex gap-2 mb-3">
     <label for="year" class="form-label">Beitragsjahr</label>
@@ -151,7 +156,6 @@
       <button class="btn btn-primary" type="submit" id="saveAndSendBtn" formaction="{{ url_for('billing.membership_send_email') }}" {% if ns.selectable == 0 %}disabled{% endif %}>Ausgewählte Rechnungen speichern und versenden</button>
     </div>
   </form>
-  <a href="{{ url_for('billing.overview') }}" class="btn btn-secondary mt-3">Zur Abrechnungsübersicht</a>
 </div>
 {% endblock %}
 {% block scripts %}

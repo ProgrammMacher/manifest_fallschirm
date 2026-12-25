@@ -11,7 +11,8 @@
 {% block header %}{% if not is_membership_invoice %}{{ invoice_doc_label }} {% endif %}{{ inv_label }}{% endblock %}
 
 {% block content %}
-{% from "macros/navigation.html" import back_button, return_url_hidden %}
+{% from "macros/navigation.html" import return_url_hidden %}
+{% from "billing/_navigation.html" import overview_link, invoice_context_link, persons_list_link %}
 
 
 
@@ -37,12 +38,21 @@
 </div>
 {% endif %}
 
-{% if not invoice.is_deleted %}
-<!-- Zurück-Button mit Return-URL Unterstützung -->
-<div class="mb-3">
-  {{ back_button('billing.invoice_list', css_class='btn btn-outline-secondary') }}
+{% if not is_pdf_render|default(false) %}
+<div class="no-print">
+  <div class="mb-2">
+    {{ overview_link() }}
+  </div>
+  {% if not invoice.is_deleted %}
+  <div class="d-flex flex-wrap gap-2 mb-3">
+    {{ invoice_context_link() }}
+    {{ persons_list_link() }}
+  </div>
+  {% endif %}
 </div>
+{% endif %}
 
+{% if not invoice.is_deleted %}
 <div class="no-print mb-3">
   {% set draft_payment_method = invoice.payment_method or ('sepa' if invoice.stage == 'draft' and invoice_allows_sepa else '') %}
 
@@ -433,19 +443,6 @@
 	<span id="emailSendingLiveStep" class="text-muted small ms-1"></span>
 </div>
 {% endif %}
-
-{# -------------------------------------------------- #}
-{# Zurück zur Rechnungsübersicht - Mit Return-URL Unterstützung #}
-{# -------------------------------------------------- #}
-
-<div class="no-print mb-3 d-flex gap-2">
-  {{ back_button('billing.invoice_list', css_class='btn btn-outline-secondary') }}
-  <a href="{{ url_for('billing.persons_overview') }}"
-     class="btn btn-outline-secondary">
-    <i class="bi bi-people"></i>
-    Zurück zur Personenliste
-  </a>
-</div>
 
 {% endif %}
 
@@ -1555,18 +1552,7 @@
 
 
 
-{# -------------------------------------------------- #}
-{# Zurück zur Rechnungsübersicht                      #}
-{# -------------------------------------------------- #}
-
 </div>
-  <div class="no-print mt-4 mb-3">
-    <a href="{{ url_for('billing.invoice_list') }}"
-       class="btn btn-outline-secondary d-inline-flex align-items-center gap-1">
-      <i class="bi bi-arrow-left"></i>
-      Zurück zur Rechnungsübersicht
-    </a>
-  </div>
 
 
 	<!-- Drucken / PDF -->
@@ -2183,6 +2169,20 @@
 
 		}
 		</style>
+
+{% if not is_pdf_render|default(false) %}
+<div class="no-print mt-4">
+  <div class="mb-2">
+    {{ overview_link() }}
+  </div>
+  {% if not invoice.is_deleted %}
+  <div class="d-flex flex-wrap gap-2 mb-3">
+    {{ invoice_context_link() }}
+    {{ persons_list_link() }}
+  </div>
+  {% endif %}
+</div>
+{% endif %}
 
 	</div> <!-- /invoiceDetailRoot -->
 
