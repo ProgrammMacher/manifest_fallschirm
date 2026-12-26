@@ -3,8 +3,37 @@
 {% block header %}Flugplatz{% endblock %}
 
 {% set readonly = not session.is_admin %}
+{% set hard_delete_allowed = is_hard_delete_allowed(platz) %}
 
 {% block content %}
+<style>
+  /* Nur die Statusschalter dieses Formulars: 135 % der Bootstrap-Standardgröße. */
+  .form-check.form-switch.status-switch {
+    min-height: 1.5em;
+    padding-left: 3.2em;
+  }
+  .form-check.form-switch.status-switch .form-check-input {
+    width: 2.7em;
+    height: 1.35em;
+    margin-left: -3.2em;
+    cursor: pointer;
+  }
+  .form-check.form-switch.status-switch .form-check-input:disabled {
+    cursor: not-allowed;
+  }
+  .form-check.form-switch.status-switch .form-check-label {
+    cursor: pointer;
+  }
+</style>
+
+<div class="mb-3">
+  <a href="{{ url_for('flugplatz.list_flugplaetze') }}"
+     class="btn btn-outline-secondary d-inline-flex align-items-center gap-2 text-wrap">
+    <i class="bi bi-pin-map-fill" aria-hidden="true"></i>
+    <span>Flugplätze</span>
+  </a>
+</div>
+
 <div class="card shadow-sm">
   <div class="card-body">
 
@@ -29,10 +58,10 @@
             Grund: {{ platz.deleted_reason or "–" }}
           </span>
 
-          {% if session.is_admin and not platz.can_hard_delete() %}
+          {% if session.is_admin and not hard_delete_allowed %}
             <div class="mt-2 small text-muted">
               <i class="bi bi-info-circle"></i>
-              Harddelete nicht möglich – es existieren noch zugehörige Daten.
+              Endgültiges Löschen ist derzeit nicht erlaubt. Die bestehenden Löschbedingungen sind nicht erfüllt.
             </div>
           {% endif %}
 
@@ -66,7 +95,7 @@
 
       {# HEIMATFLUGPLATZ #}
       <div class="col-md-12">
-        <div class="form-check form-switch mt-2">
+        <div class="form-check form-switch status-switch mt-2">
           <input class="form-check-input"
                  type="checkbox"
                  name="is_home"
@@ -81,7 +110,7 @@
 
       {# AKTIV / INAKTIV #}
       <div class="col-md-12">
-        <div class="form-check form-switch mt-2">
+        <div class="form-check form-switch status-switch mt-2">
           <input class="form-check-input"
                  type="checkbox"
                  name="active"
@@ -98,18 +127,13 @@
       </div>
 
       {# BUTTONS #}
-      <div class="col-12 mt-4 d-flex justify-content-between">
-        <a href="{{ url_for('flugplatz.list_flugplaetze') }}"
-           class="btn btn-secondary">
-          <i class="bi bi-arrow-left"></i> Zurück
-        </a>
-
-        {% if session.is_admin %}
+      {% if session.is_admin %}
+        <div class="col-12 mt-4 d-flex justify-content-end">
           <button class="btn btn-primary">
             <i class="bi bi-check2-circle"></i> Speichern
           </button>
-        {% endif %}
-      </div>
+        </div>
+      {% endif %}
     </form>
 
     {# ============================================================
@@ -133,7 +157,7 @@
           </form>
 
           {# HARDDELETE #}
-          {% if platz.can_hard_delete() and not platz.is_home_airfield %}
+          {% if hard_delete_allowed and not platz.is_home_airfield %}
             <form method="POST"
                   action="{{ url_for('flugplatz.hard_delete', id=platz.id) }}"
                   class="d-inline ms-2"
@@ -152,10 +176,20 @@
                   action="{{ url_for('flugplatz.delete_flugplatz', id=platz.id) }}"
                   class="d-inline"
                   onsubmit="return confirm('Diesen Flugplatz wirklich archivieren?');">
-              <button class="btn btn-outline-danger">
+              <button type="submit"
+                      class="btn btn-outline-danger"
+                      {% if platz.active %}
+                        disabled
+                        title="Um diesen Flugplatz zu archivieren, muss er zuerst inaktiv gesetzt und gespeichert werden."
+                      {% endif %}>
                 <i class="bi bi-archive"></i> Archivieren
               </button>
             </form>
+            {% if platz.active %}
+              <div class="form-text text-warning mt-2">
+                Um diesen Flugplatz zu archivieren, muss er zuerst inaktiv gesetzt und gespeichert werden.
+              </div>
+            {% endif %}
           {% else %}
             <span class="text-muted small ms-2">
               <i class="bi bi-info-circle"></i>

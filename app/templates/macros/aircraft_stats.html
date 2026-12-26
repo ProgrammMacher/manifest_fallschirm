@@ -1,0 +1,46 @@
+{% macro aircraft_stats(a) %}
+    {% set loads = a.loads %}
+    {% set count = loads|length %}
+
+    {% if count > 0 %}
+        {% set sorted_loads = loads|sort(attribute='created_at') %}
+        {% set last_load = sorted_loads|last %}
+
+        {% set future = loads
+            |selectattr('scheduled_time')
+            |selectattr('scheduled_time', 'ge', now)
+            |list
+        %}
+        {% set next_load = future|sort(attribute='scheduled_time')|first %}
+    {% else %}
+        {% set last_load = None %}
+        {% set next_load = None %}
+    {% endif %}
+
+    <div class="aircraft-usage small text-muted">
+        <div>
+            <i class="bi bi-graph-up"></i>
+            {{ count }} Load{% if count != 1 %}s{% endif %}
+        </div>
+
+        <div>
+            <i class="bi bi-clock-history"></i>
+            Letzter Load:
+            {% if last_load %}
+                #{{ last_load.load_number }} ({{ last_load.created_at.strftime("%d.%m.%Y") }})
+            {% else %}
+                –
+            {% endif %}
+        </div>
+
+        <div>
+            <i class="bi bi-calendar-event"></i>
+            Nächster geplanter Load:
+            {% if next_load %}
+                {{ next_load.scheduled_time.strftime("%d.%m.%Y %H:%M") }}
+            {% else %}
+                –
+            {% endif %}
+        </div>
+    </div>
+{% endmacro %}

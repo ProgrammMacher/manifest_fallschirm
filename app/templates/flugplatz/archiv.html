@@ -3,14 +3,18 @@
 {% block header %}Archivierte Flugplätze{% endblock %}
 
 {% block content %}
+<div class="mb-3">
+  <a href="{{ url_for('flugplatz.list_flugplaetze') }}"
+     class="btn btn-outline-secondary d-inline-flex align-items-center gap-2 text-wrap">
+    <i class="bi bi-pin-map-fill" aria-hidden="true"></i>
+    <span>Flugplätze</span>
+  </a>
+</div>
+
 <div class="d-flex justify-content-between align-items-center mb-3">
   <h4 class="fw-bold m-0">
     <i class="bi bi-archive"></i> Archivierte Flugplätze
   </h4>
-
-  {{ url_for('flugplatz.list_flugplaetze') }}
-    <i class="bi bi-arrow-left"></i> Zurück
-  </a>
 </div>
 
 {% include "partials/view_only_hint.html" %}
@@ -48,52 +52,50 @@
 
               <td class="text-end">
                 {% if session.is_admin %}
-
-                  {# ============================
-                     RESTORE
-                     ============================ #}
-                  {{ url_for('flugplatz.restore', id=p.id) }}">
-                    <button class="btn btn-sm btn-success"
-                            onclick="return confirm('Diesen Flugplatz reaktivieren?');">
-                      <i class="bi bi-arrow-counterclockwise"></i>
-                    </button>
-                  </form>
-
-                  {# ============================
-                     HARDDELETE (nur wenn erlaubt)
-                     ============================ #}
-                  {% if p.can_hard_delete() and not p.is_home_airfield %}
-                    {{ url_for('flugplatz.hard_delete', id=p.id) }}">
-                      <button class="btn btn-sm btn-danger ms-1"
-                              onclick="return confirm(
-                                'Diesen Flugplatz WIRKLICH endgültig löschen?\n\n' ~
-                                'Dieser Vorgang kann NICHT rückgängig gemacht werden!'
-                              );">
-                        <i class="bi bi-trash-fill"></i>
+                  {% set hard_delete_allowed = is_hard_delete_allowed(p) and not p.is_home_airfield %}
+                  <div class="d-flex flex-wrap justify-content-end gap-1">
+                    <form method="post"
+                          action="{{ url_for('flugplatz.restore', id=p.id) }}"
+                          class="d-inline"
+                          onsubmit="return confirm('Diesen Flugplatz wiederherstellen?');">
+                      <button type="submit"
+                              class="btn btn-sm btn-success"
+                              title="Flugplatz wiederherstellen"
+                              aria-label="Flugplatz wiederherstellen">
+                        <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i>
                       </button>
                     </form>
-                  {% endif %}
 
-                  {# ============================
-                     INFO bei Schutz
-                     ============================ #}
-                  {% if p.is_home_airfield or not p.can_hard_delete() %}
-                    <div class="text-muted small mt-1">
-                      <i class="bi bi-info-circle"></i>
-                      {% if p.is_home_airfield %}
+                    {% if hard_delete_allowed %}
+                      <form method="post"
+                            action="{{ url_for('flugplatz.hard_delete', id=p.id) }}"
+                            class="d-inline"
+                            onsubmit="return confirm('Diesen Flugplatz WIRKLICH endgültig löschen?\n\nDieser Vorgang kann NICHT rückgängig gemacht werden!');">
+                        <button type="submit"
+                                class="btn btn-sm btn-danger"
+                                title="Flugplatz endgültig löschen"
+                                aria-label="Flugplatz endgültig löschen">
+                          <i class="bi bi-trash-fill" aria-hidden="true"></i>
+                        </button>
+                      </form>
+                    {% endif %}
+
+                    {% if p.is_home_airfield %}
+                      <div class="text-muted small mt-1 w-100">
+                        <i class="bi bi-info-circle" aria-hidden="true"></i>
                         Der Heimatflugplatz kann nicht gelöscht werden.
-                      {% else %}
-                        Endgültiges Löschen nicht möglich – es existieren noch zugehörige Daten.
-                      {% endif %}
-                    </div>
-                  {% endif %}
-
+                      </div>
+                    {% elif not hard_delete_allowed %}
+                      <div class="text-muted small mt-1 w-100">
+                        <i class="bi bi-info-circle" aria-hidden="true"></i>
+                        Endgültiges Löschen ist derzeit nicht erlaubt. Die bestehenden Löschbedingungen sind nicht erfüllt.
+                      </div>
+                    {% endif %}
+                  </div>
                 {% else %}
-
                   <span class="text-muted small">
                     <i class="bi bi-eye"></i> Nur Ansicht
                   </span>
-
                 {% endif %}
               </td>
             </tr>

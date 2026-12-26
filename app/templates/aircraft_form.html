@@ -9,9 +9,58 @@
 {% endblock %}
 
 {% block content %}
+{% set hard_delete_allowed = is_hard_delete_allowed(aircraft) %}
+
+<style>
+    /* Nur die Statusschalter dieses Formulars: 135 % der Bootstrap-Standardgröße. */
+    .form-check.form-switch.status-switch {
+        min-height: 1.5em;
+        padding-left: 3.2em;
+    }
+    .form-check.form-switch.status-switch .form-check-input {
+        width: 2.7em;
+        height: 1.35em;
+        margin-left: -3.2em;
+        cursor: pointer;
+    }
+    .form-check.form-switch.status-switch .form-check-input:disabled {
+        cursor: not-allowed;
+    }
+    .form-check.form-switch.status-switch .form-check-label {
+        cursor: pointer;
+    }
+</style>
+
+<div class="mb-3">
+    <a href="{{ url_for('aircraft.list_aircraft') }}"
+       class="btn btn-outline-secondary d-inline-flex align-items-center gap-2 text-wrap">
+        <i class="bi bi-airplane" aria-hidden="true"></i>
+        <span>Flugzeuge</span>
+    </a>
+</div>
 
 <div class="card shadow-sm">
     <div class="card-body">
+
+        {% if aircraft and aircraft.is_archived %}
+        <div class="alert alert-warning d-flex align-items-start">
+            <i class="bi bi-archive me-3 fs-4"></i>
+            <div>
+                <strong>Dieses Flugzeug ist archiviert.</strong><br>
+                <span class="text-muted">
+                    Archiviert am:
+                    {{ aircraft.deleted_at.strftime("%d.%m.%Y %H:%M") if aircraft.deleted_at else "–" }}<br>
+                    Grund: {{ aircraft.deleted_reason or "–" }}
+                </span>
+                {% if session.is_admin and not hard_delete_allowed %}
+                <div class="mt-2 small text-muted">
+                    <i class="bi bi-info-circle"></i>
+                    Endgültiges Löschen ist derzeit nicht erlaubt. Die bestehenden Löschbedingungen sind nicht erfüllt.
+                </div>
+                {% endif %}
+            </div>
+        </div>
+        {% endif %}
 
         <form method="post">
 
@@ -131,12 +180,13 @@
                     <i class="bi bi-airplane"></i> Flugzeugstatus
                 </label>
 
-                <div class="form-check form-switch">
+                <div class="form-check form-switch status-switch">
                     <input class="form-check-input"
                            type="checkbox"
                            id="active"
                            name="active"
-                           {% if aircraft and aircraft.active %}checked{% endif %}>
+                           {% if aircraft and aircraft.active %}checked{% endif %}
+                           {% if aircraft and aircraft.is_archived %}disabled{% endif %}>
                     <label class="form-check-label" for="active">
                         Flugzeug ist aktiv
                     </label>
@@ -148,13 +198,7 @@
             </div>
 
             <!-- BUTTONS -->
-            <div class="d-flex justify-content-between">
-
-                <a href="{{ url_for('aircraft.list_aircraft') }}"
-                   class="btn btn-outline-secondary">
-                    <i class="bi bi-arrow-left"></i> Zurück
-                </a>
-
+            <div class="d-flex justify-content-end">
                 <button type="submit" class="btn btn-primary">
                     <i class="bi bi-save"></i>
                     {% if aircraft %}Änderungen speichern{% else %}Flugzeug anlegen{% endif %}
@@ -163,6 +207,56 @@
             </div>
 
         </form>
+
+        {% if session.is_admin and aircraft and aircraft.id %}
+        <div class="mt-4 text-end">
+            {% if aircraft.is_archived %}
+            <form method="post"
+                  action="{{ url_for('aircraft.restore_aircraft', aircraft_id=aircraft.id) }}"
+                  class="d-inline"
+                  onsubmit="return confirm('Dieses Flugzeug wiederherstellen?');">
+                <button type="submit" class="btn btn-success">
+                    <i class="bi bi-arrow-counterclockwise"></i> Wiederherstellen
+                </button>
+            </form>
+
+            {% if hard_delete_allowed %}
+            <form method="post"
+                  action="{{ url_for('aircraft.hard_delete_aircraft', aircraft_id=aircraft.id) }}"
+                  class="d-inline ms-2"
+                  onsubmit="return confirm('Dieses Flugzeug WIRKLICH endgültig löschen?');">
+                <button type="submit" class="btn btn-danger">
+                    <i class="bi bi-trash-fill"></i> Endgültig löschen
+                </button>
+            </form>
+            {% else %}
+            <div class="text-muted small mt-2">
+                <i class="bi bi-info-circle"></i>
+                Endgültiges Löschen ist derzeit nicht erlaubt. Die bestehenden Löschbedingungen sind nicht erfüllt.
+            </div>
+            {% endif %}
+            {% else %}
+            <form method="post"
+                  action="{{ url_for('aircraft.archive_aircraft', aircraft_id=aircraft.id) }}"
+                  class="d-inline"
+                  onsubmit="return confirm('Dieses Flugzeug wirklich archivieren?');">
+                <button type="submit"
+                        class="btn btn-outline-danger"
+                        {% if aircraft.active %}
+                          disabled
+                          title="Um dieses Flugzeug zu archivieren, muss es zuerst inaktiv gesetzt und gespeichert werden."
+                        {% endif %}>
+                    <i class="bi bi-archive"></i> Archivieren
+                </button>
+            </form>
+            {% if aircraft.active %}
+            <div class="form-text text-warning mt-2">
+                Um dieses Flugzeug zu archivieren, muss es zuerst inaktiv gesetzt und gespeichert werden.
+            </div>
+            {% endif %}
+            {% endif %}
+        </div>
+        {% endif %}
 
     </div>
 </div>

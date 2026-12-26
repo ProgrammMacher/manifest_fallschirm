@@ -4,9 +4,11 @@
 
 {% block content %}
 
-{# Flugplätze nach Aktiv/Inaktiv trennen #}
-{% set plaetze_active = plaetze | selectattr('active') | list %}
-{% set plaetze_inactive = plaetze | rejectattr('active') | list %}
+{# Archivierte Flugplätze ausschließlich im Archiv führen #}
+{% set plaetze_unarchived = plaetze | rejectattr('deleted_at') | list %}
+{# Verbleibende Flugplätze nach Aktiv/Inaktiv trennen #}
+{% set plaetze_active = plaetze_unarchived | selectattr('active') | list %}
+{% set plaetze_inactive = plaetze_unarchived | rejectattr('active') | list %}
 
 <div class="d-flex justify-content-between align-items-center mb-3">
   <h4 class="fw-bold m-0">
@@ -16,7 +18,7 @@
   <div class="d-flex gap-2">
     {% if session.is_admin %}
       <a href="{{ url_for('flugplatz.archiv') }}" class="btn btn-outline-secondary">
-        <i class="bi bi-archive"></i> Archiv
+        <i class="bi bi-archive"></i> Flugplatzarchiv
       </a>
       <a href="{{ url_for('flugplatz.new_flugplatz') }}" class="btn btn-primary">
         <i class="bi bi-plus-circle"></i> Neuer Flugplatz

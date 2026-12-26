@@ -1,5 +1,6 @@
 # app/security/admin.py
 
+import os
 from functools import wraps
 from urllib.parse import urlsplit
 
@@ -112,3 +113,20 @@ def admin_required(func):
             )
         return func(*args, **kwargs)
     return wrapper
+
+
+def is_hard_delete_allowed(record) -> bool:
+    """Gemeinsame Freigabe für Hard Delete auf Basis vorhandener Prüfungen."""
+    if not is_admin():
+        return False
+
+    env = os.environ.get("MANIFEST_ENV", "").strip().lower()
+    if env not in {"dev", "development"}:
+        return False
+
+    try:
+        if not bool(getattr(record, "is_archived", False)):
+            return False
+        return bool(record.can_hard_delete())
+    except Exception:
+        return False

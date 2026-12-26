@@ -624,7 +624,11 @@ def create_app(*, selected_database: str | None = None, project_development: boo
     # ---------------------------------------------------------
     @app.context_processor
     def inject_admin_utils():
-        return {"is_admin": is_admin}
+        from app.security.admin import is_hard_delete_allowed
+        return {
+            "is_admin": is_admin,
+            "is_hard_delete_allowed": is_hard_delete_allowed,
+        }
 
     # ---------------------------------------------------------
     # ✅ OPTIONAL: Context-Processor Navigation (NEU)

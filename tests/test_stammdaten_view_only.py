@@ -5,7 +5,8 @@ import re
 import pytest
 
 HINT = "Nur Ansicht – keine Änderungen möglich. Bitte als Administrator anmelden."
-PAGES = ["/aircraft/", "/flugplatz/", "/flugplatz/archiv", "/persons/"]
+PAGES = ["/aircraft/", "/flugplatz/", "/persons/"]
+ARCHIVE_PAGES = ["/aircraft/archiv", "/flugplatz/archiv"]
 
 
 @pytest.fixture()
@@ -100,6 +101,7 @@ def test_aircraft_admin_actions_hidden_without_admin(app_ctx):
     body = _get(app, "/aircraft/")
 
     assert "/aircraft/new" not in body
+    assert 'href="/aircraft/archiv"' not in body
     assert f"/aircraft/{ids['aircraft']}/edit" not in body
     assert f"/aircraft/{ids['aircraft']}/archive" not in body
     assert "/restore" not in body
@@ -112,8 +114,41 @@ def test_aircraft_admin_actions_visible_for_admin(app_ctx):
     body = _get(app, "/aircraft/", admin=True)
 
     assert "/aircraft/new" in body
+    assert 'href="/aircraft/archiv"' in body
     assert f"/aircraft/{ids['aircraft']}/edit" in body
-    assert f"/aircraft/{ids['aircraft']}/archive" in body
+    assert f"/aircraft/{ids['aircraft']}/archive" not in body
+
+    from app import db
+    from app.models.aircraft import Aircraft
+
+    with app.app_context():
+        aircraft = db.session.get(Aircraft, ids["aircraft"])
+        aircraft.active = True
+        db.session.commit()
+
+    edit_body = _get(app, f"/aircraft/{ids['aircraft']}/edit", admin=True)
+    match = re.search(
+        r'<form[^>]*action="/aircraft/\d+/archive"[^>]*>(.*?)</form>',
+        edit_body,
+        re.S,
+    )
+    assert match
+    assert f"/aircraft/{ids['aircraft']}/archive" in match.group(0)
+    assert "disabled" in match.group(1)
+
+    with app.app_context():
+        aircraft = db.session.get(Aircraft, ids["aircraft"])
+        aircraft.active = False
+        db.session.commit()
+
+    inactive_body = _get(app, f"/aircraft/{ids['aircraft']}/edit", admin=True)
+    match = re.search(
+        r'<form[^>]*action="/aircraft/\d+/archive"[^>]*>(.*?)</form>',
+        inactive_body,
+        re.S,
+    )
+    assert match
+    assert "disabled" not in match.group(1)
 
 
 # ---------------------------------------------------------
@@ -124,6 +159,7 @@ def test_flugplatz_admin_actions_hidden_without_admin(app_ctx):
     body = _get(app, "/flugplatz/")
 
     assert "/flugplatz/new" not in body
+    assert 'href="/flugplatz/archiv"' not in body
     assert "btn-outline-warning" not in body
     _assert_no_disabled_placeholders(app, "/flugplatz/", body)
 
@@ -133,7 +169,22 @@ def test_flugplatz_admin_actions_visible_for_admin(app_ctx):
     body = _get(app, "/flugplatz/", admin=True)
 
     assert "/flugplatz/new" in body
-    assert "/flugplatz/archiv" in body
+    assert 'href="/flugplatz/archiv"' in body
+
+
+@pytest.mark.parametrize("path", ARCHIVE_PAGES)
+def test_archive_pages_require_full_admin(app_ctx, path):
+    app, _ = app_ctx
+    assert HINT not in _get(app, path, admin=True)
+
+    for role in ("anonymous", "db_admin"):
+        with app.test_client() as client:
+            with client.session_transaction() as sess:
+                if role == "db_admin":
+                    sess["is_db_admin"] = True
+            response = client.get(path, follow_redirects=False)
+            assert response.status_code == 302, (path, role)
+            assert "/admin/login" in response.headers["Location"], (path, role)
 
 
 # ---------------------------------------------------------

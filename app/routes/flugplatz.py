@@ -7,7 +7,11 @@ from flask import (
 from functools import wraps
 from app import db
 from app.models.flugplatz import Flugplatz
-from app.security.admin import admin_denied_message, redirect_to_admin_login
+from app.security.admin import (
+    admin_denied_message,
+    is_hard_delete_allowed,
+    redirect_to_admin_login,
+)
 
 bp = Blueprint("flugplatz", __name__, url_prefix="/flugplatz")
 
@@ -40,9 +44,10 @@ def list_flugplaetze():
 
 
 # =========================================================
-# Archivierte Flugplätze anzeigen (READ-ONLY für Nicht-Admins)
+# Archivierte Flugplätze anzeigen (NUR VOLL-ADMIN)
 # =========================================================
 @bp.route("/archiv")
+@admin_required
 def archiv():
     plaetze = (
         Flugplatz.query
@@ -104,7 +109,9 @@ def edit_flugplatz(id):
 
         db.session.commit()
         flash("Flugplatz gespeichert.", "success")
-        return redirect(url_for("flugplatz.list_flugplaetze"))
+        if platz.is_archived:
+            return redirect(url_for("flugplatz.archiv"))
+        return redirect(url_for("flugplatz.edit_flugplatz", id=platz.id))
 
     return render_template("flugplatz/edit.html", platz=platz)
 
@@ -119,6 +126,13 @@ def delete_flugplatz(id):
 
     if platz.is_home_airfield:
         flash("Der Heimatflugplatz kann nicht archiviert werden.", "warning")
+        return redirect(url_for("flugplatz.list_flugplaetze"))
+
+    if platz.active:
+        flash(
+            "Archivierung nicht möglich: Um diesen Flugplatz zu archivieren, muss er zuerst inaktiv gesetzt und gespeichert werden.",
+            "danger",
+        )
         return redirect(url_for("flugplatz.list_flugplaetze"))
 
     platz.archive(reason="archived_via_ui")
@@ -150,9 +164,11 @@ def restore(id):
 def hard_delete(id):
     platz = Flugplatz.query.get_or_404(id)
 
-    if not platz.can_hard_delete():
+    if not is_hard_delete_allowed(platz):
         flash(
-            "Endgültiges Löschen nicht möglich – es existieren noch zugehörige Daten.",
+            "Der Heimatflugplatz kann nicht gelöscht werden."
+            if platz.is_home_airfield
+            else "Endgültiges Löschen ist derzeit nicht erlaubt. Die bestehenden Löschbedingungen sind nicht erfüllt.",
             "danger",
         )
         return redirect(url_for("flugplatz.archiv"))

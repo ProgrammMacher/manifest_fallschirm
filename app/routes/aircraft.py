@@ -11,6 +11,7 @@ from app.models.aircraft import Aircraft
 from app.models.aircraft_offered_height import AircraftOfferedHeight
 from app.models.load import Load
 from app.routes.admin_auth import require_admin
+from app.security.admin import is_hard_delete_allowed
 
 bp_aircraft = Blueprint("aircraft", __name__, url_prefix="/aircraft")
 
@@ -100,11 +101,11 @@ def _aircraft_payload_from_form(current=None):
 
 
 # ---------------------------------------------------------
-# Liste aller Flugzeuge
+# Liste aktiver und inaktiver Flugzeuge
 # ---------------------------------------------------------
 @bp_aircraft.route("/")
 def list_aircraft():
-    """Zeigt aktive, inaktive und archivierte Flugzeuge."""
+    """Zeigt aktive und inaktive Flugzeuge."""
 
     aircraft_active = (
         Aircraft.query
@@ -120,6 +121,21 @@ def list_aircraft():
         .all()
     )
 
+    return render_template(
+        "aircraft_list.html",
+        aircraft_active=aircraft_active,
+        aircraft_inactive=aircraft_inactive,
+        now=now_local().replace(tzinfo=None)
+    )
+
+
+# ---------------------------------------------------------
+# Archivierte Flugzeuge (NUR VOLL-ADMIN)
+# ---------------------------------------------------------
+@bp_aircraft.route("/archiv")
+@require_admin
+def aircraft_archive():
+    """Zeigt ausschließlich archivierte Flugzeuge."""
     aircraft_archived = (
         Aircraft.query
         .filter(Aircraft.deleted_at.is_not(None))
@@ -128,9 +144,7 @@ def list_aircraft():
     )
 
     return render_template(
-        "aircraft_list.html",
-        aircraft_active=aircraft_active,
-        aircraft_inactive=aircraft_inactive,
+        "aircraft_archive.html",
         aircraft_archived=aircraft_archived,
         now=now_local().replace(tzinfo=None)
     )
@@ -277,7 +291,9 @@ def edit_aircraft(aircraft_id):
             return _aircraft_form(aircraft, submitted_offered=_submitted_offered_heights())
 
         flash("Flugzeug gespeichert.", "success")
-        return redirect(url_for("aircraft.list_aircraft"))
+        if aircraft.is_archived:
+            return redirect(url_for("aircraft.aircraft_archive"))
+        return redirect(url_for("aircraft.edit_aircraft", aircraft_id=aircraft.id))
 
     return _aircraft_form(aircraft)
 # ---------------------------------------------------------
@@ -290,6 +306,13 @@ def archive_aircraft(aircraft_id):
 
     if aircraft.is_archived:
         flash("Flugzeug ist bereits archiviert.", "info")
+        return redirect(url_for("aircraft.list_aircraft"))
+
+    if aircraft.active:
+        flash(
+            "Archivierung nicht möglich: Um dieses Flugzeug zu archivieren, muss es zuerst inaktiv gesetzt und gespeichert werden.",
+            "danger",
+        )
         return redirect(url_for("aircraft.list_aircraft"))
 
     aircraft.archive(reason="archived_via_ui")
@@ -309,13 +332,20 @@ def restore_aircraft(aircraft_id):
 
     if aircraft.is_active:
         flash("Flugzeug ist bereits aktiv.", "info")
-        return redirect(url_for("aircraft.list_aircraft"))
+        return redirect(url_for("aircraft.aircraft_archive"))
+
+    if aircraft.is_archived and aircraft.active:
+        flash(
+            "Reaktivierung nicht möglich: Das archivierte Flugzeug ist noch als aktiv markiert. Setzen Sie es zuerst inaktiv und speichern Sie die Änderung.",
+            "danger",
+        )
+        return redirect(url_for("aircraft.aircraft_archive"))
 
     aircraft.restore()
     db.session.commit()
 
     flash(f"Flugzeug '{aircraft.registration}' wurde wiederhergestellt.", "success")
-    return redirect(url_for("aircraft.list_aircraft"))
+    return redirect(url_for("aircraft.aircraft_archive"))
 
 
 # ---------------------------------------------------------
@@ -394,16 +424,16 @@ def replace_aircraft_execute(aircraft_id):
 def hard_delete_aircraft(aircraft_id):
     aircraft = Aircraft.query.get_or_404(aircraft_id)
 
-    if not aircraft.can_hard_delete():
+    if not is_hard_delete_allowed(aircraft):
         flash(
-            f"Harddelete nicht möglich: Flugzeug '{aircraft.registration}' "
-            f"wird in Loads verwendet.",
+            "Endgültiges Löschen ist derzeit nicht erlaubt. "
+            "Die bestehenden Löschbedingungen sind nicht erfüllt.",
             "danger",
         )
-        return redirect(url_for("aircraft.list_aircraft"))
+        return redirect(url_for("aircraft.aircraft_archive"))
 
     db.session.delete(aircraft)
     db.session.commit()
 
     flash(f"Flugzeug '{aircraft.registration}' wurde endgültig gelöscht.", "success")
-    return redirect(url_for("aircraft.list_aircraft"))
+    return redirect(url_for("aircraft.aircraft_archive"))
