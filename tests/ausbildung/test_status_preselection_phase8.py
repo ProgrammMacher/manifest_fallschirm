@@ -111,6 +111,18 @@ def test_preselection_is_limited_to_direct_person_and_height_contexts():
     assert "captureTrainingPreselectionContext" not in paste
 
 
+def test_preselection_uses_height_only_after_user_choice():
+    js = _js()
+    helper = _block(js, "async function applyTrainingStatusPreselection", "async function syncAffRepeatUi")
+    assert 'hselForFilter.dataset.userModified === "1"' in helper
+    assert 'const seatHeightVal = heightUserChosen ? safeStr(hselForFilter?.value) : "";' in helper
+    assert "loadSeatStatusList(seat, context.personId, p, seatHeightVal)" in helper
+    assert "context.personId,\n    seatHeightVal,\n    context.pricingModelId" in helper
+    assert "p, context.heightM)" not in helper
+    assert "courseQuota.has_any_course === false && !affCourseOpen" in helper
+    assert "courseQuota.warning_no_course" in helper
+
+
 def test_preselection_guards_saved_manual_and_stale_contexts():
     js = _js()
     helper = _block(js, "async function applyTrainingStatusPreselection", "async function syncAffRepeatUi")

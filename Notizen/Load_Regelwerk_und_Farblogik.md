@@ -31,12 +31,27 @@ in die lokale Systemzeitzone umgerechnet. Neue Loads erhalten die höchste
 vorhandene Nummer des Tages plus eins; die vorgeschlagene Startzeit liegt
 weiterhin 20 Minuten in der Zukunft und kann deshalb am nächsten Tag liegen.
 
-Nach einer Löschung oder einem Betriebstagswechsel werden veränderbare Loads
-der betroffenen Flugplätze und Tage in einer Transaktion neu nummeriert.
-Nummern abgeschlossener Loads sowie von
-Loads mit bezahlten, abgerechneten oder mit Rechnungen verknüpften Einträgen
-bleiben unverändert; dadurch können Lücken bestehen bleiben. Bestehende Daten
-werden beim Update nicht automatisch neu nummeriert.
+Nach einer Löschung, einem Betriebstagswechsel oder einem Flugplatzwechsel
+eines offenen Loads werden veränderbare Loads der betroffenen Flugplätze und
+Tage in einer Transaktion neu nummeriert. Beim Flugplatzwechsel wird zunächst
+die nächste Nummer des Zielflugplatzes vergeben; anschließend werden die alte
+und die neue Folge resequenziert.
+
+Nummern abgeschlossener Loads sowie von Loads mit bezahlten, abgerechneten
+oder mit Rechnungen verknüpften Einträgen bleiben beim Resequencing
+unverändert und werden reserviert; dadurch können Lücken bestehen bleiben.
+Abgeschlossene Loads dürfen ihren Flugplatz weder im Editor noch serverseitig
+ändern – auch nicht als Voll-Admin. Andere Admin-Korrekturen bleiben möglich.
+
+Das Löschen abgeschlossener Loads bleibt im Dev-Modus nach den bisherigen
+Berechtigungs- und Löschregeln möglich, sofern keine Abrechnung oder andere
+Löschsperre entgegensteht. Bezahlte, abgerechnete und anderweitig geschützte
+Loads bleiben nach den bisherigen Regeln geschützt. Außerhalb der genannten
+Vorgänge werden bestehende Nummern nicht automatisch geändert.
+
+Die manuelle Browserprüfung am 26.12.2026 bestätigte nach Beendigung alter
+paralleler Serverinstanzen fortlaufende Nummern pro Flugplatz und Betriebstag
+sowie korrektes Resequencing bei Flugplatzwechseln.
 
 ## 2. Statussystem
 

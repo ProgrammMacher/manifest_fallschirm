@@ -56,3 +56,22 @@ def test_ergaenz_hidden_for_student_person_without_course(app, client):
     codes = _codes(client, slot="student", person_id=person_id)
     assert "Schüler" in codes
     assert "Schüler Ergänz 4" not in codes
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ("Schüler", False),
+        ("Schüler Ek 1", False),
+        ("Miete Verein", True),
+        ("Schirmmiete", True),
+        ("Orga", True),
+    ],
+)
+def test_cost_status_uses_markers_instead_of_billing_eligibility(
+    client, code, expected
+):
+    from app.services.load_service import _is_cost_status
+
+    assert _is_cost_status(code, code) is expected
+    assert (code in _codes(client, slot="student")) is (not expected)

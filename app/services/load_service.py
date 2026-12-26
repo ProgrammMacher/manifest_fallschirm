@@ -16,11 +16,10 @@ from app import db
 from app.models.load import Load
 from app.models.billing_config import BillingPrice
 from app.helpers.status_code import (
-    is_technical_status_code,
     normalize_status_code,
     status_group_codes,
 )
-from app.constants import COST_STATUSES, STUDENT_STATUSES, TANDEM_GUEST_STATUSES
+from app.constants import STUDENT_STATUSES, TANDEM_GUEST_STATUSES
 from app.services.load_rules import _aff_student_level, _is_aff_teacher_status
 
 
@@ -202,8 +201,9 @@ def _is_aff_student_status(code: str) -> bool:
 
 
 def _is_cost_status(code: str, label: str) -> bool:
-    code = normalize_status_code(code)
-    return code in COST_STATUSES or is_technical_status_code(code)
+    cu = (code or "").strip().upper()
+    lu = (label or "").strip().upper()
+    return any(k in cu or k in lu for k in ("MIETE", "SCHIRMMIETE", "ORGA"))
 
 
 def _is_gear_rental_forbidden_status(code: str) -> bool:

@@ -51,11 +51,16 @@ def phase8_browser_results(tmp_path_factory):
     marker = "  window.initLoadEditor = initEditorOnce;"
     assert source.count(marker) == 1
     hook = """  window.__phase8 = {
-    applyTrainingStatusPreselection, captureTrainingPreselectionContext,
+    applyTrainingStatusPreselection, applyStatusFilterForSeat,
+    captureTrainingPreselectionContext,
     trainingContextIsCurrent, bindAutocomplete: window.bindAutocomplete,
     updateClassicStatusHints, fetchCourseQuotaDetail, fetchAffQuota,
     loadSeatStatusList, loadAllowedHeightsForStatus,
     currentSubmitVersion, setLastSubmitNow,
+    bindAffRepeatConfirm: window.bindAffRepeatConfirm,
+    bindSaveStateTracking, collectSaveStateSnapshot, isLoadEditorDirty,
+    clearSavePending,
+    setSaveStateBaseline: (value) => { __saveStateBaseline = value; },
     populateStatusSelect,
     elStatus, elPersonId, elHeight, elStatusHints,
     setPerson: (id, person) => { personCache[id] = person; },
@@ -94,10 +99,19 @@ def phase8_browser_results(tmp_path_factory):
         (ROOT / "tests" / "phase8_corrections_browser.js").read_text(encoding="utf-8"),
         encoding="utf-8",
     )
+    template = (ROOT / "app" / "templates" / "load" / "partials" / "editor_inner.html").read_text(encoding="utf-8")
+    start = template.index("    function toggleCompleteConfirm")
+    end = template.index("    if (typeof window.initLoadEditor", start)
+    completion_functions = template[start:end]
+    harness_html = (ROOT / "tests" / "phase8_corrections_browser.html").read_text(encoding="utf-8")
+    assert harness_html.count("<!-- COMPLETION_FUNCTIONS -->") == 1
+    harness_html = harness_html.replace(
+        "<!-- COMPLETION_FUNCTIONS -->",
+        f"<script>{completion_functions}</script>",
+    )
     page = root / "index.html"
     page.write_text(
-        _status_registry_html()
-        + (ROOT / "tests" / "phase8_corrections_browser.html").read_text(encoding="utf-8"),
+        _status_registry_html() + harness_html,
         encoding="utf-8",
     )
     result = subprocess.run(
@@ -158,6 +172,78 @@ def test_manual_and_saved_status_are_preserved(phase8_browser_results):
 
 def test_classic_fallback_without_open_aff_is_unchanged(phase8_browser_results):
     assert phase8_browser_results["classicWithoutAff"]["value"] == "Schüler"
+
+
+def test_preselection_height_filter_follows_user_choice(phase8_browser_results):
+    default = phase8_browser_results["heightDefaultNoFilter"]
+    assert default["value"] == "Schüler"
+    status_requests = [
+        url for url in default["requests"] if url.startswith("/loads/api/status/list")
+    ]
+    assert status_requests
+    assert all("height_m=" not in url for url in status_requests)
+    assert "Anwendung dokumentiert" in default["hint"]
+    assert "Keine eindeutige zulässige Kursvorauswahl" not in default["hint"]
+
+    explicit = phase8_browser_results["heightExplicitNzFilter"]
+    assert explicit["value"] != "Schüler"
+    assert any(
+        "height_m=4000" in url
+        for url in explicit["requests"]
+        if url.startswith("/loads/api/status/list")
+    )
+
+
+def test_course_confirmation_uses_person_name_per_seat(phase8_browser_results):
+    result = phase8_browser_results["courseConfirm"]
+    maja = (
+        "Für Anna Beispiel sind keine Ausbildungskurse in der Anwendung "
+        "dokumentiert. Bitte prüfen, ob die Auswahl als Schüler korrekt ist."
+    )
+    ines = (
+        "Für Lisa Muster sind keine Ausbildungskurse in der Anwendung "
+        "dokumentiert. Bitte prüfen, ob die Auswahl als Schüler korrekt ist."
+    )
+    assert result["single"]["message"] == maja
+    assert result["single"]["saveDelta"] == 0
+    assert result["single"]["confirmValue"] == ""
+    assert result["multiple"]["message"].splitlines() == [maja, ines]
+    assert result["multiple"]["confirmDelta"] == 1
+    assert result["multiple"]["saveDelta"] == 1
+    assert result["multiple"]["seatConfirms"] == ["1", "1"]
+
+
+def test_valid_course_status_skips_course_confirmation(phase8_browser_results):
+    assert phase8_browser_results["courseConfirm"]["validCourse"] == {
+        "confirmDelta": 0,
+        "quotaDelta": 0,
+        "saveDelta": 1,
+    }
+
+
+def test_completion_open_guard_blocks_dirty_and_allows_clean(phase8_browser_results):
+    result = phase8_browser_results["completion"]
+    message = "Bitte zuerst die Änderungen am Load speichern."
+    assert result["dirtyOpen"]["dirty"] is True
+    assert result["dirtyOpen"]["open"] is False
+    assert result["dirtyOpen"]["posts"] == 0
+    assert result["dirtyOpen"]["alerts"] == [message]
+    assert result["cleanOpen"]["open"] is True
+    assert result["cleanOpen"]["posts"] == 0
+
+
+def test_completion_submit_guard_rechecks_checkbox_and_dirty_state(phase8_browser_results):
+    result = phase8_browser_results["completion"]
+    message = "Bitte zuerst die Änderungen am Load speichern."
+    assert result["uncheckedSubmit"]["posts"] == 0
+    assert result["uncheckedSubmit"]["checked"] is False
+    assert result["dirtyAfterOpen"]["open"] is True
+    assert result["dirtyAfterOpen"]["posts"] == 0
+    assert result["dirtyAfterOpen"]["alerts"][-1] == message
+    assert result["dirtyAfterOpen"]["okDisabled"] is False
+    assert result["cleanAfterSave"]["postDelta"] == 1
+    assert result["cleanAfterSave"]["checked"] is True
+    assert result["cleanAfterSave"]["okDisabled"] is False
 
 
 def test_person_search_rejects_stale_status_and_generation(phase8_browser_results):

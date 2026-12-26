@@ -356,41 +356,58 @@ th.resizable:hover::after {
       <i class="bi bi-x-lg"></i>
     </button>
 
-<!-- Neuer Load -->
+<!-- Neuer Load: direkte Neuanlage mit anschließendem Redirect in den Split-Editor -->
 {% if is_split_view %}
-
-  {% if default_airfield_id and default_aircraft_id %}
-    <form method="POST"
+  {% set standard_airfield = airfields | selectattr("id", "equalto", default_airfield_id) | list | first %}
+  {% set standard_aircraft = aircrafts | selectattr("id", "equalto", default_aircraft_id) | list | first %}
+  {% set direct_new_defaults_valid = (
+    standard_airfield
+    and standard_airfield.active
+    and not standard_airfield.deleted_at
+    and standard_aircraft
+    and standard_aircraft.active
+    and not standard_aircraft.deleted_at
+  ) %}
+  {% set direct_new_disabled_hint = "Bitte zuerst einen Standard-Flugplatz und ein Standard-Flugzeug festlegen." %}
+  {% if direct_new_defaults_valid %}
+    <form id="direct-new-load-form"
+          method="POST"
           action="{{ url_for('load.new_load') }}"
-          class="d-inline">
-
+          class="d-inline"
+          onsubmit="var button = this.querySelector('button[type=submit]'); if (button) { button.disabled = true; }">
       <input type="hidden" name="return_to" value="split">
       <input type="hidden" name="show" value="{{ show }}">
       <input type="hidden" name="period" value="{{ archive_period }}">
       <input type="hidden" name="from" value="{{ archive_from }}">
       <input type="hidden" name="to" value="{{ archive_to }}">
-
-      <!-- Pflicht-Defaults -->
       <input type="hidden" name="airfield_id" value="{{ default_airfield_id }}">
       <input type="hidden" name="aircraft_id" value="{{ default_aircraft_id }}">
+      <input type="hidden" name="height_m" value="{{ default_aircraft_height }}">
 
       <button type="submit"
               class="btn btn-success"
-              title="Neuen Load anlegen (alle Werte rechts editierbar)">
+              title="Neuen Load mit Standardwerten anlegen">
         <i class="bi bi-plus-circle"></i> Neuer Load
       </button>
     </form>
-
   {% else %}
-    <button class="btn btn-success" disabled
-            title="Kein Standard‑Flugplatz oder Flugzeug definiert">
-      <i class="bi bi-plus-circle"></i> Neuer Load
-    </button>
+    <span class="d-inline-block"
+          tabindex="0"
+          role="note"
+          title="{{ direct_new_disabled_hint }}"
+          aria-label="{{ direct_new_disabled_hint }}">
+      <button type="button"
+              class="btn btn-success"
+              disabled
+              style="pointer-events: none;">
+        <i class="bi bi-plus-circle"></i> Neuer Load
+      </button>
+    </span>
   {% endif %}
-
 {% else %}
-  <a href="{{ url_for('load.list_loads', show=show, new=1) }}"
-     class="btn btn-success">
+  <a href="{{ url_for('load.split_view', new=1, show=show, period=archive_period, **({'from': archive_from, 'to': archive_to} if archive_period == 'range' else {})) }}"
+     class="btn btn-success"
+     title="Neuen Load im Split-Screen anlegen">
     <i class="bi bi-plus-circle"></i> Neuer Load
   </a>
 {% endif %}
@@ -658,9 +675,9 @@ th.resizable:hover::after {
           <td class="col-action text-center">
             <!-- obere Aktionsreihe -->
             <div class="action-row">
-              <a href="{{ url_for('load.edit_load', id=l.id) }}"
+              <a href="{{ url_for('load.edit_load', id=l.id, show=show, period=archive_period, **({'from': archive_from, 'to': archive_to} if archive_period == 'range' else {})) }}"
                  class="btn btn-sm btn-outline-primary"
-                 title="Details anzeigen">
+                 title="Load im Vollbild öffnen">
                 <i class="bi bi-eye"></i>
               </a>
 
@@ -685,14 +702,14 @@ th.resizable:hover::after {
 				  </form>
 				{% endif %}
 
-              {% if is_split_view %}
+              {% if is_split_view and l.status == 'completed' and not session.get('is_admin') %}
                 <a href="{{ url_for('load.split_view', edit=l.id, show=show, period=archive_period, **({'from': archive_from, 'to': archive_to} if archive_period == 'range' else {})) }}"
                    class="btn btn-sm btn-outline-secondary"
-                   title="{{ 'Im Split-View anzeigen' if l.status == 'completed' and not session.get('is_admin') else 'Im Split-View bearbeiten' }}">
-                  <i class="bi {{ 'bi-eye' if l.status == 'completed' and not session.get('is_admin') else 'bi-pencil' }}"></i>
+                   title="Im Split-View anzeigen">
+                  <i class="bi bi-eye"></i>
                 </a>
-              {% else %}
-                <a href="{{ url_for('load.edit_load', id=l.id) }}"
+              {% elif not is_split_view %}
+                <a href="{{ url_for('load.edit_load', id=l.id, show=show, period=archive_period, **({'from': archive_from, 'to': archive_to} if archive_period == 'range' else {})) }}"
                    class="btn btn-sm btn-outline-secondary"
                    title="{{ 'Load anzeigen' if l.status == 'completed' and not session.get('is_admin') else 'Load bearbeiten' }}">
                   <i class="bi {{ 'bi-eye' if l.status == 'completed' and not session.get('is_admin') else 'bi-pencil' }}"></i>

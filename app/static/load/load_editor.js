@@ -38,6 +38,9 @@
   // Draft / Restore
   const DRAFT_PREFIX = "manifest_load_editor_draft_v1:";
   const LAST_SUBMIT_PREFIX = "manifest_load_editor_last_submit_v1:";
+  const SAVE_PENDING_PREFIX = "manifest_load_editor_save_pending_v1:";
+  const SAVE_STATE_IGNORED_FIELDS = new Set(["return_to", "show", "period", "from", "to"]);
+  const COMPLETION_DIRTY_MESSAGE = "Bitte zuerst die Änderungen am Load speichern.";
   const AUTO_RESTORE_WINDOW_MS = 5 * 60 * 1000; // 5 Minuten
   const DRAFT_SAVE_DEBOUNCE_MS = 250;
 
@@ -49,7 +52,7 @@
   const VALID_HEIGHTS = new Set();
   (function hydrateValidHeights() {
     const cfg = document.getElementById("load-editor-config");
-    const raw = cfg ? (cfg.getAttribute("data-valid-heights") || "") : "";
+    const raw = cfg ? (cfg.getAttribute("data-global-heights") || cfg.getAttribute("data-valid-heights") || "") : "";
     raw.split(",").forEach((v) => {
       const n = parseInt(v, 10);
       if (Number.isFinite(n)) VALID_HEIGHTS.add(n);
@@ -88,6 +91,8 @@
   // Draft state
   let __draftSaveTimer = null;
   let __serverDraftBaseline = null;
+  let __saveStateBaseline = null;
+  let __readingSaveState = false;
   let __pageLoadedAt = Date.now();
 
   // Guard: doppelte Bindings vermeiden
@@ -124,6 +129,19 @@
     return m ? m[1] : null;
   }
 
+  function loadCreatedAtIdentity() {
+    return safeStr(getSaveForm()?.dataset.loadCreatedAt);
+  }
+
+  function loadCreatedAtMs() {
+    const raw = loadCreatedAtIdentity();
+    if (!raw) return null;
+    // created_at ist naiver UTC; aware ISO-Werte behalten ihren Offset.
+    const normalized = /(?:Z|[+-]\d{2}:\d{2})$/i.test(raw) ? raw : `${raw}Z`;
+    const parsed = Date.parse(normalized);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+
   function draftKey(loadId) {
     return `${DRAFT_PREFIX}${loadId}`;
   }
@@ -142,7 +160,11 @@
     try {
       const raw = localStorage.getItem(submitKey(loadId));
       const n = raw ? parseInt(raw, 10) : 0;
-      return Number.isFinite(n) ? n : 0;
+      if (!Number.isFinite(n) || n <= 0) return 0;
+      const createdAt = loadCreatedAtMs();
+      // Ein Submit vor Entstehung dieses Loads darf weder Restore noch Caches steuern.
+      if (createdAt === null || n < createdAt) return 0;
+      return n;
     } catch (_) {
       return 0;
     }
@@ -152,6 +174,34 @@
     try {
       localStorage.removeItem(submitKey(loadId));
     } catch (_) {}
+  }
+
+  // Nur pro Browser-Tab: ein tatsächlich abgesendeter Save ist erst nach
+  // erfolgreicher Serverbestätigung oder ausdrücklichem Verwerfen erledigt.
+  function savePendingKey(loadId) {
+    return `${SAVE_PENDING_PREFIX}${loadId}`;
+  }
+
+  function setSavePending(loadId) {
+    try { sessionStorage.setItem(savePendingKey(loadId), String(nowMs())); } catch (_) {}
+  }
+
+  function hasSavePending(loadId) {
+    try {
+      const raw = sessionStorage.getItem(savePendingKey(loadId));
+      if (!raw) return false;
+      // Ältere boolesche Merker sind nur zusammen mit einem gültigen Submit-Zeitpunkt
+      // eindeutige Hinweise auf einen fehlgeschlagenen Save desselben Loads.
+      if (raw === "1") return getLastSubmitMs(loadId) > 0;
+      const pendingAt = Number(raw);
+      const createdAt = loadCreatedAtMs();
+      return Number.isFinite(pendingAt) && pendingAt > 0 &&
+        createdAt !== null && pendingAt >= createdAt;
+    } catch (_) { return false; }
+  }
+
+  function clearSavePending(loadId) {
+    try { sessionStorage.removeItem(savePendingKey(loadId)); } catch (_) {}
   }
 
   // Base seat count aus aktuellem Aircraft-Select (Optionstext: "(n Sitze)")
@@ -560,11 +610,14 @@ async function applyTrainingStatusPreselection(seat, context, person) {
   const p = person || await getPerson(context.personId);
   if (!trainingContextIsCurrent(context) || !p || !(p.is_student || p.is_aff_student)) return;
 
-  const rows = await loadSeatStatusList(seat, context.personId, p, context.heightM);
+  const hselForFilter = elHeight(seat);
+  const heightUserChosen = !!(hselForFilter && hselForFilter.dataset.userModified === "1");
+  const seatHeightVal = heightUserChosen ? safeStr(hselForFilter?.value) : "";
+  const rows = await loadSeatStatusList(seat, context.personId, p, seatHeightVal);
   if (!trainingContextIsCurrent(context)) return;
   const courseQuota = await fetchCourseQuotaDetail(
     context.personId,
-    context.heightM,
+    seatHeightVal,
     context.pricingModelId
   );
   const affQuota = p.is_aff_student ? await fetchAffQuota(context.personId) : null;
@@ -728,6 +781,14 @@ async function applyTrainingStatusPreselection(seat, context, person) {
     hint = `Keine automatische Vorauswahl: ${rejection}`;
   } else if (!selected) {
     hint = "Keine eindeutige zulässige Kursvorauswahl für die aktuelle Person, Höhe und Load-Konstellation.";
+  }
+
+  if (courseQuota.has_any_course === false && !affCourseOpen) {
+    const documentationHint = safeStr(courseQuota.warning_no_course) ||
+      "Für diese Person sind keine Ausbildungskurse in der Anwendung dokumentiert. Bitte prüfen, ob die Auswahl als Schüler korrekt ist.";
+    if (documentationHint && !hint.includes(documentationHint)) {
+      hint = [hint, documentationHint].filter(Boolean).join(" ");
+    }
   }
 
   finishTrainingPreselection(context, {
@@ -2198,7 +2259,11 @@ async function afterSeatChange({ refreshStatuses = true, immediateStatusRefresh 
     return maxH;
   }
 
-  function applyLoadHeightToSeatDefaults(oldLoadHeight, newLoadHeight, { fromAuto = false } = {}) {
+  function applyLoadHeightToSeatDefaults(
+    oldLoadHeight,
+    newLoadHeight,
+    { fromAuto = false, preserveOccupiedHeights = false } = {}
+  ) {
     let clampedAny = false;
     const adjustedSeats = [];
     const newH = normalizeHeightValue(newLoadHeight);
@@ -2227,6 +2292,10 @@ async function afterSeatChange({ refreshStatuses = true, immediateStatusRefresh 
         continue;
       }
 
+      // Beim Flugzeugwechsel bleiben alle belegten Sitzhöhen erhalten,
+      // außer der oben bereits gemeldeten zwingenden Reduktion.
+      if (preserveOccupiedHeights && pid) continue;
+
       // Gespeicherter belegter Sitz: Höhe bei Load-Höhenänderung nicht
       // automatisch erhöhen/überschreiben.
       if (serverHeight > 0) {
@@ -2253,7 +2322,10 @@ async function afterSeatChange({ refreshStatuses = true, immediateStatusRefresh 
     updateLiveLogic();
   }
 
-  function setLoadHeightValue(newHeight, { fromAuto = false } = {}) {
+  function setLoadHeightValue(
+    newHeight,
+    { fromAuto = false, preserveOccupiedHeights = false } = {}
+  ) {
     const loadSel = elLoadHeight();
     if (!loadSel) return false;
     const nh = normalizeHeightValue(newHeight);
@@ -2263,12 +2335,12 @@ async function afterSeatChange({ refreshStatuses = true, immediateStatusRefresh 
     if (!exists) return false;
 
     const old = currentLoadHeight;
-    if (old === nh) return false;
+    if (old === nh && !preserveOccupiedHeights) return false;
 
     loadSel.value = String(nh);
     currentLoadHeight = nh;
-    applyLoadHeightToSeatDefaults(old, nh, { fromAuto });
-    return true;
+    applyLoadHeightToSeatDefaults(old, nh, { fromAuto, preserveOccupiedHeights });
+    return old !== nh;
   }
 
   function autoAdjustLoadHeightToOccupiedMax({ force = false } = {}) {
@@ -3260,7 +3332,12 @@ if (typeof window.bindAffRepeatConfirm !== "function") {
               continue;
             }
             if (quota.has_any_course) continue;
-            const message = safeStr(quota.warning_no_course);
+            const warning = safeStr(quota.warning_no_course);
+            const personName = safeStr(elPersonInput(seat)?.value);
+            const genericPrefix = "Für diese Person";
+            const message = personName && warning.startsWith(genericPrefix)
+              ? `Für ${personName}${warning.slice(genericPrefix.length)}`
+              : warning;
             if (message) {
               if (!messages.includes(message)) messages.push(message);
               warnedClassicSeats.push(seat);
@@ -4249,6 +4326,93 @@ document.addEventListener("drop", () => __clearDropPreview(), true);
 }
 
 
+  function getAircraftHeightConfig(aircraftSelect) {
+    try {
+      const options = JSON.parse(aircraftSelect?.dataset.heightOptions || "{}");
+      return options[safeStr(aircraftSelect?.value)] || null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function rebuildHeightSelectOptions(select, offeredHeights) {
+    if (!select) return;
+    const current = safeStr(select.value);
+    const heights = new Set(
+      (Array.isArray(offeredHeights) ? offeredHeights : [])
+        .map((value) => safeInt(value, 0))
+        .filter((value) => VALID_HEIGHTS.has(value))
+    );
+
+    select.innerHTML = "";
+    Array.from(heights).sort((a, b) => b - a).forEach((height) => {
+      const option = document.createElement("option");
+      option.value = String(height);
+      option.textContent = `${height} m`;
+      select.appendChild(option);
+    });
+    if (current && Array.from(select.options).some((option) => option.value === current)) {
+      select.value = current;
+    }
+  }
+
+  function applyAircraftHeightChange(aircraftSelect) {
+    const config = getAircraftHeightConfig(aircraftSelect);
+    if (!config) return;
+    const offered = Array.isArray(config.offered_heights) ? config.offered_heights : [];
+    const defaultHeight = safeInt(config.default_height, 0);
+    const offeredSet = new Set(
+      offered.map((value) => safeInt(value, 0)).filter((value) => VALID_HEIGHTS.has(value))
+    );
+    if (!offeredSet.size || !offeredSet.has(defaultHeight)) return;
+
+    const corrections = [];
+    qsa("select.seat-height").forEach((select) => {
+      const seat = seatFromId(select.id, "height_m");
+      const pid = safeStr(elPersonId(seat)?.value);
+      const oldHeight = safeInt(select.value, 0);
+      if (seat && pid && oldHeight && !offeredSet.has(oldHeight)) {
+        corrections.push({ select, seat, oldHeight });
+      }
+    });
+
+    if (corrections.length) {
+      const details = corrections
+        .map((item) => `Sitz ${item.seat}: ${item.oldHeight} m → ${defaultHeight} m`)
+        .join("\n");
+      alert(
+        "Für das ausgewählte Flugzeug nicht freigegebene Sitzhöhen werden angepasst:\n" +
+        details
+      );
+    }
+
+    rebuildHeightSelectOptions(elLoadHeight(), offered);
+    qsa("select.seat-height").forEach((select) => {
+      rebuildHeightSelectOptions(select, offered);
+    });
+    corrections.forEach((item) => {
+      item.select.value = String(defaultHeight);
+    });
+
+    const editorConfig = document.getElementById("load-editor-config");
+    if (editorConfig) {
+      editorConfig.setAttribute("data-aircraft-heights", offered.join(","));
+    }
+    Object.keys(seatHeightListCache).forEach((key) => {
+      delete seatHeightListCache[key];
+    });
+
+    // Die vorhandene Funktion meldet notwendige Sitzhöhenkorrekturen ausdrücklich.
+    setLoadHeightValue(defaultHeight, {
+      fromAuto: false,
+      preserveOccupiedHeights: true,
+    });
+
+    // Kein globaler Filter-Refresh: dieser könnte bestehende Sitzhöhen still ersetzen.
+    const hint = qs("#aircraft-height-change-hint");
+    if (hint) hint.hidden = false;
+  }
+
   // ---------------------------------------------------------------------------
   // 24) Aircraft-Wechsel: KEINE Extrasitze automatisch anzeigen
   // ---------------------------------------------------------------------------
@@ -4299,8 +4463,16 @@ document.addEventListener("drop", () => __clearDropPreview(), true);
       updateLiveLogic();
     }
 
-    aircraftSelect.addEventListener("change", async () => {
+    aircraftSelect.dataset.previousAircraftId = safeStr(aircraftSelect.value);
+    aircraftSelect.addEventListener("change", async (ev) => {
+      const previousAircraftId = safeStr(aircraftSelect.dataset.previousAircraftId);
+      const currentAircraftId = safeStr(aircraftSelect.value);
+      aircraftSelect.dataset.previousAircraftId = currentAircraftId;
+
       updateVisibility();
+      if (ev.isTrusted && previousAircraftId !== currentAircraftId) {
+        applyAircraftHeightChange(aircraftSelect);
+      }
       await updatePayloadSum();
       updateLiveLogic();
       scheduleDraftSave();
@@ -4372,6 +4544,7 @@ function collectDraftSnapshot() {
   return {
     v: 1,
     loadId,
+    loadCreatedAt: loadCreatedAtIdentity(),
     savedAt: nowMs(),
     airfieldId,
     aircraftId,
@@ -4405,13 +4578,30 @@ function scheduleDraftSave() {
   }, DRAFT_SAVE_DEBOUNCE_MS);
 }
 
+function draftBelongsToCurrentLoad(loadId, draftObj) {
+  const currentLoadId = getLoadIdFromFormAction();
+  if (!currentLoadId || safeStr(currentLoadId) !== safeStr(loadId)) return false;
+  if (!draftObj || safeStr(draftObj.loadId) !== safeStr(loadId)) return false;
+  const identity = loadCreatedAtIdentity();
+  const createdAt = loadCreatedAtMs();
+  if (!identity || createdAt === null) return false;
+
+  const draftIdentity = safeStr(draftObj.loadCreatedAt);
+  if (draftIdentity) return draftIdentity === identity;
+
+  // Legacy-Drafts besitzen keine Erstellungsidentität. Sie sind nur dann
+  // zulässig, wenn ihr Zeitstempel eindeutig nach Entstehung dieses Loads liegt.
+  const savedAt = Number(draftObj.savedAt);
+  return Number.isFinite(savedAt) && savedAt > 0 &&
+    savedAt >= createdAt && savedAt <= nowMs();
+}
+
 function loadDraft(loadId) {
   try {
     const raw = localStorage.getItem(draftKey(loadId));
     if (!raw) return null;
     const obj = JSON.parse(raw);
-    if (!obj || obj.loadId !== loadId) return null;
-    return obj;
+    return draftBelongsToCurrentLoad(loadId, obj) ? obj : null;
   } catch (_) {
     return null;
   }
@@ -4445,6 +4635,74 @@ function draftsEquivalent(a, b) {
   const cb = draftComparable(b);
   if (!ca || !cb) return false;
   return JSON.stringify(ca) === JSON.stringify(cb);
+}
+
+// Vollständiger Formularvergleich für den Abschluss. Die vorhandene
+// Draft-Serialisierung bleibt davon unverändert und wird weiter verwendet.
+function collectSaveStateSnapshot() {
+  const form = getSaveForm();
+  if (!form || !getLoadIdFromFormAction()) return null;
+  let formData;
+  __readingSaveState = true;
+  try {
+    formData = new FormData(form);
+  } finally {
+    __readingSaveState = false;
+  }
+  const entries = Array.from(formData.entries())
+    .filter(([name]) => !SAVE_STATE_IGNORED_FIELDS.has(name))
+    .map(([name, value]) => [name, typeof value === "string" ? value : ""])
+    .sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
+  return JSON.stringify(entries);
+}
+
+function isLoadEditorDirty() {
+  const loadId = getLoadIdFromFormAction();
+  if (!loadId) return false;
+  try {
+    if (hasSavePending(loadId)) return true;
+    const current = collectSaveStateSnapshot();
+    return Boolean(
+      current && __saveStateBaseline && current !== __saveStateBaseline
+    );
+  } catch (err) {
+    // Im Zweifel keinen Abschluss mit unbekanntem Formularzustand zulassen.
+    console.error("[load_editor] Save-State konnte nicht gelesen werden", err);
+    return true;
+  }
+}
+
+function guardLoadCompletionOpen() {
+  if (!isLoadEditorDirty()) return true;
+  window.alert(COMPLETION_DIRTY_MESSAGE);
+  return false;
+}
+window.guardLoadCompletionOpen = guardLoadCompletionOpen;
+
+function bindSaveStateTracking(form) {
+  if (form && form.dataset.saveStateTrackingBound !== "1") {
+    form.dataset.saveStateTrackingBound = "1";
+    // formdata läuft nur bei einem tatsächlich abgesendeten Formular, auch
+    // nach requestSubmit() aus den vorhandenen AFF-/Kursbestätigungen.
+    form.addEventListener("formdata", () => {
+      if (__readingSaveState) return;
+      const loadId = getLoadIdFromFormAction();
+      if (loadId) setSavePending(loadId);
+    });
+  }
+
+  const completeForm = qs("#load-complete-form");
+  if (!completeForm || completeForm.dataset.completionGuardBound === "1") return;
+  completeForm.dataset.completionGuardBound = "1";
+  completeForm.addEventListener("submit", (ev) => {
+    if (isLoadEditorDirty()) {
+      ev.preventDefault();
+      window.alert(COMPLETION_DIRTY_MESSAGE);
+      return;
+    }
+    const checkbox = qs(".complete-confirm-checkbox", completeForm);
+    if (checkbox && !checkbox.checked) ev.preventDefault();
+  }, { capture: true });
 }
 
 function discardDraft(loadId) {
@@ -4481,7 +4739,10 @@ function ensureDraftBar(loadId, draftObj) {
   });
 
   qs("#draft-discard-btn")?.addEventListener("click", () => {
-    if (confirm("Entwurf wirklich verwerfen?")) discardDraft(loadId);
+    if (confirm("Entwurf wirklich verwerfen?")) {
+      clearSavePending(loadId);
+      discardDraft(loadId);
+    }
   });
 }
 
@@ -4496,7 +4757,8 @@ function parseDraftGearRental(val) {
 }
 
 async function restoreDraft(loadId, draftObj) {
-  if (!draftObj) return;
+  // Auch der manuelle Restore-Pfad darf keine fremde Load-Identität übernehmen.
+  if (!draftBelongsToCurrentLoad(loadId, draftObj)) return;
 
   // Grunddaten
   if (draftObj.airfieldId) {
@@ -4607,6 +4869,7 @@ async function maybeAutoRestoreDraft() {
     (el) => safeStr(el.textContent).includes("Load gespeichert")
   );
   if (savedFlash) {
+    clearSavePending(loadId);
     discardDraft(loadId);
     return;
   }
@@ -4871,7 +5134,9 @@ async function initEditor() {
   if (__serverDraftBaseline === null) {
     __serverDraftBaseline = collectDraftSnapshot();
   }
+  const saveStateBeforeDraftRestore = collectSaveStateSnapshot();
   await maybeAutoRestoreDraft();
+  const draftChangedForm = saveStateBeforeDraftRestore !== collectSaveStateSnapshot();
 
   // Initial clamp + Recalc
   if (currentLoadHeight) {
@@ -4883,6 +5148,13 @@ async function initEditor() {
   updateLiveLogic();
   await renderAllSeatValidityHints();
   autoAdjustLoadHeightToOccupiedMax({ force: false });
+
+  // Ohne Restore gilt der normalisierte Serverzustand als sauber. Nach einem
+  // Restore bleibt der Zustand vor der Übernahme die Vergleichsbasis.
+  __saveStateBaseline = draftChangedForm
+    ? saveStateBeforeDraftRestore
+    : collectSaveStateSnapshot();
+  bindSaveStateTracking(form);
 
   if (form) {
     form.addEventListener("input", () => scheduleDraftSave(), true);

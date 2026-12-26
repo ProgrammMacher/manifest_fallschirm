@@ -7,8 +7,8 @@
      data-valid-heights="1500,3000,4000"
      data-aircraft-heights="1500,3000,4000"
      data-pricing-model-id="900003" hidden></div>
-<form id="load-save-form" action="/loads/900002/save">
-  <select id="load_height_m">
+<form id="load-save-form" action="/loads/900002/save" data-load-created-at="2026-01-01T00:00:00">
+  <select id="load_height_m" name="height_m">
     <option value="1500">1500</option>
     <option value="3000">3000</option>
     <option value="4000" selected>4000</option>
@@ -61,5 +61,14 @@
     </tr>
   </tbody></table>
 </form>
+<form id="load-complete-form" action="/loads/900002/complete">
+  <button type="button" id="complete-open" onclick="toggleCompleteConfirm(this)">Load durchgeführt</button>
+  <div class="complete-confirm-box" style="display:none">
+    <input type="checkbox" class="complete-confirm-checkbox" id="complete_confirm_900002" onchange="syncCompleteOkState(this)">
+    <button type="submit" class="complete-ok-btn" disabled>OK</button>
+    <button type="button" onclick="toggleCompleteConfirm(this)">Abbrechen</button>
+  </div>
+</form>
+<!-- COMPLETION_FUNCTIONS -->
 <script src="load_editor.js"></script>
 <script src="harness.js"></script>

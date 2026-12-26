@@ -437,10 +437,13 @@
 
                 <div class="col-md-6">
                   <label class="form-label fw-bold">Flugzeug</label>
-                  <select name="aircraft_id" class="form-select" id="nl_aircraft">
+                  <select name="aircraft_id"
+                          class="form-select"
+                          id="nl_aircraft"
+                          data-height-options='{{ aircraft_height_options|tojson }}'>
                     {% for ac in aircrafts %}
                       <option value="{{ ac.id }}"
-                              data-default-height="{{ ac.default_height or 3000 }}"
+                              data-default-height="{{ aircraft_height_options[ac.id].default_height }}"
                               {% if ac.id == default_aircraft_id %}selected{% endif %}>
                         {{ ac.registration }} – {{ ac.type }} ({{ ac.seats }} Sitze)
                       </option>
@@ -488,11 +491,46 @@
                 heightChangedByUser = true;
               });
             }
+            let heightOptions = {};
+            try {
+              heightOptions = JSON.parse(aircraft?.dataset.heightOptions || "{}");
+            } catch (_) {}
+
+            function rebuildNewLoadHeightOptions(aircraftId) {
+              const config = heightOptions[String(aircraftId)];
+              if (!config) return null;
+              const offered = Array.isArray(config.offered_heights)
+                ? config.offered_heights
+                : [];
+              height.innerHTML = "";
+              offered.forEach((value) => {
+                const option = document.createElement("option");
+                option.value = String(value);
+                option.textContent = `${value} m`;
+                height.appendChild(option);
+              });
+              return config;
+            }
+
             if (aircraft && height) {
               aircraft.addEventListener('change', () => {
-                if (heightChangedByUser) return;
-                const option = aircraft.options[aircraft.selectedIndex];
-                const defaultHeight = option?.dataset.defaultHeight;
+                const previousHeight = height.value;
+                const config = rebuildNewLoadHeightOptions(aircraft.value);
+                if (!config) return;
+                const offered = Array.isArray(config.offered_heights)
+                  ? config.offered_heights.map((value) => String(value))
+                  : [];
+                const defaultHeight = String(config.default_height);
+
+                if (heightChangedByUser && offered.includes(previousHeight)) {
+                  height.value = previousHeight;
+                  return;
+                }
+                if (heightChangedByUser && previousHeight && previousHeight !== defaultHeight) {
+                  alert(
+                    `Die manuell gewählte Höhe ${previousHeight} m ist für das ausgewählte Flugzeug nicht freigegeben und wird auf ${defaultHeight} m geändert.`
+                  );
+                }
                 if (Array.from(height.options).some((item) => item.value === defaultHeight)) {
                   height.value = defaultHeight;
                 }

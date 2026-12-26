@@ -171,6 +171,34 @@
     results[name] = { ...seatResult(), requests: requests.map((item) => item.url) };
   }
 
+  async function runHeightContext(name, userModified) {
+    resetSeat(TEST_PERSON_ID);
+    const p = person({ is_aff_student: false });
+    api.setPerson(p.id, p);
+    $("seat_1_height_m").dataset.userModified = userModified ? "1" : "";
+    const requests = [];
+    const noCourseQuota = {
+      preselection_candidates: ["Schüler"], quotas: [],
+      has_any_course: false, all_exhausted: false, open_codes: [],
+      warning_no_course: "Für diese Person sind keine Ausbildungskurse in der Anwendung dokumentiert. Bitte prüfen, ob die Auswahl als Schüler korrekt ist.",
+    };
+    window.fetch = async (url, options = {}) => {
+      requests.push(url);
+      if (url.startsWith("/loads/api/status/list")) {
+        const filtered = new URL(url, "http://local").searchParams.has("height_m");
+        return response(filtered
+          ? statuses.filter((item) => item.code !== "Schüler")
+          : statuses);
+      }
+      if (url.startsWith("/loads/api/course/quota")) return response(noCourseQuota);
+      if (url.includes("/rule-validation")) return response({ violations: [] });
+      throw new Error(`Unexpected height-context fetch: ${url}`);
+    };
+    const context = api.captureTrainingPreselectionContext(1);
+    await api.applyStatusFilterForSeat(1, context);
+    results[name] = { ...seatResult(), requests };
+  }
+
   const shortage = [
     { code: "aff2_missing_teachers", message: "Schüler-AFF-2-Lehrer erfordert zwei AFF-Lehrer.", seat_numbers: [1] },
     { code: "aff_assignment_invalid", message: "AFF-Lehrer müssen eindeutig zugeordnet sein.", seat_numbers: [1] },
@@ -518,6 +546,162 @@
   results.heightCache = {
     calls: heightCalls, first: heightFirst, cached: heightCached, fresh: heightFresh,
   };
+
+  await runHeightContext("heightDefaultNoFilter", false);
+  await runHeightContext("heightExplicitNzFilter", true);
+
+  async function runCourseConfirmChecks() {
+    const form = $("load-save-form");
+    const genericWarning = "Für diese Person sind keine Ausbildungskurse in der Anwendung dokumentiert. Bitte prüfen, ob die Auswahl als Schüler korrekt ist.";
+    const outcome = { confirms: [], alerts: [], saves: 0, quotaCalls: 0, confirmResult: false };
+    window.alert = (message) => outcome.alerts.push(String(message));
+    window.confirm = (message) => {
+      outcome.confirms.push(String(message));
+      return outcome.confirmResult;
+    };
+    form.addEventListener("submit", (ev) => {
+      if (ev.defaultPrevented) return;
+      ev.preventDefault();
+      outcome.saves += 1;
+    });
+    api.bindAffRepeatConfirm();
+
+    const waitFor = async (predicate) => {
+      const deadline = Date.now() + 2000;
+      while (!predicate() && Date.now() < deadline) await tick();
+      if (!predicate()) throw new Error("Course confirmation did not settle");
+      await tick();
+    };
+    const setClassicSeat = (seat, pid, name, status = "Schüler") => {
+      const hidden = $(`seat_${seat}_person`);
+      hidden.value = String(pid);
+      hidden.dataset.initial = "";
+      $(`person_input_${seat}`).value = name;
+      const select = $(`seat_${seat}_status_code`);
+      select.value = status;
+      select.dataset.savedStatus = "";
+      select.dataset.userSelected = "1";
+      $(`seat_${seat}_student_confirm`).value = "";
+    };
+    const installQuotaFetch = () => {
+      window.fetch = async (url) => {
+        if (url.startsWith("/loads/api/course/quota")) {
+          outcome.quotaCalls += 1;
+          return response({ has_any_course: false, warning_no_course: genericWarning });
+        }
+        if (url.startsWith("/loads/api/aff/quota")) {
+          return response({ has_invoice: true, entitlement: 7 });
+        }
+        throw new Error(`Unexpected course confirm fetch: ${url}`);
+      };
+    };
+
+    resetSeat(900201);
+    setClassicSeat(1, 900201, "Anna Beispiel");
+    installQuotaFetch();
+    let savesBefore = outcome.saves;
+    form.requestSubmit();
+    await waitFor(() => outcome.confirms.length === 1);
+    outcome.single = {
+      message: outcome.confirms[0],
+      saveDelta: outcome.saves - savesBefore,
+      confirmValue: $("seat_1_student_confirm").value,
+    };
+
+    resetSeat(900201);
+    setClassicSeat(1, 900201, "Anna Beispiel");
+    setClassicSeat(2, 900202, "Lisa Muster");
+    outcome.confirmResult = true;
+    const confirmBefore = outcome.confirms.length;
+    savesBefore = outcome.saves;
+    form.requestSubmit();
+    await waitFor(() => outcome.saves === savesBefore + 1);
+    outcome.multiple = {
+      message: outcome.confirms[confirmBefore],
+      confirmDelta: outcome.confirms.length - confirmBefore,
+      saveDelta: outcome.saves - savesBefore,
+      seatConfirms: [$("seat_1_student_confirm").value, $("seat_2_student_confirm").value],
+    };
+
+    resetSeat(900203);
+    setClassicSeat(1, 900203, "Kurs Person", "Schüler Ek 2");
+    outcome.confirmResult = false;
+    installQuotaFetch();
+    const validConfirmBefore = outcome.confirms.length;
+    const validQuotaBefore = outcome.quotaCalls;
+    savesBefore = outcome.saves;
+    form.requestSubmit();
+    await waitFor(() => outcome.saves === savesBefore + 1);
+    outcome.validCourse = {
+      confirmDelta: outcome.confirms.length - validConfirmBefore,
+      quotaDelta: outcome.quotaCalls - validQuotaBefore,
+      saveDelta: outcome.saves - savesBefore,
+    };
+    results.courseConfirm = outcome;
+  }
+
+  await runCourseConfirmChecks();
+
+  async function runCompletionChecks() {
+    const saveForm = $("load-save-form");
+    const completeForm = $("load-complete-form");
+    const box = completeForm.querySelector(".complete-confirm-box");
+    const checkbox = completeForm.querySelector(".complete-confirm-checkbox");
+    const ok = completeForm.querySelector(".complete-ok-btn");
+    const outcome = { alerts: [], posts: 0 };
+    window.alert = (message) => outcome.alerts.push(String(message));
+    completeForm.addEventListener("submit", (ev) => {
+      if (ev.defaultPrevented) return;
+      ev.preventDefault();
+      outcome.posts += 1;
+    });
+    api.bindSaveStateTracking(saveForm);
+
+    const reset = () => {
+      box.style.display = "none";
+      checkbox.checked = false;
+      ok.disabled = true;
+      $("load_height_m").value = "4000";
+      api.clearSavePending(TEST_LOAD_ID);
+      api.setSaveStateBaseline(api.collectSaveStateSnapshot());
+      outcome.alerts.length = 0;
+    };
+    const snapshot = () => ({
+      open: box.style.display === "block",
+      posts: outcome.posts,
+      alerts: outcome.alerts.slice(),
+      checked: checkbox.checked,
+      okDisabled: ok.disabled,
+    });
+
+    reset();
+    $("load_height_m").value = "3000";
+    $("complete-open").click();
+    outcome.dirtyOpen = { ...snapshot(), dirty: api.isLoadEditorDirty() };
+
+    reset();
+    $("complete-open").click();
+    outcome.cleanOpen = snapshot();
+
+    completeForm.requestSubmit();
+    outcome.uncheckedSubmit = snapshot();
+
+    checkbox.checked = true;
+    checkbox.dispatchEvent(new Event("change"));
+    $("load_height_m").value = "3000";
+    ok.click();
+    outcome.dirtyAfterOpen = snapshot();
+
+    // Baseline und Pending-Marker entsprechen dem Zustand nach erfolgreichem Speichern.
+    api.setSaveStateBaseline(api.collectSaveStateSnapshot());
+    api.clearSavePending(TEST_LOAD_ID);
+    const postsBefore = outcome.posts;
+    ok.click();
+    outcome.cleanAfterSave = { ...snapshot(), postDelta: outcome.posts - postsBefore };
+    results.completion = outcome;
+  }
+
+  await runCompletionChecks();
 
   // SEARCH_TESTS
 

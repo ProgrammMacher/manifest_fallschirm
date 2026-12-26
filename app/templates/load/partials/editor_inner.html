@@ -4,6 +4,7 @@
 
   {# Zentrale Höhenquelle für das Editor-JS (Single Source: app.constants) #}
   <div id="load-editor-config"
+       data-global-heights="{{ global_heights|join(',') }}"
        data-valid-heights="{{ heights|join(',') }}"
        data-aircraft-heights="{{ aircraft_heights|join(',') if aircraft_heights is defined else heights|join(',') }}"
        data-pricing-model-id="{{ load.pricing_model_id if load and load.pricing_model_id else '' }}"
@@ -60,15 +61,16 @@
   <!-- ================= FORM (SAVE) ================= -->
   <form id="load-save-form"
         method="POST"
+        {% if load.created_at %}data-load-created-at="{{ load.created_at.isoformat() }}"{% endif %}
         {% if not load_locked %}action="{{ url_for('load.save_load', id=load.id) }}"{% endif %}>
-    {# ✅ NUR IM SPLIT-VIEW: Redirect-Steuerung #}
+    {# Redirect-Steuerung; Filterkontext auch im Vollbild erhalten #}
     {% if is_split_view %}
       <input type="hidden" name="return_to" value="split">
-      <input type="hidden" name="show" value="{{ show }}">
-      <input type="hidden" name="period" value="{{ archive_period | default('all') }}">
-      <input type="hidden" name="from" value="{{ archive_from | default('') }}">
-      <input type="hidden" name="to" value="{{ archive_to | default('') }}">
     {% endif %}
+    <input type="hidden" name="show" value="{{ show | default('archive' if load.status == 'completed' else 'active', true) }}">
+    <input type="hidden" name="period" value="{{ archive_period | default('all', true) }}">
+    <input type="hidden" name="from" value="{{ archive_from | default('') }}">
+    <input type="hidden" name="to" value="{{ archive_to | default('') }}">
 
 	<!-- ================= ZEIT & LOAD-HÖHE ================= -->
 	{% if session.get('is_admin') or load.status != "completed" %}
@@ -146,6 +148,11 @@
 					   name="fuel_required"
 					   value="{{ 1 if load.fuel_required else 0 }}">
 			  </div>
+			  <div id="aircraft-height-change-hint"
+				   class="alert alert-warning py-2 mt-2 mb-0"
+				   role="status"
+				   aria-live="polite"
+				   hidden>Achtung! Standardhöhe gewechselt.</div>
 			</div>
 
 		  </div>
@@ -209,7 +216,9 @@
         <div class="row g-3{% if is_split_view %} load-editor-airfield-row{% endif %}">
           <div class="col-md-6{% if is_split_view %} load-editor-airfield-field{% endif %}">
             <label class="form-label fw-bold">Flugplatz</label>
-            <select name="airfield_id" class="form-select" {% if load_locked %}disabled{% endif %}>
+            <select name="airfield_id" class="form-select"
+                    {% if load_locked or load.status == 'completed' %}disabled{% endif %}
+                    {% if load.status == 'completed' %}title="Flugplatz nach Abschluss nicht mehr änderbar"{% endif %}>
               {% for af in airfields %}
                 <option value="{{ af.id }}" {% if af.id == load.airfield_id %}selected{% endif %}>
                   {{ af.name }}{% if af.is_home_airfield %} (Heimat){% endif %}
@@ -219,7 +228,10 @@
           </div>
           <div class="col-md-6{% if is_split_view %} load-editor-aircraft-field{% endif %}">
             <label class="form-label fw-bold">Flugzeug</label>
-            <select name="aircraft_id" class="form-select" {% if load_locked %}disabled{% endif %}>
+            <select name="aircraft_id"
+                    class="form-select"
+                    data-height-options='{{ aircraft_height_options|tojson }}'
+                    {% if load_locked %}disabled{% endif %}>
               {% for ac in aircrafts %}
                 <option value="{{ ac.id }}"
                         data-seats="{{ ac.seats }}"
@@ -406,20 +418,59 @@
   </form>
 
   <!-- ================= SPEICHERN + LOAD DURCHGEFÜHRT ================= -->
+  <style>
+    /* Nur die Abschlussbestätigung: größer, kontrastreich und gut klickbar. */
+    .complete-form-wrapper .form-check {
+      padding-left: 2rem;
+    }
+    .complete-form-wrapper .form-check-input.complete-confirm-checkbox {
+      width: 1.3rem;
+      height: 1.3rem;
+      margin-top: .15rem;
+      margin-left: -2rem;
+      border: 2px solid #343a40;
+      background-color: #fff;
+      cursor: pointer;
+    }
+    .complete-form-wrapper .form-check-input.complete-confirm-checkbox:checked {
+      background-color: #198754;
+      border-color: #0f5132;
+    }
+    .complete-form-wrapper .form-check-input.complete-confirm-checkbox:focus {
+      border-color: #0d6efd;
+      box-shadow: 0 0 0 .2rem rgba(13, 110, 253, .25);
+    }
+    .complete-form-wrapper .complete-confirm-checkbox + .form-check-label {
+      padding-left: .35rem;
+      line-height: 1.35;
+      cursor: pointer;
+    }
+    @media (max-width: 576px) {
+      .complete-form-wrapper .complete-confirm-box {
+        min-width: 0 !important;
+        width: min(320px, calc(100vw - 2rem));
+        max-width: calc(100vw - 2rem);
+      }
+      .complete-form-wrapper .complete-confirm-checkbox + .form-check-label {
+        overflow-wrap: anywhere;
+      }
+    }
+  </style>
   <div class="d-flex justify-content-between align-items-center gap-3{% if is_split_view %} load-editor-footer{% endif %}">
 
     {% if (session.get('is_admin') or load.status != 'completed') and load.status != 'completed' %}
       <div class="position-relative complete-form-wrapper">
         <form method="POST"
+              id="load-complete-form"
               action="{{ url_for('load.complete_load', id=load.id) }}"
               class="m-0">
           {% if is_split_view %}
             <input type="hidden" name="return_to" value="split">
-            <input type="hidden" name="show" value="{{ show }}">
-            <input type="hidden" name="period" value="{{ archive_period | default('all') }}">
-            <input type="hidden" name="from" value="{{ archive_from | default('') }}">
-            <input type="hidden" name="to" value="{{ archive_to | default('') }}">
           {% endif %}
+          <input type="hidden" name="show" value="{{ show | default('archive' if load.status == 'completed' else 'active', true) }}">
+          <input type="hidden" name="period" value="{{ archive_period | default('all', true) }}">
+          <input type="hidden" name="from" value="{{ archive_from | default('') }}">
+          <input type="hidden" name="to" value="{{ archive_to | default('') }}">
 
           <button type="button"
                   class="btn btn-success btn-lg"
@@ -481,9 +532,12 @@
         <i class="bi bi-save"></i> Speichern
       </button>
 
-      <a href="{{ url_for('load.edit_load', id=load.id) }}" class="btn btn-outline-secondary">
-        Zurück
-      </a>
+      {% if not is_split_view %}
+        <a href="{{ url_for('load.split_view', edit=load.id, show=show | default('archive' if load.status == 'completed' else 'active', true), period=archive_period | default('all', true), **{'from': archive_from | default(''), 'to': archive_to | default('')}) }}"
+           class="btn btn-outline-secondary">
+          Zurück zum Split-Screen
+        </a>
+      {% endif %}
       {% endif %}
     </div>
   </div>
@@ -497,6 +551,11 @@
       const box = form.querySelector('.complete-confirm-box');
       if (!box) return;
       const isOpen = box.style.display === 'block';
+      if (!isOpen && typeof window.guardLoadCompletionOpen === "function" &&
+          !window.guardLoadCompletionOpen()) {
+        box.style.display = 'none';
+        return;
+      }
       box.style.display = isOpen ? 'none' : 'block';
       if (!isOpen) {
         const cb = form.querySelector('.complete-confirm-checkbox');

@@ -146,6 +146,21 @@ def _offered_heights_for_aircraft(aircraft) -> list[int]:
     return filtered or all_desc
 
 
+def _height_options_for_aircraft(aircraft) -> dict[str, object]:
+    """Liefert Default-Höhe und offered heights mit den vorhandenen Fallbacks."""
+    offered = _offered_heights_for_aircraft(aircraft)
+    default_height = int(getattr(aircraft, "default_height", 3000) or 3000)
+    if default_height not in VALID_HEIGHTS:
+        default_height = 3000
+    if offered and default_height not in offered:
+        default_height = offered[0]
+    return {"default_height": default_height, "offered_heights": offered}
+
+
+def _aircraft_height_options_map(aircrafts) -> dict[int, dict[str, object]]:
+    return {int(ac.id): _height_options_for_aircraft(ac) for ac in aircrafts}
+
+
 def _editor_heights_for_load(load) -> list[int]:
     """
     Höhenliste für den Load-Editor (Load-Höhe + Sitz-Höhen), absteigend.
@@ -547,8 +562,12 @@ def split_view():
     # -------------------------------
     airfields = (
         Flugplatz.query
-        .filter(Flugplatz.deleted_at.is_(None))
-        .filter(Flugplatz.active.is_(True))
+        .filter(
+            or_(
+                (Flugplatz.deleted_at.is_(None) & Flugplatz.active.is_(True)),
+                Flugplatz.id == (load.airfield_id if load else None),
+            )
+        )
         .order_by(Flugplatz.name.asc())
         .all()
     )
@@ -584,19 +603,26 @@ def split_view():
         default_airfield_id = airfields[0].id if airfields else None
 
     # -------------------------------
-    # ✅ Default‑Flugzeug bestimmen
-    # (erstes aktives)
+    # ✅ Default-Flugzeug bestimmen
+    # Geöffnetes Flugzeug hat Vorrang, sofern es aktiv und nicht gelöscht ist.
     # -------------------------------
-    default_aircraft_id = aircrafts[0].id if aircrafts else None
     default_aircraft = next(
-        (ac for ac in aircrafts if ac.id == default_aircraft_id),
+        (ac for ac in aircrafts if ac.active and ac.deleted_at is None),
         None,
     )
-    default_aircraft_height = int(
-        getattr(default_aircraft, "default_height", 3000) or 3000
-    )
-    if default_aircraft_height not in VALID_HEIGHTS:
-        default_aircraft_height = 3000
+    if load is not None:
+        opened_aircraft = next(
+            (
+                ac
+                for ac in aircrafts
+                if ac.id == load.aircraft_id and ac.active and ac.deleted_at is None
+            ),
+            None,
+        )
+        if opened_aircraft is not None:
+            default_aircraft = opened_aircraft
+    default_aircraft_id = default_aircraft.id if default_aircraft else None
+    default_aircraft_height = _height_options_for_aircraft(default_aircraft)["default_height"]
 
     # Höhenliste für Dropdowns:
     # - bestehender Load: Aircraft-Filter + bereits gespeicherte Höhen (History-Schutz)
@@ -607,8 +633,6 @@ def split_view():
     else:
         heights = _offered_heights_for_aircraft(default_aircraft)
         aircraft_heights = list(heights)
-        if heights and default_aircraft_height not in heights:
-            default_aircraft_height = heights[0]
 
     return render_template(
         "load/split.html",
@@ -616,11 +640,13 @@ def split_view():
         load=load,
         airfields=airfields,
         aircrafts=aircrafts,
+        aircraft_height_options=_aircraft_height_options_map(aircrafts),
         default_airfield_id=default_airfield_id,
         default_aircraft_id=default_aircraft_id,
         default_aircraft_height=default_aircraft_height,
         heights=heights,
         aircraft_heights=aircraft_heights,
+        global_heights=get_valid_heights(),
         show=show,
         archive_period=archive_period["period"],
         archive_from=archive_period["from"],
@@ -1799,12 +1825,22 @@ def api_pricing_special_statuses():
 @bp_load.route("/new", methods=["GET", "POST"])
 def new_load():
     def redirect_to_split(load_id, args):
-        target = url_for(
-            "load.split_view", edit=load_id,
-            show=args.get("show", "active"), period=args.get("period", "all"),
-        )
+        params = {
+            "show": args.get("show", "active"),
+            "period": args.get("period", "all"),
+        }
+        if load_id is not None:
+            params["edit"] = load_id
+        target = url_for("load.split_view", **params)
         bounds = [(key, args[key]) for key in ("from", "to") if args.get(key)]
         return redirect(f"{target}&{urlencode(bounds)}" if bounds else target)
+
+    def redirect_after_error():
+        if request.method == "POST":
+            if request.form.get("return_to") == "split":
+                return redirect_to_split(None, request.form)
+            return redirect(url_for("load.new_load", manual=1))
+        return redirect(url_for("load.list_loads"))
 
     # ✅ NUR aktive (nicht archivierte) Flugplätze für die Neuanlage anbieten
     airfields = (
@@ -1824,7 +1860,7 @@ def new_load():
     # Schutz: ohne Stammdaten keine Neuanlage
     if not airfields or not aircrafts:
         flash("Kein Flugplatz oder Flugzeug verfügbar – bitte zuerst anlegen.", "danger")
-        return redirect(url_for("load.list_loads"))
+        return redirect_after_error()
 
     # ✅ Heimatflugplatz nur verwenden, wenn er ebenfalls aktiv & nicht archiviert ist
     home_airfield = (
@@ -1857,7 +1893,7 @@ def new_load():
     if request.method == "GET" and request.args.get("manual") != "1":
         session["current_airfield_id"] = default_airfield_id
         ac = Aircraft.query.get(default_aircraft_id)
-        default_height_m = int(getattr(ac, "default_height", 3000) or 3000)
+        default_height_m = _height_options_for_aircraft(ac)["default_height"]
 
         planned_date_raw = (request.args.get("planned_date") or "").strip()
         planned_start_time_raw = (request.args.get("planned_start_time") or "").strip()
@@ -1917,29 +1953,41 @@ def new_load():
     # MANUELL: POST
     # ------------------------------------------------------------
     if request.method == "POST":
+        def fail_create(message):
+            flash(message, "danger")
+            return redirect_after_error()
+
         try:
             airfield_id = int(request.form["airfield_id"])
             aircraft_id = int(request.form["aircraft_id"])
         except Exception:
-            flash("Flugplatz oder Flugzeug ungültig.", "danger")
-            return redirect(url_for("load.new_load"))
+            return fail_create("Flugplatz oder Flugzeug ungültig.")
+
+        airfield = db.session.get(Flugplatz, airfield_id)
+        ac = db.session.get(Aircraft, aircraft_id)
+        if (
+            not airfield or not airfield.active or airfield.deleted_at is not None
+            or not ac or not ac.active or ac.deleted_at is not None
+        ):
+            return fail_create("Flugplatz oder Flugzeug ungültig oder nicht aktiv.")
 
         session["current_airfield_id"] = airfield_id
 
-        ac = Aircraft.query.get(aircraft_id)
-
-        # Höhe
+        # Höhe: fehlende Werte verwenden den Default, ungültige Werte werden abgelehnt.
         height_m_raw = (request.form.get("height_m") or "").strip()
-        height_m = None
-        if height_m_raw:
-            try:
-                height_m = int(height_m_raw)
-            except Exception:
-                height_m = None
-        if height_m is None:
-            height_m = int(getattr(ac, "default_height", 3000) or 3000)
+        try:
+            height_m = (
+                int(height_m_raw) if height_m_raw
+                else _height_options_for_aircraft(ac)["default_height"]
+            )
+        except (TypeError, ValueError):
+            return fail_create("Absprunghöhe ist ungültig oder nicht verfügbar.")
         if height_m not in VALID_HEIGHTS:
-            height_m = int(getattr(ac, "default_height", 3000) or 3000)
+            return fail_create("Absprunghöhe ist ungültig oder nicht verfügbar.")
+        if height_m not in _offered_heights_for_aircraft(ac):
+            return fail_create(
+                "Absprunghöhe ist für das ausgewählte Flugzeug nicht freigegeben."
+            )
 
         planned_date_raw = (request.form.get("planned_date") or "").strip()
         planned_start_time_raw = (request.form.get("planned_start_time") or "").strip()
@@ -1987,8 +2035,14 @@ def new_load():
             status="open",
             pricing_model_id=pricing_model_id,   # ✅ NEU: Freeze Preismodell
         )
-        db.session.add(load)
-        db.session.commit()
+        try:
+            db.session.add(load)
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            return fail_create(
+                "Load konnte nicht angelegt werden. Bitte Standardwerte und Preismatrix prüfen."
+            )
 
         flash(f"Neuer Load {load.load_number} angelegt.", "success")
 
@@ -2072,12 +2126,21 @@ def resequence_load_numbers_for_day(airfield_id: int, op_date: date) -> None:
 def edit_load(id):
     load = Load.query.get_or_404(id)
     apply_follow_load_warning_single(load)
+    show = request.args.get(
+        "show", "archive" if load.status == "completed" else "active"
+    )
+    archive_period = _parse_archive_period_args(request.args)
+    range_params = {
+        key: request.args[key] for key in ("from", "to") if request.args.get(key)
+    }
 
     reason = lock_reason(load)
     if reason:
         flash(reason, "danger")
-        show = "archive" if load.status == "completed" else "active"
-        return redirect(url_for("load.split_view", edit=load.id, show=show))
+        return redirect(url_for(
+            "load.split_view", edit=load.id, show=show,
+            period=archive_period["period"], **range_params,
+        ))
 
     if request.method == "POST":
         return redirect(url_for("load.save_load", id=id))
@@ -2106,9 +2169,15 @@ def edit_load(id):
         load=load,
         airfields=airfields,
         aircrafts=aircrafts,
+        aircraft_height_options=_aircraft_height_options_map(aircrafts),
         heights=_editor_heights_for_load(load),
         aircraft_heights=_offered_heights_for_aircraft(load.aircraft),
+        global_heights=get_valid_heights(),
         aff_repeat_allowed=_aff_repeat_allowed_by_seat(load),
+        show=show,
+        archive_period=archive_period["period"],
+        archive_from=archive_period["from"],
+        archive_to=archive_period["to"],
     )
 
 # ============================================================
@@ -2567,14 +2636,16 @@ def save_load(id):
 
     def redirect_back():
         """Zur passenden Ansicht zurück (Split rechts oder Vollbild)."""
+        p = {}
+        if from_:
+            p["from"] = from_
+        if to_:
+            p["to"] = to_
         if is_split_view:
-            p = {}
-            if from_:
-                p["from"] = from_
-            if to_:
-                p["to"] = to_
             return redirect(url_for("load.split_view", edit=load.id, show=show, period=period, **p))
-        return redirect(url_for("load.edit_load", id=load.id))
+        return redirect(url_for(
+            "load.edit_load", id=load.id, show=show, period=period, **p
+        ))
 
     reason = lock_reason(load)
     if reason:
@@ -2590,6 +2661,24 @@ def save_load(id):
     # Prospektive Grunddaten (noch nicht final committen)
     # --------------------------------------------------------
     new_airfield_id = load.airfield_id
+    if "airfield_id" in request.form:
+        requested_airfield_id = parse_int(request.form.get("airfield_id"))
+        if requested_airfield_id is None:
+            return fail("Flugplatz ist ungültig.")
+        new_airfield = db.session.get(Flugplatz, requested_airfield_id)
+        if not new_airfield or (requested_airfield_id != load.airfield_id and (
+            not new_airfield.active or new_airfield.deleted_at is not None
+        )):
+            return fail("Flugplatz ist ungültig oder nicht aktiv.")
+        new_airfield_id = new_airfield.id
+        if new_airfield_id != load.airfield_id and load.status == "completed":
+            return fail("Der Flugplatz eines abgeschlossenen Loads kann nicht mehr geändert werden.")
+        if new_airfield_id != load.airfield_id and (
+            load.has_paid_entries or load.has_billed_entries
+            or load.has_linked_invoice_items
+        ):
+            return fail("Der Flugplatz dieses Loads kann wegen bestehender Abrechnungs- oder Berechtigungssperren nicht geändert werden.")
+
     new_aircraft_id = load.aircraft_id
     new_aircraft = load.aircraft
     if "aircraft_id" in request.form:
@@ -2608,11 +2697,21 @@ def save_load(id):
         ):
             return fail("Das Flugzeug eines abgeschlossenen, bezahlten oder abgerechneten Loads kann nicht geändert werden.")
 
+    aircraft_changed = new_aircraft_id != load.aircraft_id
+    offered_heights = set(_offered_heights_for_aircraft(new_aircraft))
+
     requested_load_height = parse_int(request.form.get("height_m"))
     if requested_load_height is None:
         requested_load_height = int(load.height_m or 3000)
     if requested_load_height not in VALID_HEIGHTS:
         return fail("Absprunghöhe (Load) ist ungültig.", "danger")
+    if (
+        requested_load_height not in offered_heights
+        and (aircraft_changed or requested_load_height != int(load.height_m or 0))
+    ):
+        return fail(
+            "Absprunghöhe (Load) ist für das ausgewählte Flugzeug nicht freigegeben."
+        )
 
 
     # --------------------------------------------------------
@@ -2656,34 +2755,59 @@ def save_load(id):
     )
 
     # ------------------------------------------------------------
-    # Nummerierung bei Tages-/Flugplatzwechsel
+    # Nummerierung bei Flugplatz- und Tageswechsel transaktional anpassen
     # ------------------------------------------------------------
     if day_or_airfield_changed:
-        if load.has_paid_entries or load.has_billed_entries or load.status == "completed":
-            flash(
-                "Betriebstag oder Flugplatz geändert, aber Load ist gesperrt "
-                "(bezahlt/abgerechnet/abgeschlossen). Nummer bleibt unverändert.",
-                "warning",
-            )
-        else:
-            load.airfield_id = new_airfield_id
-            load.actual_time = new_actual_time
-            db.session.flush()
+        try:
+            if new_day == old_day:
+                # Reiner Flugplatzwechsel: Zielnummer vergeben und beide Folgen prüfen.
+                load.airfield_id = new_airfield_id
+                load.actual_time = new_actual_time
+                db.session.flush()
 
-            load.load_number = next_load_number_for_day(
-                int(new_airfield_id),
-                new_day,
-                exclude_load_id=load.id,
-            )
+                load.load_number = next_load_number_for_day(
+                    int(new_airfield_id),
+                    new_day,
+                    exclude_load_id=load.id,
+                )
 
-            resequence_load_numbers_for_day(old_airfield_id, old_day)
-            resequence_load_numbers_for_day(int(new_airfield_id), new_day)
+                resequence_load_numbers_for_day(old_airfield_id, old_day)
+                resequence_load_numbers_for_day(int(new_airfield_id), new_day)
 
-            flash(
-                f"Load-Nummer wurde angepasst: {load.load_number} "
-                f"(Betriebstag {new_day.strftime('%d.%m.%Y')}).",
-                "info",
-            )
+                flash(
+                    f"Load-Nummer wurde angepasst: {load.load_number} "
+                    f"(Betriebstag {new_day.strftime('%d.%m.%Y')}).",
+                    "info",
+                )
+            elif (
+                load.has_paid_entries or load.has_billed_entries or load.status == "completed"
+            ):
+                flash(
+                    "Betriebstag oder Flugplatz geändert, aber Load ist gesperrt "
+                    "(bezahlt/abgerechnet/abgeschlossen). Nummer bleibt unverändert.",
+                    "warning",
+                )
+            else:
+                load.airfield_id = new_airfield_id
+                load.actual_time = new_actual_time
+                db.session.flush()
+
+                load.load_number = next_load_number_for_day(
+                    int(new_airfield_id),
+                    new_day,
+                    exclude_load_id=load.id,
+                )
+
+                resequence_load_numbers_for_day(old_airfield_id, old_day)
+                resequence_load_numbers_for_day(int(new_airfield_id), new_day)
+
+                flash(
+                    f"Load-Nummer wurde angepasst: {load.load_number} "
+                    f"(Betriebstag {new_day.strftime('%d.%m.%Y')}).",
+                    "info",
+                )
+        except Exception as exc:
+            return fail(f"Die Load-Nummerierung konnte nicht gespeichert werden: {exc}")
     else:
         load.actual_time = new_actual_time
 
@@ -2820,6 +2944,18 @@ def save_load(id):
             return fail(f"Sitz {seat}: Unbekannte Absprunghöhe {height_m}.", "danger")
 
         existing_entry_for_height = existing_by_seat.get(seat)
+        height_value_changed = (
+            existing_entry_for_height is None
+            or int(existing_entry_for_height.height_m) != height_m
+        )
+        if (
+            height_m not in offered_heights
+            and (aircraft_changed or height_value_changed)
+        ):
+            return fail(
+                f"Sitz {seat}: {height_m} m ist für das ausgewählte Flugzeug nicht freigegeben."
+            )
+
         height_or_status_changed = (
             existing_entry_for_height is None
             or int(existing_entry_for_height.height_m) != height_m
@@ -2982,6 +3118,7 @@ def save_load(id):
         existing_state != desired_state
         or original_metadata != (requested_load_height, new_actual_time, bool(requested_fuel_required))
         or new_aircraft_id != load.aircraft_id
+        or int(new_airfield_id) != old_airfield_id
     )
     rule_seats = [
         RuleSeat(

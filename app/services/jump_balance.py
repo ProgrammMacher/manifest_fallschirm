@@ -38,7 +38,8 @@ PHASE6_QUOTA_CODES: tuple[str, ...] = (
 
 CLASSIC_STUDENT_STATUS = "Schüler"
 CLASSIC_WARNING_NO_COURSE = (
-    "Kein Ausbildungskurs absolviert. – Wirklich Schülersprung?"
+    "Für diese Person sind keine Ausbildungskurse in der Anwendung dokumentiert. "
+    "Bitte prüfen, ob die Auswahl als Schüler korrekt ist."
 )
 
 _FALLBACK_JUMPS = {
